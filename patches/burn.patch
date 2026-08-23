@@ -20,10 +20,10 @@ index b8e88a117..21e98458d 100644
          let prev_num_ops = self.num_ops;
 diff --git a/crates/burn-fusion/src/blaze_plan_control.rs b/crates/burn-fusion/src/blaze_plan_control.rs
 new file mode 100644
-index 000000000..5c3076d59
+index 000000000..366f52523
 --- /dev/null
 +++ b/crates/burn-fusion/src/blaze_plan_control.rs
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,275 @@
 +//! BLAZE PATCH — external control over which fusion partition is produced.
 +//!
 +//! This module does not exist upstream. It is the minimal hook that lets an
@@ -127,9 +127,17 @@ index 000000000..5c3076d59
 +static ENV_LOADED: AtomicU64 = AtomicU64::new(0);
 +
 +/// Set the veto mask directly. Zero restores exact stock behaviour.
++///
++/// Loads the environment first, then overrides only the mask. The first
++/// version of this set `ENV_LOADED` itself, which looked harmless and was not:
++/// calling it before any fusion had happened marked the environment as read
++/// without ever reading it, so `BLAZE_LOG_MERGES` and the ops-per-kernel cap
++/// were silently left at zero for the life of the process. The symptom was an
++/// instrumentation run that produced no output at all and looked like a
++/// finding about Burn rather than a bug in this file.
 +pub fn set_veto_mask(mask: u64) {
++    ensure_loaded();
 +    VETO_MASK.store(mask, Ordering::Relaxed);
-+    ENV_LOADED.store(1, Ordering::Relaxed);
 +}
 +
 +/// The mask currently in force.

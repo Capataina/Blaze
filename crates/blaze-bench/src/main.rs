@@ -206,6 +206,99 @@ fn main() {
         }
     };
 
+    // ------------------------------------------------------------- the probe
+    //
+    // Can a fusion plan be switched INSIDE one process?
+    //
+    // This decides blaze-core's whole architecture. The veto mask is a plain
+    // atomic with a setter, so flipping it is trivially possible — but Burn
+    // caches fusion plans per graph, and if flipping the mask does not force
+    // re-exploration then the process keeps executing the OLD plan while the
+    // mask says otherwise. That failure is silent, and it is the same
+    // "timing twins" trap that has already produced two false results here.
+    //
+    // The test is decisive rather than suggestive: we know from cross-process
+    // runs what these two plans cost (mask 0 ~43.1 ms, mask 50 ~41.5 ms on
+    // attention). If flipping in-process reproduces that gap, switching works.
+    // If all phases measure the same, the plan is cached and the core must
+    // orchestrate processes instead.
+    if mode == "probe" {
+        ui::section("Probe — can a plan be switched inside one process?");
+
+        let probe_warmup = env_usize("BLAZE_PROBE_WARMUP", 15);
+        let probe_samples = env_usize("BLAZE_PROBE_SAMPLES", 25);
+        let mask_a: u64 = env_usize("BLAZE_PROBE_MASK_A", 0) as u64;
+        let mask_b: u64 = env_usize("BLAZE_PROBE_MASK_B", 50) as u64;
+
+        ui::kv("mask A", &mask_a.to_string());
+        ui::kv("mask B", &mask_b.to_string());
+        ui::kv("phases", "A -> B -> A -> B, alternating");
+        println!();
+
+        let mut phases: Vec<(u64, f64)> = Vec::new();
+        for round in 0..4 {
+            let mask = if round % 2 == 0 { mask_a } else { mask_b };
+            burn_fusion::blaze_plan_control::set_veto_mask(mask);
+
+            // Warm up AFTER the switch: if a re-exploration is going to
+            // happen at all, this is where it happens, and timing it would
+            // otherwise capture the exploration cost rather than the plan.
+            measure_execution_timing::run_warmup_iterations(
+                &device,
+                probe_warmup,
+                &mut run_iteration,
+            );
+            let s = measure_execution_timing::collect_timing_samples(
+                &device,
+                "probe",
+                probe_samples,
+                &mut run_iteration,
+            );
+            let med = s.median_ms();
+            println!(
+                "  phase {}  mask={:<4}  median {:>9.3} ms   band ±{:.2}%",
+                round + 1,
+                mask,
+                med,
+                s.robust_band_pct()
+            );
+            phases.push((mask, med));
+        }
+
+        // Compare the two mask groups. A real switch shows a consistent gap
+        // between them; a cached plan shows all four phases agreeing.
+        let a: Vec<f64> = phases.iter().filter(|(m, _)| *m == mask_a).map(|(_, v)| *v).collect();
+        let b: Vec<f64> = phases.iter().filter(|(m, _)| *m == mask_b).map(|(_, v)| *v).collect();
+        let mean = |v: &Vec<f64>| v.iter().sum::<f64>() / v.len().max(1) as f64;
+        let (ma, mb) = (mean(&a), mean(&b));
+        let gap = (mb - ma) / ma * 100.0;
+
+        println!();
+        ui::stat_row("mask A mean", ma, "ms");
+        ui::stat_row("mask B mean", mb, "ms");
+        ui::stat_row("gap", gap, "%");
+        println!();
+
+        // 1% is well above the ~0.5% band these workloads measure at, and well
+        // below the ~4% the plans are known to differ by cross-process.
+        if gap.abs() > 1.0 {
+            ui::ok("IN-PROCESS SWITCHING WORKS — the plan changed when the mask did.");
+            println!(
+                "{}    blaze-core can interleave candidates within one process.{}",
+                render_terminal_output::DIM,
+                render_terminal_output::RESET
+            );
+        } else {
+            ui::fail("NO SWITCH — all phases agree, so the plan is cached and the mask is inert.");
+            println!(
+                "{}    blaze-core must orchestrate processes, or invalidate Burn's fusion cache.{}",
+                render_terminal_output::DIM,
+                render_terminal_output::RESET
+            );
+        }
+        return;
+    }
+
     if mode == "inspect" {
         ui::section("Plan readback — Burn's own fusion log follows");
         println!();
