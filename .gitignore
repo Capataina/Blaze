@@ -1,0 +1,31 @@
+# Vendored Burn/CubeCL checkouts.
+#
+# These are build artefacts, not source. The Burn-side work lives in
+# patches/burn.patch, which IS tracked — see README, "Why the Burn checkout is
+# ignored but the patch is tracked". Committing a whole framework checkout here
+# would bloat the repository and hide which changes are actually ours.
+vendor/
+
+# Rust
+target/
+**/*.rs.bk
+*.pdb
+
+# Measurement output. Raw runs are regenerated; only curated results under
+# results/ are worth tracking, and those get added deliberately.
+/results/raw/
+*.profraw
+
+# Autotune caches — machine-specific, and stale ones silently poison a benchmark.
+# Never let one travel between machines or into version control.
+.cubecl/
+*.autotune
+
+# macOS
+.DS_Store
+.AppleDouble
+
+# Editors
+.idea/
+.vscode/
+*.swp
