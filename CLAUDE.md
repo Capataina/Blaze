@@ -436,6 +436,80 @@ What remains, in order:
 
 ---
 
+## The v2 plan — blaze-core
+
+### Step 0 gates the design: can a plan be switched inside one process?
+
+**Measured 2026-08-23: currently no.** Four alternating phases flipping the veto mask between 0 and 50 on the attention stack measured 42.976, 42.922, 43.002 and 43.311 ms — a 0.30% spread on plans known to differ by 4% across processes. The merge log shows why: all 21 accepted merges occur during phase 1 and none afterwards. Burn explores once, caches the plan, and never reconsults the mask.
+
+The fix looks reachable but is **unverified**. `ExecutionPlanStore<O>` lives at `burn-fusion/src/stream/store/base.rs` and `policy.rs:118` already carries a `reset`. Adding an invalidation hook — clearing the store, or a generation counter every lookup compares against — should restore in-process switching. Proving that is the first piece of v2 work, because the two outcomes produce different cores:
+
+| | in-process works | in-process does not |
+|---|---|---|
+| candidate evaluation | interleaved, milliseconds each | one process each, 1–2 s |
+| thermal drift | cancels properly | handled only by round rotation |
+| guard layer | a v3 concern | **a v2 blocker** — re-measuring on every process start is unaffordable |
+| core complexity | one loop | process orchestration plus aggregation |
+
+### What blaze-core owns
+
+Six responsibilities, held centrally so a newly added architecture cannot get them wrong — every one of them was got wrong by hand at least once during v1:
+
+1. **Enumerate** — instrument the merger for real cut points, then all 2ⁿ clusterings, plus the ops-per-kernel axis.
+2. **Measure** — warm-up, flush and sync, interleaving, median-of-medians, noise band.
+3. **Verify** — fingerprint every candidate. A plan that changes predictions is rejected however fast. This is a hard gate rather than a warning: the one winner measured so far was bit-identical, and that is luck to confirm rather than design around.
+4. **Select** — the fastest verified candidate that clears the band.
+5. **Guard** — record the conditions under which the answer stays true: shape, dtype, layout, alignment, device, Burn revision.
+6. **Report** — category, the exact clustering, speedup, equivalence verdict, and the break-even training duration.
+
+### Crate layout
+
+```
+crates/
+├─ blaze-core/     the planner. Depends on burn-ir ONLY, never burn-fusion,
+│                  so Burn's fusion path calls into it and no cycle forms.
+│                  Keeps the README's 75–85% Blaze / 15–25% Burn split.
+├─ blaze-burn/     the thin adapter Burn calls
+└─ blaze-bench/    the existing rig, becoming a consumer of the core
+```
+
+Files inside `blaze-core` are named for the work they do: `enumerate_partition_space`, `measure_candidate_plans`, `verify_plan_equivalence`, `select_winning_plan`, `describe_plan_outcome`, and a `guard/` subfolder for the contract definition and its check.
+
+### Vendor layout, and a mistake to undo
+
+The Blaze patch was applied to `vendor/burn-stock`, which was supposed to stay pristine as the baseline. Nothing is lost — all 357 lines are tracked in `patches/burn.patch` — but the arrangement should be corrected before v2:
+
+```
+vendor/burn-stock    re-cloned pristine at 2c06be35   the BASELINE, never edited
+vendor/burn-blaze    same pin + patches/burn.patch    the TREATMENT
+```
+
+v1 genuinely did not need two checkouts, because both arms shared one binary and sharing it removed a variable rather than adding one. v2 compares stock Burn against Blaze Burn, which is exactly when the second checkout earns its place.
+
+### The intended user experience
+
+No model code changes. One line in `burn.toml`:
+
+```toml
+[fusion]
+planner = "adaptive"
+```
+
+The device constructor, the network and the training loop are untouched. This is preferred over a new device type because an existing project opts in and reverts by editing one line, and because the fusion configuration already lives in this file.
+
+### Build order
+
+```
+0. cache-invalidation spike        gates the design — do first
+1. re-clone burn-stock, create burn-blaze
+2. blaze-core: enumerate, measure, verify, select
+3. blaze-bench becomes its consumer; add the `adaptive` arm
+4. the guard layer (urgency set by step 0)
+5. the 4/4/4 architecture sweep — cheap once each architecture is one file
+```
+
+---
+
 ## Place in the whole
 
 Blaze sits in the systems-plus-ML corner of the portfolio, alongside the merged Burn A-FINE contribution (PR #4894) that established familiarity with this codebase, NeuroDrive's differential testing and numerical kernels, and the tModLoader profiler's instrumentation work.
