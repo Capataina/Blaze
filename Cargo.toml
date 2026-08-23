@@ -1,0 +1,7 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# The vendored Burn checkout is a build input, not a member. Including it would
+# pull Burn's own ~30 crates into this workspace and make `cargo build` at the
+# root compile the entire framework as first-party code.
+exclude = ["vendor"]

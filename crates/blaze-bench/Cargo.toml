@@ -1,0 +1,34 @@
+[package]
+name = "blaze-bench"
+version = "0.2.0"
+edition = "2024"
+
+# Pinned Burn: vendor/burn-stock at 2c06be351006851d42fdb6df16b976f4a82d9747
+# (2026-08-21). CubeCL rides along as a git dependency pinned by Burn's own
+# workspace to rev 48348968468e433235be3db6e7c344c34bc446c0.
+#
+# `test-util` on burn-fusion is what exposes FusionInspector, which is how we
+# read back which operations actually fused. Without it there is no way to tell
+# a genuinely different plan from an identical one, and every timing number
+# downstream would be unfalsifiable.
+[dependencies]
+burn = { path = "../../vendor/burn-stock/crates/burn", features = ["metal"] }
+burn-wgpu = { path = "../../vendor/burn-stock/crates/burn-wgpu", features = [
+    "metal",
+    "fusion",
+    "autotune",
+] }
+burn-fusion = { path = "../../vendor/burn-stock/crates/burn-fusion", features = [
+    "test-util",
+] }
+
+[features]
+default = []
+# MNIST for the numerical-equivalence check. Off by default because it pulls
+# the dataset stack and downloads data on first use; the check falls back to
+# deterministic synthetic input without it and says so in its output rather
+# than silently reporting a weaker result as if it were the strong one.
+mnist = ["burn/dataset", "burn/vision"]
+
+[profile.release]
+debug = true
