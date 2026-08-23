@@ -20,10 +20,10 @@ index b8e88a117..21e98458d 100644
          let prev_num_ops = self.num_ops;
 diff --git a/crates/burn-fusion/src/blaze_plan_control.rs b/crates/burn-fusion/src/blaze_plan_control.rs
 new file mode 100644
-index 000000000..366f52523
+index 000000000..252b57b4b
 --- /dev/null
 +++ b/crates/burn-fusion/src/blaze_plan_control.rs
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,318 @@
 +//! BLAZE PATCH — external control over which fusion partition is produced.
 +//!
 +//! This module does not exist upstream. It is the minimal hook that lets an
@@ -190,6 +190,49 @@ index 000000000..366f52523
 +
 +/// Maximum operations allowed into a single fused kernel. Zero disables.
 +static MAX_OPS_PER_KERNEL: AtomicU64 = AtomicU64::new(0);
++
++/// The current plan generation. Cached plans stamped with an older generation
++/// are treated as misses, which is how a new plan can be forced without
++/// restarting the process.
++static PLAN_GENERATION: AtomicU64 = AtomicU64::new(0);
++
++/// The generation cached plans should be stamped with, and compared against.
++#[inline]
++pub fn plan_generation() -> u64 {
++    PLAN_GENERATION.load(Ordering::Relaxed)
++}
++
++/// Invalidate every cached fusion plan, so the next execution re-explores.
++///
++/// # Why a generation counter rather than clearing the cache
++///
++/// Measured before this existed: flipping the veto mask mid-process changed
++/// nothing. Four alternating phases on an attention stack gave 42.976, 42.922,
++/// 43.002 and 43.311 ms for two plans known to differ by 4% across processes,
++/// and the merge log showed all 21 accepted merges happening in the first
++/// phase and none afterwards. Burn explores a graph once, caches the result,
++/// and never reconsults the mask — so the mask was not being ignored, it was
++/// simply never read again.
++///
++/// Clearing the cache directly is awkward because [`ExecutionPlanStore`] is
++/// owned by `MultiStream`, which lives on the fusion server's background
++/// thread; reaching in from a caller's thread needs a message channel and a
++/// round trip. A generation counter needs neither. The comparison happens
++/// where the lookup already happens, the counter is a relaxed atomic readable
++/// from any thread, and bumping it is a single store.
++///
++/// It is also strictly safer than clearing. Clearing frees plans that may
++/// still be referenced by an in-flight execution; bumping the generation only
++/// makes future *lookups* miss, and leaves existing plans intact until they
++/// are dropped normally.
++///
++/// This is what makes the adaptive runtime path possible at all: a training
++/// process cannot be restarted between candidates, so measuring candidates on
++/// live training steps requires exactly this — the ability to make the next
++/// step re-explore under a different mask.
++pub fn bump_plan_generation() {
++    PLAN_GENERATION.fetch_add(1, Ordering::Relaxed);
++}
 +
 +/// Should a fuser stop accepting operations at this size?
 +///
@@ -362,4 +405,67 @@ index ffceffcab..618886fce 100644
 +            crate::blaze_plan_control::note_merge_accepted(a.position(), b.position());
              return Some(base);
          }
+     }
+diff --git a/crates/burn-fusion/src/stream/store/base.rs b/crates/burn-fusion/src/stream/store/base.rs
+index 8ce2e314e..79329a1b9 100644
+--- a/crates/burn-fusion/src/stream/store/base.rs
++++ b/crates/burn-fusion/src/stream/store/base.rs
+@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
+ pub(crate) struct ExecutionPlanStore<O> {
+     plans: Vec<ExecutionPlan<O>>,
+     index: ExecutionPlanIndex,
++    /// BLAZE PATCH: the plan generation each entry was built under, parallel to
++    /// `plans`. A lookup whose entry carries a stale generation is a miss, which
++    /// is how a plan can be changed without restarting the process.
++    generations: Vec<u64>,
+ }
+ 
+ /// How a list of operations should be executed.
+@@ -68,11 +72,36 @@ impl<O: core::fmt::Debug> ExecutionPlanStore<O> {
+         Self {
+             plans: Vec::new(),
+             index: ExecutionPlanIndex::default(),
++            generations: Vec::new(),
+         }
+     }
+ 
+     pub fn find(&self, query: SearchQuery<'_>) -> Vec<ExecutionPlanId> {
+-        self.index.find(query)
++        let found = self.index.find(query);
++
++        // BLAZE PATCH: a plan stamped with an older generation is a miss.
++        //
++        // The generation is carried in a parallel Vec rather than as a field on
++        // `ExecutionPlan` deliberately: it keeps the patch off every
++        // construction site of that struct, which is the difference between a
++        // hook that survives Burn's refactors and one that breaks on the next
++        // one.
++        //
++        // Filtering here rather than clearing the store is what makes this
++        // safe. Stale plans are left allocated and simply become unreachable,
++        // so nothing frees a plan an in-flight execution still holds.
++        let current = crate::blaze_plan_control::plan_generation();
++        if current == 0 {
++            // Fast path for the overwhelmingly common case: nothing has ever
++            // bumped the generation, so no plan can be stale and the filter is
++            // pure overhead. This keeps stock behaviour genuinely untouched.
++            return found;
++        }
++
++        found
++            .into_iter()
++            .filter(|id| self.generations.get(*id).copied().unwrap_or(0) == current)
++            .collect()
+     }
+ 
+     pub fn add(&mut self, exploration: ExecutionPlan<O>) -> ExecutionPlanId {
+@@ -88,6 +117,9 @@ impl<O: core::fmt::Debug> ExecutionPlanStore<O> {
+         });
+ 
+         self.plans.push(exploration);
++        // BLAZE PATCH: stamp the plan with the generation it was built under.
++        self.generations
++            .push(crate::blaze_plan_control::plan_generation());
+ 
+         id
      }

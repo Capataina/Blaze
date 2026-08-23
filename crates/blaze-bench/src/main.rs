@@ -239,6 +239,11 @@ fn main() {
         for round in 0..4 {
             let mask = if round % 2 == 0 { mask_a } else { mask_b };
             burn_fusion::blaze_plan_control::set_veto_mask(mask);
+            // Setting the mask alone changes nothing: Burn explores a graph
+            // once and then serves the cached plan forever. Bumping the
+            // generation makes every subsequent lookup miss, which is what
+            // actually forces a re-exploration under the new mask.
+            burn_fusion::blaze_plan_control::bump_plan_generation();
 
             // Warm up AFTER the switch: if a re-exploration is going to
             // happen at all, this is where it happens, and timing it would
