@@ -1,0 +1,445 @@
+# Blaze — folder memory
+
+**Blaze: Contract-Guarded Adaptive Kernel Fusion for Dynamic Tensor Execution.**
+
+A standalone research repository testing whether GPU fusion plans should be **measured on the target device** rather than chosen by a static cost model, built against Burn/CubeCL in Rust on Apple Silicon.
+
+`README.md` is the canonical design document — the problem, the science, the measurement protocol, the full system design. **This file does not repeat it.** This file carries current state, the decision record, what is verified versus assumed, the traps, and what happens next.
+
+> [!important] There is no git repository yet, by decision
+> Version control has not been initialised. Until it is, **this file is the substitute for commit history**: every decision, reversal and dead end goes here, because there is nowhere else for it to live. When git is initialised, the decision log below becomes the seed for the first commit body, and new reasoning moves into commit messages.
+
+---
+
+## Current state — 2026-08-23 (second session)
+
+**THE V1 GATE IS PASSED.** An intermediate fusion partition is the global optimum on an attention stack — faster than fusing everything *and* faster than fusing nothing, reproduced, at 7–17× the noise band. Details in the decision record.
+
+### The complete result matrix
+
+Four architectures × two control axes. Every cell measured with the same protocol on Apple M5, Burn `0.22.0-pre.2` @ `2c06be35`.
+
+```
+architecture      fusion worth   merge axis              ops-per-kernel axis
+                  (unfused vs                            (cap ops in one
+                   Burn's pick)                           fused kernel)
+─────────────────────────────────────────────────────────────────────────────
+elementwise chain    +1411%      only 1 boundary —       monotonic: more is
+                                 no space to search      always better
+CNN                   +141%      ZERO boundaries —       flat beyond cap 2
+                                 axis is empty
+attention               +4%      ** INTERIOR OPTIMUM **  flat beyond cap 4
+                                 -4.2%, beats both
+                                 endpoints
+residual MLP (w1025)   -19%      unfused wins outright   not tested
+```
+
+Two things this matrix establishes that no single measurement could:
+
+**The value of fusion spans three orders of magnitude across architectures** — from +1411% (refusing to fuse the chain is catastrophic) to −19% (insisting on fusing the MLP at width 1025 is actively harmful). No fixed policy serves both, which is the argument for measuring rather than assuming.
+
+**The two axes are not interchangeable.** Attention's win lives entirely on the *merge* axis — which blocks are allowed to join — and its ops-per-kernel axis is flat. The chain is the mirror image: its merge axis has nothing in it while the ops axis carries everything. A planner that controls only one axis would find nothing on half these workloads.
+
+Burn is now cloned locally and pinned, the source ledger below has been re-verified against that pinned checkout rather than against GitHub, and `crates/blaze-bench` exists and is compiling for the first time.
+
+The most important thing this session produced is **an architectural correction to the project's premise** — see the decision record. Burn does not rank fusion partitions with a shape-blind score. It does not rank partitions *at all*.
+
+```
+research and design    ██████████  done
+source re-verified     ██████████  done, against pinned SHA
+blaze-bench builds     ████░░░░░░  first compile in progress
+gate experiment (v1)   ░░░░░░░░░░  not started    ← everything still depends on this
+the system (v2)        ░░░░░░░░░░  gated on v1
+cross-device (v3)      ░░░░░░░░░░  gated on v2
+```
+
+### The pinned revisions — every number must cite these
+
+| What | Revision | Date |
+|---|---|---|
+| `tracel-ai/burn` at `vendor/burn-stock` | `2c06be351006851d42fdb6df16b976f4a82d9747` | 2026-08-21 |
+| `tracel-ai/cubecl`, pinned by Burn's own workspace | `48348968468e433235be3db6e7c344c34bc446c0` | via `Cargo.toml:225` |
+| Machine | Apple M5, macOS 26.5.2, rustc 1.96.0 | |
+
+Burn's workspace version at this revision is `0.22.0-pre.2`, edition 2024. The clone is 109 MB with full history (3113 commits) — full rather than shallow, deliberately, because `git log` archaeology replaced the Discord question.
+
+---
+
+## The map
+
+```
+Blaze/
+├─ README.md      Canonical design document: what Blaze is, the verified limitation in
+│                 Burn's source, why runtime plan measurement may be affordable when
+│                 schedule tuning is not, the v1/v2/v3 gate, the full measurement
+│                 protocol, system design, repository plan, scope boundaries, prior art
+├─ CLAUDE.md      This file — state, decision record, verified/assumed ledger, traps,
+│                 next actions. The stand-in for commit history until git exists
+├─ Cargo.toml     Workspace root. members = crates/*, and vendor/ is EXCLUDED — without
+│                 that exclusion cargo pulls Burn's ~30 crates in as workspace members
+├─ .gitignore     Written before vendor/ exists, deliberately: the one mistake that
+│                 would be genuinely expensive is committing a whole Burn checkout
+├─ burn.toml      Burn's runtime config, read from the working directory. THIS FILE IS
+│                 THE EXPERIMENT'S INDEPENDENT VARIABLE — the driver scripts rewrite it
+│                 between runs, because Burn's config is a process-global singleton
+├─ patches/
+│  └─ burn.patch  TRACKED. The Burn-side change, regenerated with
+│                 `cd vendor/burn-stock && git diff > ../../patches/burn.patch`.
+│                 Since vendor/ is gitignored and Blaze has no repo yet, this file is
+│                 currently the ONLY durable copy of the Burn-side work
+├─ crates/        Blaze's own code — see crates/CLAUDE.md
+│  └─ blaze-bench/   The v1 feasibility rig — see its own CLAUDE.md
+└─ vendor/           GITIGNORED ENTIRELY
+   └─ burn-stock/    Pinned Burn checkout, full history, now carrying the Blaze patch.
+                     A second clean checkout appears only when v2 needs stock-vs-Blaze;
+                     v1 does not need one, because both arms share a binary and an
+                     unset veto mask is bit-identical to stock
+```
+
+Directories from the README's planned layout are still created **when they hold something**. `results/`, `patches/`, `experiments/` and the rest do not exist yet because nothing has produced content for them.
+
+---
+
+## What is verified, and what is not
+
+The single most useful thing in this file. A later session must not promote an inference into a fact.
+
+### Verified against the pinned checkout (`2c06be35`, re-read 2026-08-23 session 2)
+
+Every row below was re-confirmed against `vendor/burn-stock` at the pinned SHA, not against GitHub. The paths are exact.
+
+| Claim | Where |
+|---|---|
+| The fusion cost model is `100×IO + 10×launch − 50×penalty`, hand-set, with the comment "Those could be tweaked eventually." | `burn-cubecl-fusion/src/engine/scoring.rs:56` |
+| It counts I/O **operations**, not bytes — shape-blind and device-blind | same file, `calculate_score` |
+| `FACTOR_SAVED = 100`, `FREE_OPS = 64`, `PENALTY_PER_OP = 0` on the router path | `burn-router/src/fusion.rs:199-201` |
+| A placeholder score survives in-tree: `Some(_) => 100, // TODO : proper score calculation` | `burn-cubecl-fusion/src/optim/nhwc_relayout/fuser.rs:133` |
+| `find_best_optimization_index` is an argmax over competing **fusers** on one block | `burn-fusion/src/search/block.rs:433` |
+| `BeamSearchConfig` exists, `max_blocks` default 5, `max_explorations` default `None` | `burn-std/src/config/fusion.rs:53` |
+| `FusionInspector` behind `#[cfg(feature = "test-util")]`, not `cfg(test)` | `burn-fusion/src/lib.rs:28-29`, used from the external `burn-backend-tests` crate |
+| **Burn has NO plan-level ranking whatsoever** — the only score comparison in the entire fusion search path is the fuser argmax | see the decision record below; three independent confirmations |
+| `merge_blocks` is greedy and deterministic — merges everything legal, returns Full/Partial/Fail, never ranks alternatives | `burn-fusion/src/search/merging.rs:37` |
+| Burn's config is a **process-global singleton**; `set` panics on a second call | `cubecl-environment/src/config/mod.rs:126-128` |
+| `CUBECL_AUTOTUNE_LEVEL` **does** bind on the Metal path | measured: `full` vs default changed fused timing 0.8749 → 0.8773 ms, i.e. it took effect and changed nothing |
+| Burn builds and runs on Metal + fusion + autotune on this machine | `blaze-bench` runs; Apple M5, macOS 26.5.2, rustc 1.96.0 |
+| **An alternative legal plan beats Burn's pick by 21.5%** at batch 1024 × width 512 on the 5-op MLP | reproduced twice (−21.31%, −21.51%) against a 1.3% band; not an autotune artefact |
+
+### NOT verified — do not treat as fact
+
+| Claim | Status |
+|---|---|
+| That an **intermediate** partition ever wins | The live question. Config levers only reach coarser partitions and the unfused endpoint, never a different cut of the same graph. Needs the `merge_two` patch |
+| That the 21.5% result generalises beyond that one shape | One shape, one graph, f32, one device. Its neighbours at 512/768/1280 showed nothing like it |
+| The backward pass emits ops into the same fusion stream | Still inferred from architecture. Load-bearing for the "forward-only is a third of training" caveat |
+| Burn's maintainers have not already tried plan-level measurement | Searched: `git log -S find_best_optimization_index`, message greps, and a TODO sweep of the whole fusion decision path. **Found nothing either way.** Burn's commit bodies are squashed one-liners with no reasoning, so absence here is weak evidence. The Discord question was **killed by decision** — see the decision record |
+| The "~8% throughput cost" figure | One user's report on CUDA. Motivating anecdote for the sibling project, not measured here |
+| Every timing number in the README's example tables | **Illustrative placeholders**, still. The real numbers live in this file and in `crates/blaze-bench/CLAUDE.md` |
+
+---
+
+## Decision record
+
+Chronological, because several of these reversed earlier positions. This is the git history until git exists.
+
+### 2026-08-23 — the project was validated before being accepted
+
+The original concept arrived as a 69-section document. Rather than building it, the premise was checked against Burn's actual source. It survived, and improved: the cost model is *worse* than the document claimed, because it counts operations rather than bytes and therefore cannot see tensor size at all.
+
+Three claims in the original document were **wrong and are corrected in the README**:
+
+1. *"Burn commits to one plan with no search."* It searches. The gap is in the ranking.
+2. *"`find_best_optimization_index` picks a fusion plan."* It picks among *fusers* bidding on the same block.
+3. *"Exposing alternative plans is step 6 of Phase 0."* Burn has no alternative-partition machinery at all. Building it **is** the project, not a preliminary.
+
+Also corrected: the document proposed persistent guarded caching as a contribution. **CubeCL already has a persistent autotune cache.** What it lacks is a guard covering alignment, stride and contiguity — its `checksum` covers code identity and its `bounds` field is optional and size-only.
+
+### 2026-08-23 — scope cut, from 69 sections to a gated three
+
+The original plan front-loaded architecture and deferred measurement. Inverted: the gate comes first, and the CUDA arm, oracle mode, ablation matrix and nine research questions all sit downstream of it. Rationale in the README.
+
+### 2026-08-23 — the correctness work was folded in, then deliberately split back out
+
+A combined project was proposed: fix Burn's unsound autotune cache keys (a *proven* problem, with filed bugs) as phase 1, then the fusion planner (an *unproven* opportunity) as phase 2, unified by a shared contract mechanism. The argument for combining was that it derisked the whole thing — the correctness half guarantees a result even if the fusion gate fails.
+
+**Caner rejected the combination, and was right.** An upstream bug belongs upstream; wrapping it inside a research repo contorts Blaze's scope to manufacture a safety net. The two are different artefacts with different risk profiles.
+
+**The consequence was named and accepted:** Blaze now has no fallback. If the v1 gate fails, Blaze becomes a negative-result write-up rather than the system in the README. Caner accepted this explicitly. Do not quietly re-add the correctness work to hedge — that decision has been made once.
+
+The autotune work is tracked as **CAP-235** and is the pivot target if the gate fails.
+
+### 2026-08-23 — file issues upstream, never pull requests
+
+If the work produces upstream-relevant findings, they are filed as **issues with reproductions**, not PRs. An issue cannot be rejected; a PR reintroduces exactly the acceptance anxiety this project's standalone framing exists to avoid. The OSS-contributor credential is already banked (burn PR #4894, A-FINE, merged). A PR is optional, later, and never blocking.
+
+### 2026-08-23 — the name
+
+`Blaze: Contract-Guarded Adaptive Kernel Fusion for Dynamic Tensor Execution`. Two words added to the original title so that the contract/guard layer belongs in the name rather than reading as a side quest.
+
+**"Verified" was considered and rejected** for the title. In systems and PL it implies formal proof; this project does empirical differential measurement. Using it invites a question the project cannot answer and puts it on the back foot. Same reason "soundness" stays in prose and out of the title. Revive only if the project ever grows an actual proof.
+
+### 2026-08-23 — no empty scaffolding
+
+The original document's full directory tree is a destination, not a starting point. Directories appear when they hold content. Structure that exists for imagined future content is the failure the Craftsmanship bar names directly.
+
+---
+
+### 2026-08-23 (session 2) — the premise was corrected: Burn does not rank plans *at all*
+
+The single most important finding so far, and it changes what the README argues.
+
+The README's motivation says Burn "ranks fusion plans with a shape-blind score, so it sometimes ranks wrong". **That is false as written.** There is no ranking of partitions to be wrong. Three independent confirmations against the pinned checkout:
+
+1. A grep for every score comparison across `burn-fusion/src/search/` and `src/stream/execution/` returns exactly one: `block.rs:443`, inside `find_best_optimization_index`.
+2. That argmax ranges over `optimizations: &mut [Box<dyn OperationFuser<O>>]` — competing *fusers* (elementwise vs matmul vs reduce) bidding on one already-formed block. It never sees an alternative partition.
+3. Partitions come from `merge_blocks` in `merging.rs`, which is greedy and deterministic: it merges everything it legally can. The one other `score` that looked like a plan comparison, at `optimization/stream.rs:629`, turned out to be inside `#[cfg(test)] mod tests` — a test helper.
+
+So the accurate claim is: **Burn greedily maximises fusion, then picks which fuser implements each resulting block.** The famous cost model chooses an implementation and gates fuse-versus-don't per block; it never chooses a partition.
+
+This is a *better* motivation than the original — there is genuinely nothing there, not even a crude ranking — but the README's premise paragraph needs rewriting to say it. It also moves the patch target: intercepting `find_best_optimization_index` changes which fuser wins, **not** which partition runs. The lever for partitions is `merge_two` / block formation.
+
+### 2026-08-23 (session 2) — the Discord question was killed permanently
+
+Decided by Caner: no asking maintainers whether plan-level measurement has been tried. The reasoning is that an async dependency on strangers sits on the critical path with no known latency, and the answer may never come.
+
+The accepted cost: the one risk source-reading cannot rule out — that maintainers tried this and rejected it for a reason that never reached the code — is now simply accepted, in the same spirit as the no-fallback bet.
+
+The partial replacement, which is better than nothing and entirely under our control: the full clone gives `git log -S`, message greps and closed-PR archaeology. That was run and **found nothing either way**. Burn's commit bodies are squashed one-liners with no reasoning, so this is weak evidence rather than a clean negative.
+
+### 2026-08-23 (session 2) — the first workload was too small to answer the question
+
+Built, measured, and replaced. Worth recording because the failure was invisible until measured.
+
+The first MLP was `matmul → relu → matmul → relu → matmul`. Five operations. It ran and produced clean numbers, and it was the wrong instrument twice over:
+
+- **Almost no legal partitions**, so "does an intermediate plan win" was unanswerable by construction.
+- **Matmul-dominated**, so fusing everything beat fusing nothing by only 1.10% at 64×512. That figure is a *ceiling* on what any plan chooser could ever recover there.
+
+The rule this produced, now recorded in `crates/blaze-bench/src/networks/CLAUDE.md`: **before hunting for a better plan on a workload, measure what fusion is worth on it at all.** If fused-versus-unfused is inside the noise band, that workload cannot answer the question no matter how good the chooser is.
+
+Replaced by a residual feed-forward stack — LayerNorm, Linear, Gelu, Linear, residual add, ×depth — which has reductions, joins and long elementwise chains, and therefore an actual plan space.
+
+### 2026-08-23 (session 2) — the measurement instrument was rebuilt twice on evidence
+
+Two instrument defects were found by measurement rather than by reasoning:
+
+**Observation contaminated the measurement.** Turning Burn's fusion logger on to stdout to read the plan back moved the median from 0.4886 → 0.6828 ms and took the noise band from 8.5% → 22.5%, because the writes land inside the timed region. Plan readback and timing are now separate run modes, never one run doing both.
+
+**Min/max was a useless noise band.** It reported ±8.5% on a run whose interquartile spread was 1.5%, because with a few dozen samples the extremes are unstable. A threshold that swings 5× on re-measurement cannot gate a decision. Replaced with half the p5–p95 spread.
+
+The combination of a bigger workload and median-of-medians across alternating processes took the band from ±8.5% to **±0.22%** — roughly a 40× improvement in resolution, and the difference between being able to see a 1% effect and not.
+
+### 2026-08-23 (session 2) — a 21.5% gap was found, reproduced, and survived its confound
+
+On the original five-operation MLP at batch 1024 × width 512, **not fusing beat Burn's fused pick by 21.5%**.
+
+- Reproduced: −21.31% in the first sweep, −21.51% in a dedicated confirmation run.
+- Against a 1.30% band — a 16× signal-to-noise ratio.
+- Structured rather than isolated: neutral at 512 and 768, inverted at 1024, then *fusion wins* by 21.5%, 18.7% and 10.6% at 1280, 1536 and 2048. The fused path jumps 0.679 → 0.876 ms between batch 768 and 1024 while the unfused path stays flat until 1280.
+- **Not an autotune artefact.** At `CUBECL_AUTOTUNE_LEVEL=full`, which disables shape bucketing, the fused path measured 0.8773 ms against 0.8749 ms at default — unchanged. This also settles the open question of whether that variable binds on Metal: it does.
+
+What this licenses and what it does not: it demonstrates that Burn's fuse-everything policy is sometimes badly wrong, on a real shape, measurably. It does **not** demonstrate that intermediate partitions are worth searching, because "unfused" is an endpoint rather than a middle. Both endpoints are legitimate candidates in Blaze's own candidate set, so this is a genuine win for a chooser — but the project's distinctive claim needs the middle.
+
+### 2026-08-23 (session 2) — the plan space was enumerated exhaustively, and only the endpoints matter *on this graph*
+
+The strongest result of the session, and it is partly negative.
+
+Instrumenting `merge_two` to announce every **accepted** merge showed that on the residual MLP at width 1025, Burn makes only **8 accepted merges at 5 distinct boundaries: {2, 7, 9, 11, 12}**. That is a plan space of 2⁵ = 32 partitions — small enough to time every single one rather than sample.
+
+All 32 were timed, 3 rounds × 12 samples each, alternating. The masks were confirmed to genuinely change the partition first (fused-block counts 262–272, unfused-op counts 860–1013, accepted merges 8 → 0 as the mask fills).
+
+```
+unfused (endpoint)        96.67 ms    -17.84%   ** the winner **
+best intermediate        117.12 ms     -0.46%   inside its 1.64% band
+Burn's pick              117.66 ms    baseline
+worst intermediate       119.64 ms     +1.68%
+```
+
+**Not one of the 30 intermediate partitions beat Burn's pick past its band.** They span a range of about 2%, clustered tightly around the baseline, while the unfused endpoint sits 18% below all of them.
+
+Because the space is *exhausted* rather than sampled, this closes the question for this graph rather than leaving it open. The honest statement: on the residual MLP at width 1025, the fusion plan decision is effectively **binary** — fuse maximally, or do not fuse — and the middle is irrelevant.
+
+**A structural caveat that bounds the claim.** Vetoing merges controls *block merging only*. Even with all 8 merges vetoed, 262 blocks remained fused, because the fusers still fuse *within* each block. So the enumerated space is the block-merge space, not the whole partition space; a second axis sits below it, reachable only by also constraining each fuser's operation acceptance. What is exhausted is one axis, and it is the axis Burn's own merge machinery exposes.
+
+### 2026-08-23 (session 2) — two instrument defects were caught by refusing to trust a positive result
+
+Both are recorded because each produced a *plausible* number that would have entered the record as a finding.
+
+**The stride veto was a dud, for a reason worth remembering.** `BLAZE_VETO_STRIDE` vetoed boundaries where `position % stride == phase`, on the assumption that block positions were spread across the graph's ~580 operations. They are not: the real boundaries are {2, 7, 9, 11, 12}, all tiny. The modulus almost never landed on one, so strides 2/3/4/6/8 produced fused-block counts of 262/264/264/264/264 — near-identical plans. The four "intermediate wins" it reported at ~1.2% were an artefact. **Guessing where the decision points are is not a substitute for instrumenting where they are.**
+
+**A control must be more sensitive than the effect it licenses.** The zero-mask inertness test passed with a gap of +0.25% against a band of ±1.67%. That is not evidence of inertness at the 1.2% scale the sweep then claimed. Any invariant test must resolve better than the smallest effect that will be claimed through it, and the first one did not.
+
+Two candidate wins from the earlier config sweep also failed reproduction — `blocks3` went 1.81% → 1.17% (inside band) and `blocks10` went 1.55% → 0.19%. Only the straddle result survived, and it strengthened: 18.09% → 18.95%.
+
+### 2026-08-23 (session 2) — THE GATE IS PASSED: an intermediate partition is the global optimum on attention
+
+The result the project exists to find, on the architecture theory predicted it would appear in.
+
+On a 4-block attention stack (`batch 8 × seq 256 × dim 256`), vetoing a specific merge decision produces a partition that is faster than **both** endpoints. 12 alternating rounds × 20 samples:
+
+```
+plan     cuts vetoed        median      band     vs Burn's pick
+mask48   b4+b5            41.326 ms    0.46%       -4.22%
+mask18   b1+b4            41.338 ms    0.25%       -4.20%
+mask50   b1+b4+b5         41.502 ms    0.54%       -3.82%
+mask34   b1+b5            42.627 ms    0.33%       -1.21%
+mask2    b1               42.783 ms    1.66%       -0.85%  (inside band)
+mask0    Burn's pick      43.149 ms    0.56%       baseline
+unfused  fuse nothing     44.673 ms    0.37%       +3.53%
+```
+
+**The ordering is the claim**: intermediate (41.3 ms) beats fuse-everything (43.1 ms) beats fuse-nothing (44.7 ms). A measured chooser wins 4% here that neither endpoint could reach.
+
+**What makes this credible rather than a lucky cell** is the structure across neighbours, which is why they were included. Every mask containing cut **b4** wins by ~4.2%; every mask without it does not. The effect is attributable to one identifiable merge decision rather than smeared across the mask space. Signal-to-noise runs 7× to 17× depending on the mask.
+
+It also reproduced and strengthened: the discovery run gave −3.98% at ±1.19%, the confirmation −3.82% at ±0.56%.
+
+**Why attention and not the others** — this was predicted before it was measured, from the operator-fusion literature: nested matmuls are reported to degrade under full fusion (the GCN/GraphSAGE finding), and attention is exactly `matmul → softmax → matmul` with a reduction in the middle. The reduction is the hardest legal fusion boundary, since it cannot emit an output until it has consumed every input, so fusing across it forces the whole `[batch, seq, seq]` intermediate to stay live. That is the textbook place for register pressure to bite, and it is where the win turned up.
+
+### 2026-08-23 (session 2) — the winning plan is numerically identical, verified
+
+The last gap between "this partition is faster" and "this partition is faster *and correct*", now closed.
+
+Fingerprints of one attention forward pass, same seed so the weights are identical and the fusion plan is the only variable:
+
+```
+plan       logit sum        mean|logit|    predictions   finite
+mask0      71.643312286     0.252321389    119789        true    Burn's pick
+mask50     71.643312286     0.252321389    119789        true    -3.82% winner
+mask48     71.643312286     0.252321389    119789        true    -4.22% winner
+mask18     71.643312286     0.252321389    119789        true    -4.20% winner
+unfused    71.643301276     0.252321397    119789        true
+```
+
+**Every winning intermediate plan is bit-identical to Burn's pick** — not merely within tolerance, identical to all printed digits. The 4.2% is free.
+
+The unfused endpoint differs by `1.10e-5` absolute, `1.54e-7` relative. That is essentially f32 machine epsilon (`1.19e-7`) and is the expected signature of a different accumulation order, not a defect. Per-row argmax is identical across all five plans, which is the bar that actually matters: rounding may move a logit, it must never move the answer.
+
+A useful side effect: the bit-identical fingerprints between `mask0` and the vetoed masks are independent evidence that the Blaze patch changes *which operations are grouped* without perturbing the arithmetic — which is what a partition control is supposed to do and what a buggy one would not.
+
+### 2026-08-23 (session 2) — the cost-of-measurement objection, computed rather than feared
+
+Raised as a possible v2 killer, and retired after doing the arithmetic from measured numbers rather than guessing.
+
+Attention runs at 43.095 ms per sample over 5 forward passes, so ~8.6 ms per pass. Selecting among 7 candidate plans at ~10 iterations each is 70 iterations, or 0.60 s. Against a 4.2% saving that is a **break-even of about 14 seconds of training**.
+
+The sharper version, which Caner supplied and which is correct: **during training the measurement iterations are real training steps.** They update weights and make progress like any other step, so the cost is not their full duration but only the *penalty* of running them under a suboptimal plan — roughly 70 × 4% × 8.6 ms ≈ 24 ms, putting break-even under a second.
+
+This is the difference between a synthetic benchmark, which discards its warm-up, and a training run, which does not. The consequence for scope: anyone training long enough to care about a 4% throughput difference trains for orders of magnitude longer than selection costs, and anyone training for two minutes should flip the flag by hand. A guard that estimates selection cost from the first few iterations and declines to search on short runs is a cheap policy, not a research problem.
+
+### 2026-08-23 (session 2) — what each architecture actually showed
+
+All four measured with the same protocol. The spread is the point: **the value of fusion varies by more than three orders of magnitude across architectures**, which is itself an argument that a single fixed policy cannot be right for all of them.
+
+```
+architecture        fusion worth    best plan            what it teaches
+elementwise chain      +1411%       fuse everything      fusion is enormous here; only
+                                                         1 merge boundary, so the merge
+                                                         veto has nothing to search
+CNN                     +141%       fuse everything      ZERO merge boundaries — Burn
+                                                         does not merge blocks at all on
+                                                         convs, so this axis is empty
+attention                 +4%       INTERMEDIATE         the interior optimum
+residual MLP              -19%      fuse nothing         Burn's policy is actively wrong;
+                                                         confirmed three times
+```
+
+The two extremes bracket the argument neatly. On the chain, refusing to fuse costs 15×. On the MLP at width 1025, insisting on fusing costs 19%. No fixed policy can serve both, which is the case for measuring.
+
+### 2026-08-23 (session 2) — the merge veto reaches only one of two axes
+
+Discovered by measurement, and it bounds every negative result recorded above.
+
+Vetoing merges controls **which blocks join**. It cannot subdivide a single block, because within-block fusion is decided by the fuser's own operation acceptance. Two consequences, both measured:
+
+- The elementwise chain is fused into essentially **one block**, so the merge veto found one boundary and a plan space of two — on the workload where fusion is worth 1411%.
+- The CNN produced **zero** accepted merges, so the merge veto is completely inert there.
+
+A second control was therefore added: `BLAZE_MAX_OPS_PER_KERNEL`, patched into `burn-cubecl-fusion/src/engine/fuser.rs`, which closes a fuser once it has accepted a given number of operations. That is the axis the register-pressure mechanism actually lives on — every extra fused op extends the lifetime of temporaries and partial sums until values spill to local memory.
+
+**So "no interior optimum" on the chain and the CNN means only "none on the merge axis".** Those workloads have not yet been searched on the axis where theory says their optimum would be.
+
+## Rejected, with revival conditions
+
+Keeping these so they are not re-argued in three months.
+
+| Rejected | Why | What would revive it |
+|---|---|---|
+| Folding the autotune-key fix into Blaze | Different artefact, different risk profile; contorts scope | Nothing — decided and accepted 2026-08-23 |
+| "Verified" in the project name | Implies formal methods the project does not do | An actual proof layer |
+| Building the full `crates/` tree up front | Empty folders are not progress | Content that needs a home |
+| Starting with architecture rather than measurement | The premise is unproven; architecture-first risks months on a dead gap | Gate passes |
+| Claiming novelty of measurement-based fusion selection | FusionStitching (2020) and others got there first | Nothing — the honest claim is the *setting*, not the technique |
+| Claiming Blaze improves model accuracy | Fusion changes rounding, not mathematics; any gain is seed noise | Nothing. See the README's control-variable section |
+| Upstream PR as part of this project | Acceptance risk the standalone framing exists to avoid | A maintainer explicitly inviting one, after the fact |
+
+---
+
+## Traps
+
+**The measurement traps are the ones that will actually bite**, because each produces a confident number that is wrong rather than an obvious failure.
+
+- **Timing without an explicit device sync measures nothing.** GPU work is asynchronous; wall-clock around a dispatch times how fast Rust enqueues work.
+- **Never measure plans in blocks** (`P0×100`, then `P1×100`). Thermal throttling on a laptop makes that a measurement of the cooling curve. Interleave and randomise.
+- **Measure the noise band before measuring any difference.** Run one plan against itself ~20 times. Any gap smaller than that spread is unmeasured, not small.
+- **Confirm the plan actually changed before timing it.** Use `FusionInspector` and the kernel dispatch count. A "different plan" issuing the same dispatch count changed nothing.
+- **The sync-point trick contaminates its own measurement.** Forcing a readback between operations does chop the graph without a patch, but the sync's cost lands inside the number. Smell test only.
+- **Forward-only covers roughly a third of a training step.** Screening result, never the published claim.
+- **Two Burn checkouts, not one.** A single modified checkout compared against remembered numbers shares autotune caches and build artefacts, and the baseline stops being reproducible.
+- **Gitignore the Burn checkout, track the patch.** Ignoring a modified checkout means the Burn-side work is saved nowhere and dies with the disk.
+- **Burn moves fast in exactly this code.** A fusion search-engine refactor shipped recently. Pin revisions; expect the integration to rot; prefer speed over thoroughness on the integration layer.
+
+### Traps confirmed by walking into them (2026-08-23 session 2)
+
+- **Observation contaminates the measurement.** Turning Burn's fusion logger on to stdout to read a plan back moved the median from 0.4886 → 0.6828 ms and took the noise band from 8.5% → 22.5%, because the writes land inside the timed region. Plan readback and timing are separate runs, permanently.
+- **A "different plan" is frequently the same plan.** `max_blocks = 1` produced a byte-identical partition to the default on the small MLP — same `score=410, 3 ops`. Timing them would have yielded a confident number about nothing. Confirm the plan changed *before* timing it.
+- **Min/max is not a usable noise band.** It reported ±8.5% on a run whose interquartile spread was 1.5%; with a few dozen samples the extremes are unstable. A threshold that swings 5× on re-measurement cannot gate a decision. Use half the p5–p95 spread.
+- **A workload too small to have a plan space cannot answer the question**, and looks fine while failing. The first MLP was five operations and matmul-dominated, capping recoverable headroom at ~1%. Measure what fusion is *worth* on a workload before hunting for a better plan on it.
+- **Burn's config is a process-global singleton**, so plans cannot be switched inside one process. Every plan comparison is across processes, and the interleaving that protects against thermal drift has to live in the driver script.
+- **`flush` and `sync` are both required and neither is sufficient.** Burn's fusion backend buffers operations to build optimisations; GPU execution is async on top of that.
+- **A shell redirect opens its target before the script's own `mkdir` runs.** Cost one failed sweep.
+
+---
+
+## Operating manual
+
+- **`README.md` is canonical for design.** This file is canonical for state and decisions. When they disagree about *what the project is*, the README wins; about *where it stands*, this file wins. Fix the disagreement rather than living with it.
+- **Update this file in the same change that makes it stale.** Especially the verified/unverified ledger — promoting a row from unverified to verified is the single most valuable edit anyone will make here.
+- **Every number gets its provenance.** Which machine, which Burn revision, which autotune level, how many samples, and the noise band it was measured against. A figure without those is not a measurement.
+- **British English**, matching the rest of the portfolio.
+- Blaze is a **standalone research repository**, not a Burn fork and not a Burn contribution. Keep the intellectual core visibly in `crates/`, and keep Burn-side changes to integration hooks.
+
+---
+
+## Next actions
+
+The first session's list is complete. Steps 1–5 — Burn on Metal, plan readback, fused-vs-unfused, the noise band, and a forced alternative plan — all landed on 2026-08-23. The Discord step was killed by decision.
+
+What remains, in order:
+
+```
+1. Build the patched binary and prove the veto mask reaches genuinely
+   intermediate partitions — verified through the fusion log, NOT by timing
+2. Prove the zero-mask invariant: with BLAZE_VETO_MASK unset, timings must be
+   statistically indistinguishable from the unpatched binary. Without this the
+   "burn_pick" arm is not Burn's behaviour and every comparison is void
+3. Sweep the veto space on the residual MLP: does any intermediate partition
+   beat Burn's greedy pick past the band, on any shape?
+4. If yes — the gate is passed on the project's own terms, not just the
+   endpoints. Record it, then decide whether v2 starts
+5. If no — extend to the CNN and reduction workloads before concluding.
+   A negative on one topology is not a negative on the technique
+```
+
+**Step 2 is the sleeper now**, replacing the noise band. The patch touches `merge_two`, which is on the path of every fusion decision Burn makes. If the zero-mask path is not genuinely inert, the baseline arm silently stops being stock Burn and every number in the project becomes a comparison against a mutant. The module is written to short-circuit before any observable side effect, and that claim needs measuring rather than trusting.
+
+**The instrument question is settled.** The noise band was the thing that could have killed the measurement design; on the residual MLP it is ±0.22% within a run and ±0.5–0.7% across alternating rounds. Wall-clock timing resolves ~1% effects reliably here, so the fallback to dispatch counts and GPU timestamps is not needed.
+
+---
+
+## Place in the whole
+
+Blaze sits in the systems-plus-ML corner of the portfolio, alongside the merged Burn A-FINE contribution (PR #4894) that established familiarity with this codebase, NeuroDrive's differential testing and numerical kernels, and the tModLoader profiler's instrumentation work.
+
+It is tracked as **CAP-234** in the Linear Incubator, status Planning. Its sibling **CAP-235** holds the upstream autotune-key work, deliberately out of scope here and the pivot target should this project's gate fail.
+
+**The deliverable is the write-up, not the repository.** A fourth impressive repo nobody reads converts to nothing. Publication is part of the definition of done, not an epilogue.
