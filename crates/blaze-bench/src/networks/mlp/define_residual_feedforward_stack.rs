@@ -144,7 +144,7 @@ impl ResidualFeedForwardBlock {
 /// A deep, wide MLP: an input projection, a stack of residual blocks, and a
 /// classification head.
 #[derive(Module, Debug)]
-pub struct MultiLayerPerceptron {
+pub struct ResidualStack {
     embed: Linear,
     blocks: Vec<ResidualFeedForwardBlock>,
     head: Linear,
@@ -155,7 +155,7 @@ pub struct MultiLayerPerceptron {
 /// moves the ratio of elementwise work to matmul work, which is what decides
 /// whether fusion is worth anything at all on this graph.
 #[derive(Debug, Clone)]
-pub struct MultiLayerPerceptronShape {
+pub struct ResidualStackShape {
     pub input_features: usize,
     pub width: usize,
     pub expansion: usize,
@@ -163,7 +163,7 @@ pub struct MultiLayerPerceptronShape {
     pub classes: usize,
 }
 
-impl Default for MultiLayerPerceptronShape {
+impl Default for ResidualStackShape {
     fn default() -> Self {
         // MNIST-shaped input by default, so the same network definition serves
         // both the timing runs and the numerical-equivalence check without
@@ -178,7 +178,7 @@ impl Default for MultiLayerPerceptronShape {
     }
 }
 
-impl MultiLayerPerceptronShape {
+impl ResidualStackShape {
     pub fn describe(&self) -> String {
         format!(
             "{} -> [{} x{} residual block]x{} -> {}",
@@ -196,8 +196,8 @@ impl MultiLayerPerceptronShape {
         self.depth * 14 + 4
     }
 
-    pub fn init(&self, device: &Device) -> MultiLayerPerceptron {
-        MultiLayerPerceptron {
+    pub fn init(&self, device: &Device) -> ResidualStack {
+        ResidualStack {
             embed: LinearConfig::new(self.input_features, self.width).init(device),
             blocks: (0..self.depth)
                 .map(|_| ResidualFeedForwardBlock::new(self.width, self.expansion, device))
@@ -207,7 +207,7 @@ impl MultiLayerPerceptronShape {
     }
 }
 
-impl MultiLayerPerceptron {
+impl ResidualStack {
     /// # Shapes
     ///   - input  `[batch, input_features]`
     ///   - output `[batch, classes]`

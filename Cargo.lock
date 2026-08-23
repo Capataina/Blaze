@@ -388,6 +388,7 @@ dependencies = [
 name = "blaze-bench"
 version = "0.2.0"
 dependencies = [
+ "blaze-core",
  "burn",
  "burn-fusion",
  "burn-wgpu",

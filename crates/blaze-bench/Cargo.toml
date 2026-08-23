@@ -12,6 +12,7 @@ edition = "2024"
 # a genuinely different plan from an identical one, and every timing number
 # downstream would be unfalsifiable.
 [dependencies]
+blaze-core = { path = "../blaze-core" }
 burn = { path = "../../vendor/burn-blaze/crates/burn", features = ["metal"] }
 burn-wgpu = { path = "../../vendor/burn-blaze/crates/burn-wgpu", features = [
     "metal",

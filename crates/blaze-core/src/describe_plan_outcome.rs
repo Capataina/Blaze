@@ -81,12 +81,14 @@ fn render_cut_point_legend(w: &mut String, report: &SelectionReport) {
 
 fn render_candidate_table(w: &mut String, report: &SelectionReport) {
     let _ = writeln!(w);
+    // 14 wide, because "intermediate" is 12 characters and a column that its
+    // own labels overrun makes the table unreadable exactly where it matters.
     let _ = writeln!(
         w,
-        "  {:<10}{:<26}{:>11}{:>8}{:>10}   {}",
+        "  {:<14}{:<26}{:>11}{:>8}{:>10}   {}",
         "plan", "clusters", "median", "band", "vs base", "notes"
     );
-    let _ = writeln!(w, "  {}", "-".repeat(96));
+    let _ = writeln!(w, "  {}", "-".repeat(100));
 
     // Timed candidates first, fastest to slowest; then everything that never
     // reached timing, so the eye lands on results before exclusions.
@@ -125,7 +127,7 @@ fn render_candidate_table(w: &mut String, report: &SelectionReport) {
 
         let _ = writeln!(
             w,
-            "  {:<10}{:<26}{:>8.3} ms{:>7.2}%{:>9.2}%   {}",
+            "  {:<14}{:<26}{:>8.3} ms{:>7.2}%{:>9.2}%   {}",
             o.candidate.kind.label(),
             clusters,
             median,

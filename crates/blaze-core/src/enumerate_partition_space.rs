@@ -96,25 +96,35 @@ impl Candidate {
     /// The clustering this candidate produces, rendered against the full cut
     /// point list. The report's most important line, because it is the only
     /// place a reader sees *what was actually done* rather than a mask number.
+    ///
+    /// # The model, which the first version got wrong
+    ///
+    /// `n` cut points divide the graph into `n + 1` **segments**, and a veto at
+    /// cut `i` separates segment `i` from segment `i + 1`. Rendering the cut
+    /// points themselves as the group contents — the first attempt — silently
+    /// loses the first cut, because there is no separator position before the
+    /// first element. Two genuinely different plans then displayed identically,
+    /// which in a report whose whole job is showing what differs is worse than
+    /// printing nothing.
+    ///
+    /// Segments are shown as indices; the cut points that produced the splits
+    /// are named alongside, since a reader needs both — the shape of the
+    /// partition and which decisions made it.
     pub fn render_clusters(&self, all_cuts: &[CutPoint]) -> String {
+        let segments = all_cuts.len() + 1;
         match &self.control {
-            PlanControl::DisableFusion => all_cuts
-                .iter()
+            PlanControl::DisableFusion => (0..segments)
                 .map(|_| "[·]".to_string())
                 .collect::<Vec<_>>()
-                .join("")
-                + "[·]",
+                .concat(),
             PlanControl::VetoMerges(cuts) => {
-                let mut out = String::from("[");
+                let mut out = String::from("[0");
                 for (i, b) in all_cuts.iter().enumerate() {
-                    if i > 0 {
-                        if cuts.contains(b) {
-                            out.push_str("][");
-                        } else {
-                            out.push(' ');
-                        }
+                    if cuts.contains(b) {
+                        out.push_str(&format!("][{}", i + 1));
+                    } else {
+                        out.push_str(&format!(" {}", i + 1));
                     }
-                    out.push_str(&format!("b{b}"));
                 }
                 out.push(']');
                 out
@@ -221,6 +231,48 @@ mod tests {
         assert_eq!(c.len(), 2);
         assert!(c[0].is_baseline());
         assert_eq!(c[1].kind, CandidateKind::NoFusion);
+    }
+
+    #[test]
+    fn a_cut_at_the_first_boundary_is_visible() {
+        // The first version of `render_clusters` emitted separators only
+        // *between* cut points, so a veto at the first one produced no visible
+        // change and two different plans displayed identically. In a report
+        // whose entire job is showing what differs, that is worse than printing
+        // nothing at all.
+        let all = vec![1, 2, 4, 5, 6];
+        let cut_first = Candidate {
+            id: 1,
+            kind: CandidateKind::Intermediate,
+            control: PlanControl::VetoMerges(vec![1]),
+        };
+        let cut_none = Candidate {
+            id: 0,
+            kind: CandidateKind::FullFusion,
+            control: PlanControl::VetoMerges(Vec::new()),
+        };
+        assert_ne!(
+            cut_first.render_clusters(&all),
+            cut_none.render_clusters(&all)
+        );
+    }
+
+    #[test]
+    fn every_distinct_candidate_renders_distinctly() {
+        // Stronger than the above: across the whole enumerated space, no two
+        // different cut sets may collide in the rendering.
+        let all = vec![1, 2, 4, 5, 6];
+        let mut seen = std::collections::HashSet::new();
+        for c in enumerate(&all) {
+            if matches!(c.control, PlanControl::DisableFusion) {
+                continue;
+            }
+            let rendered = c.render_clusters(&all);
+            assert!(
+                seen.insert(rendered.clone()),
+                "two candidates render identically as {rendered}"
+            );
+        }
     }
 
     #[test]
