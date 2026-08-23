@@ -1,0 +1,357 @@
+diff --git a/crates/burn-cubecl-fusion/src/engine/fuser.rs b/crates/burn-cubecl-fusion/src/engine/fuser.rs
+index b8e88a117..21e98458d 100644
+--- a/crates/burn-cubecl-fusion/src/engine/fuser.rs
++++ b/crates/burn-cubecl-fusion/src/engine/fuser.rs
+@@ -79,6 +79,15 @@ impl OperationFuser<FuseTrace> for TraceOperationFuser {
+             return;
+         }
+ 
++        // BLAZE PATCH: cap how many operations go into one fused kernel.
++        // Inert unless BLAZE_MAX_OPS_PER_KERNEL is set. This is the axis the
++        // register-pressure mechanism actually lives on — the merge veto only
++        // controls which blocks join, and cannot subdivide a single block.
++        if burn_fusion::blaze_plan_control::should_close_fuser(self.num_ops) {
++            self.status = FuserStatus::Closed;
++            return;
++        }
++
+         // Capture state before the fuse attempt so we can log a useful reason
+         // if the fuser closes on this op.
+         let prev_num_ops = self.num_ops;
+diff --git a/crates/burn-fusion/src/blaze_plan_control.rs b/crates/burn-fusion/src/blaze_plan_control.rs
+new file mode 100644
+index 000000000..5c3076d59
+--- /dev/null
++++ b/crates/burn-fusion/src/blaze_plan_control.rs
+@@ -0,0 +1,267 @@
++//! BLAZE PATCH — external control over which fusion partition is produced.
++//!
++//! This module does not exist upstream. It is the minimal hook that lets an
++//! experiment ask Burn for a *specific* partition of an operation graph rather
++//! than the one its greedy merger happens to produce.
++//!
++//! # Why this hook, and not `find_best_optimization_index`
++//!
++//! The obvious interception point looks like the argmax in
++//! [`crate::search::block`], because that is where a `score` is compared. It is
++//! the wrong place. That argmax ranges over competing *fusers* — elementwise
++//! versus matmul versus reduce — bidding on one block that has **already been
++//! formed**. Changing its outcome changes which kernel implements a block, not
++//! which operations ended up in it.
++//!
++//! Partitions are decided earlier, in [`crate::search::merging::merge_blocks`],
++//! which is greedy and deterministic: it merges every pair it legally can. A
++//! partition boundary exists exactly where a merge did *not* happen. So the way
++//! to ask for a different partition is to make a specific merge decline.
++//!
++//! # The veto mask
++//!
++//! Blocks carry a stable position — the index of their earliest operation in
++//! the stream. Bit `n` of the mask vetoes any merge whose boundary sits at
++//! position `n`, forcing a kernel boundary there.
++//!
++//! Positions are used rather than a call counter deliberately. A counter would
++//! have to be reset at exactly the right moment, and Burn's fusion cache
++//! re-explores an unstable number of times before it settles — so a
++//! counter-indexed mask would select a different plan on different iterations,
++//! which is the worst possible failure mode for a benchmark: a plan that
++//! silently changes while being timed.
++//!
++//! # The invariant that makes this safe to measure against
++//!
++//! **With the mask at zero, this code must be indistinguishable from stock
++//! Burn.** Not merely equivalent in outcome — free of side effects too, which
++//! is why the zero check short-circuits before touching anything else. That
++//! invariant is what lets "what Burn picks today" be a live arm in the same
++//! experiment rather than a number remembered from a different binary.
++
++use core::sync::atomic::{AtomicU64, Ordering};
++// `spin` is already a burn-fusion dependency and is already used for exactly
++// this shape of process-global static (see `stream/memory_checks.rs`), so this
++// hook adds no dependency of its own.
++use spin::Mutex;
++
++/// Bit `n` set => veto merges at stream position `n`.
++static VETO_MASK: AtomicU64 = AtomicU64::new(0);
++
++/// Veto every boundary whose position is a multiple of this. Zero disables.
++///
++/// The mask above only reaches positions 0–63, which is fine for a toy graph
++/// and useless for a real one: the residual MLP under test registers on the
++/// order of 580 operations per timed iteration, so a bitmask would only ever
++/// be able to cut near the very start of the stream and would silently leave
++/// the rest of the graph unreachable. A sweep over such a mask would look
++/// thorough and explore a few percent of the space.
++///
++/// The stride is scale-free instead. `stride = 4` cuts roughly every fourth
++/// boundary wherever they occur, producing partitions of a characteristic
++/// *granularity* rather than at hand-picked indices — which is the right
++/// control for the actual question, since we want to know whether some
++/// intermediate degree of fusion wins, not whether one specific cut does.
++static VETO_STRIDE: AtomicU64 = AtomicU64::new(0);
++
++/// Offset applied before the stride test, so `stride = 4` can express four
++/// distinct partitions rather than one. Without it the stride sweep would
++/// confound "this granularity is bad" with "this particular alignment is bad".
++static VETO_PHASE: AtomicU64 = AtomicU64::new(0);
++
++/// Explicit boundaries to veto, as observed rather than guessed.
++///
++/// This supersedes the stride for any serious sweep, and the reason is
++/// measured rather than theoretical. The stride vetoes wherever
++/// `position % stride == phase`, which sounds like it partitions the graph and
++/// does not: block positions are *sparse* — a block spans many operations and
++/// carries only its first one's index — so a modulus over the dense integer
++/// range mostly lands on positions no block ever has. At width 1025 the fused
++/// block count across strides 0, 2, 3, 4 and 8 came out 264, 262, 264, 264,
++/// 264. Four "different plans" that were the same plan, which is the exact
++/// trap this project has already been bitten by once with `max_blocks`.
++///
++/// The fix is to stop guessing. `BLAZE_LOG_MERGES=1` makes every *accepted*
++/// merge announce its boundary, which enumerates the decisions the greedy
++/// merger actually makes on this graph. Feeding a subset of those back through
++/// `BLAZE_VETO_BOUNDARIES` vetoes real decisions, so each mask is a genuinely
++/// distinct partition rather than a hopeful one.
++static VETO_BOUNDARIES: Mutex<Option<Vec<u64>>> = Mutex::new(None);
++
++/// Whether to announce accepted merges on stderr. Stderr rather than stdout so
++/// the enumeration can be captured without colliding with the benchmark's own
++/// machine-readable `RESULT` line.
++static LOG_MERGES: AtomicU64 = AtomicU64::new(0);
++
++/// Whether the environment has been consulted yet. The env var exists so the
++/// driver scripts can select a plan per process without the benchmark binary
++/// having to link this module directly; the setter exists so a future
++/// in-process planner can switch plans between iterations, which is what real
++/// interleaving will eventually need.
++static ENV_LOADED: AtomicU64 = AtomicU64::new(0);
++
++/// Set the veto mask directly. Zero restores exact stock behaviour.
++pub fn set_veto_mask(mask: u64) {
++    VETO_MASK.store(mask, Ordering::Relaxed);
++    ENV_LOADED.store(1, Ordering::Relaxed);
++}
++
++/// The mask currently in force.
++pub fn veto_mask() -> u64 {
++    load_mask()
++}
++
++#[cfg(feature = "std")]
++fn parse_env(key: &str) -> u64 {
++    // Accepts decimal or `0x`-prefixed hex. A malformed value is treated as
++    // zero rather than panicking: this is a research hook, and taking down an
++    // unrelated process because someone typo'd a benchmark variable is a worse
++    // outcome than silently running stock.
++    std::env::var(key)
++        .ok()
++        .and_then(|v| {
++            let v = v.trim();
++            if let Some(hex) = v.strip_prefix("0x") {
++                u64::from_str_radix(hex, 16).ok()
++            } else {
++                v.parse::<u64>().ok()
++            }
++        })
++        .unwrap_or(0)
++}
++
++#[cfg(feature = "std")]
++fn ensure_loaded() {
++    if ENV_LOADED.load(Ordering::Relaxed) == 0 {
++        VETO_MASK.store(parse_env("BLAZE_VETO_MASK"), Ordering::Relaxed);
++        VETO_STRIDE.store(parse_env("BLAZE_VETO_STRIDE"), Ordering::Relaxed);
++        VETO_PHASE.store(parse_env("BLAZE_VETO_PHASE"), Ordering::Relaxed);
++        LOG_MERGES.store(parse_env("BLAZE_LOG_MERGES"), Ordering::Relaxed);
++        MAX_OPS_PER_KERNEL.store(parse_env("BLAZE_MAX_OPS_PER_KERNEL"), Ordering::Relaxed);
++
++        // Comma-separated list of boundaries, e.g. "17,34,51". Parsed once.
++        let list: Vec<u64> = std::env::var("BLAZE_VETO_BOUNDARIES")
++            .ok()
++            .map(|v| {
++                v.split(',')
++                    .filter_map(|p| p.trim().parse::<u64>().ok())
++                    .collect()
++            })
++            .unwrap_or_default();
++        *VETO_BOUNDARIES.lock() = if list.is_empty() { None } else { Some(list) };
++
++        ENV_LOADED.store(1, Ordering::Relaxed);
++    }
++}
++
++/// Maximum operations allowed into a single fused kernel. Zero disables.
++static MAX_OPS_PER_KERNEL: AtomicU64 = AtomicU64::new(0);
++
++/// Should a fuser stop accepting operations at this size?
++///
++/// # Why this control exists, and why the merge veto was not enough
++///
++/// The merge veto above operates *between* blocks. It cannot subdivide a
++/// single block, and that turned out to be the whole ballgame for the
++/// workload where fusion matters most: a pure elementwise chain is fused into
++/// **one** block, so the merge veto found exactly one boundary and a plan
++/// space of two. Meanwhile fusion was worth 15x on that chain — the effect is
++/// enormous and the merge-level control could not reach any of it.
++///
++/// The operator-fusion literature is specific about the mechanism that
++/// produces an interior optimum, and it is a *within-kernel* property: every
++/// additional fused operation extends the lifetime of inputs, temporaries,
++/// indices and partial sums, so register pressure climbs until values spill to
++/// local memory. Reported crossovers sit around a handful of fused kernels.
++/// Ops-per-kernel is therefore the axis the theory actually predicts, and this
++/// is the knob for it.
++///
++/// The two controls are complementary rather than alternatives:
++///
++/// ```text
++///   merge veto        which BLOCKS join      → matters on multi-block graphs
++///                                              (the MLP: 8 merge decisions)
++///   ops-per-kernel    how big one block gets → matters on long chains
++///                                              (the chain: 1 block, 144 ops)
++/// ```
++#[inline]
++pub fn should_close_fuser(current_ops: usize) -> bool {
++    ensure_loaded();
++    let cap = MAX_OPS_PER_KERNEL.load(Ordering::Relaxed);
++    cap != 0 && current_ops as u64 >= cap
++}
++
++/// Announce an accepted merge, so the real decision set can be enumerated.
++///
++/// Called from `merge_two` only on the path where a merge actually succeeded.
++/// Costs one relaxed load when logging is off, which is the overwhelmingly
++/// common case.
++#[inline]
++pub fn note_merge_accepted(position_a: usize, position_b: usize) {
++    if LOG_MERGES.load(Ordering::Relaxed) == 0 {
++        return;
++    }
++    let boundary = if position_a > position_b {
++        position_a
++    } else {
++        position_b
++    };
++    #[cfg(feature = "std")]
++    eprintln!("BLAZE_MERGE boundary={boundary} a={position_a} b={position_b}");
++}
++
++#[cfg(not(feature = "std"))]
++fn ensure_loaded() {}
++
++fn load_mask() -> u64 {
++    ensure_loaded();
++    VETO_MASK.load(Ordering::Relaxed)
++}
++
++/// Should the merge of two blocks at these stream positions be refused?
++///
++/// Called from [`crate::search::merging::merge_two`]. Both controls are OR-ed:
++/// a boundary is vetoed if the bitmask names it *or* the stride selects it.
++///
++/// The all-zero fast path returns before doing anything else observable, so a
++/// run with no controls set costs a couple of relaxed atomic loads and is
++/// otherwise indistinguishable from stock Burn — the invariant that lets
++/// "what Burn picks today" be a live arm in the same experiment.
++#[inline]
++pub fn should_veto_merge(position_a: usize, position_b: usize) -> bool {
++    ensure_loaded();
++    let mask = VETO_MASK.load(Ordering::Relaxed);
++    let stride = VETO_STRIDE.load(Ordering::Relaxed);
++    let has_list = VETO_BOUNDARIES.lock().is_some();
++    if mask == 0 && stride == 0 && !has_list {
++        return false;
++    }
++
++    // The boundary between two blocks is the later block's first operation:
++    // as blocks merge, a merged block inherits the earlier start position, so
++    // the later one is the point at which the join is being proposed.
++    let boundary = if position_a > position_b {
++        position_a
++    } else {
++        position_b
++    } as u64;
++
++    if mask != 0 && boundary < 64 && (mask >> boundary) & 1 == 1 {
++        return true;
++    }
++
++    if stride != 0 {
++        let phase = VETO_PHASE.load(Ordering::Relaxed) % stride;
++        if boundary % stride == phase {
++            return true;
++        }
++    }
++
++    if let Some(list) = VETO_BOUNDARIES.lock().as_ref()
++        && list.contains(&boundary)
++    {
++        return true;
++    }
++
++    false
++}
+diff --git a/crates/burn-fusion/src/lib.rs b/crates/burn-fusion/src/lib.rs
+index 404c9cbff..587bc7ed5 100644
+--- a/crates/burn-fusion/src/lib.rs
++++ b/crates/burn-fusion/src/lib.rs
+@@ -28,6 +28,11 @@ mod tensor;
+ #[cfg(feature = "test-util")]
+ pub mod inspect;
+ 
++/// BLAZE PATCH — external control over which fusion partition is produced.
++/// Not upstream. With its veto mask at zero this is inert and behaviour is
++/// identical to stock Burn; see the module docs for why that invariant matters.
++pub mod blaze_plan_control;
++
+ pub use op::UnfusedOp;
+ pub(crate) use server::*;
+ 
+diff --git a/crates/burn-fusion/src/search/merging.rs b/crates/burn-fusion/src/search/merging.rs
+index ffceffcab..618886fce 100644
+--- a/crates/burn-fusion/src/search/merging.rs
++++ b/crates/burn-fusion/src/search/merging.rs
+@@ -1,5 +1,10 @@
+ use super::Block;
+-use crate::{NumOperations, search::graph::Reachability};
++// `GraphNode` is imported for its `position()` accessor, which the BLAZE PATCH
++// in `merge_two` uses to identify a stable partition boundary.
++use crate::{
++    NumOperations,
++    search::graph::{GraphNode, Reachability},
++};
+ 
+ #[derive(Debug, PartialEq)]
+ /// The result of [merging](merge_blocks) [blocks](Block).
+@@ -282,11 +287,23 @@ fn merge_two<O: NumOperations>(
+         return None;
+     }
+ 
++    // BLAZE PATCH: refuse this merge if the experiment asked for a partition
++    // boundary here. Inert unless a veto mask is set, and checked after the
++    // legality guard so a vetoed plan is always a subset of the legal ones —
++    // we are choosing among partitions Burn would accept, never inventing an
++    // illegal one.
++    if crate::blaze_plan_control::should_veto_merge(a.position(), b.position()) {
++        return None;
++    }
++
+     // Test each direction's operation order before paying for a deep clone of the base block
+     // (operations, builders, and data-flow sets all clone).
+     if a.can_append(b) {
+         let mut base = a.clone();
+         if base.merge(b) {
++            // BLAZE PATCH: announce the decision so the real partition space
++            // can be enumerated rather than guessed at.
++            crate::blaze_plan_control::note_merge_accepted(a.position(), b.position());
+             return Some(base);
+         }
+     }
+@@ -294,6 +311,7 @@ fn merge_two<O: NumOperations>(
+     if b.can_append(a) {
+         let mut base = b.clone();
+         if base.merge(a) {
++            crate::blaze_plan_control::note_merge_accepted(a.position(), b.position());
+             return Some(base);
+         }
+     }
