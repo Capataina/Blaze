@@ -1,0 +1,19 @@
+[package]
+name = "blaze-core"
+version = "0.1.0"
+edition = "2024"
+
+# NO dependencies. Deliberately.
+#
+# The plan called for depending on `burn-ir` alone, to avoid a cycle with
+# `burn-fusion`. Writing it revealed that even that is unnecessary: everything
+# the planner needs from the outside — apply a candidate, run the workload,
+# synchronise, fingerprint the output, report what plan actually ran — fits
+# behind one trait the caller implements.
+#
+# Zero coupling beats minimal coupling for three reasons here. The core cannot
+# be broken by a Burn refactor it never references. It can be unit-tested with
+# a fake runner, without a GPU, which matters because the selection logic is
+# where a subtle bug would be invisible. And the same planner could target a
+# different framework by implementing one trait.
+[dependencies]
