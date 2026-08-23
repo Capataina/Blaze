@@ -74,6 +74,25 @@ pub fn measure_all<R: WorkloadRunner>(
     let accepted = &verification.accepted;
     let mut collected: Vec<Vec<Duration>> = vec![Vec::new(); accepted.len()];
 
+    // Pilot: one timed iteration on the baseline, used to derive how many
+    // warm-up and sample iterations the target durations actually buy. Fixed
+    // counts would give a 0.2 ms workload and a 120 ms one wildly different
+    // statistical power and wildly different wall-clock, which is exactly what
+    // makes a sweep across architectures incomparable.
+    //
+    // Taken on the baseline rather than per candidate on purpose: a candidate
+    // that happens to be slow would otherwise be granted fewer samples for
+    // being slow, which is a bias in favour of whichever plan is already
+    // winning.
+    let pilot = if let Some(first) = accepted.first() {
+        runner.apply(&first.confirmed.candidate);
+        warm_up(runner, budget.min_warmup);
+        time_one(runner)
+    } else {
+        Duration::from_millis(1)
+    };
+    let (warmup_iters, sample_iters) = budget.iterations_for(pilot);
+
     for round in 0..budget.rounds {
         for offset in 0..accepted.len() {
             // Rotate so no candidate permanently owns the coldest slot of a
@@ -82,9 +101,9 @@ pub fn measure_all<R: WorkloadRunner>(
             let entry = &accepted[i];
 
             runner.apply(&entry.confirmed.candidate);
-            warm_up(runner, budget.warmup);
+            warm_up(runner, warmup_iters);
 
-            for _ in 0..budget.samples {
+            for _ in 0..sample_iters {
                 let d = time_one(runner);
                 collected[i].push(d);
             }

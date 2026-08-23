@@ -388,10 +388,20 @@ dependencies = [
 name = "blaze-bench"
 version = "0.2.0"
 dependencies = [
+ "blaze-burn",
  "blaze-core",
  "burn",
  "burn-fusion",
  "burn-wgpu",
+]
+
+[[package]]
+name = "blaze-burn"
+version = "0.1.0"
+dependencies = [
+ "blaze-core",
+ "burn-fusion",
+ "burn-std",
 ]
 
 [[package]]

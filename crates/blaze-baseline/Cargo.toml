@@ -1,0 +1,28 @@
+[package]
+name = "blaze-baseline"
+version = "0.1.0"
+edition = "2024"
+
+# The stock arm.
+#
+# This crate exists for one reason: to run the SAME workload against PRISTINE
+# Burn, so the patch can be priced. If the patch costs anything, then
+# blaze-bench's "framework's own pick" arm is Burn-plus-overhead rather than
+# Burn, and every speedup this project reports is measured against a
+# handicapped opponent — a 1% patch cost turns a claimed 4.2% win into a real
+# 3.2% one.
+#
+# It depends on vendor/burn-stock, which `setup-burn.sh` refuses to let you
+# modify. Two crates named `burn` at different paths cannot coexist in one
+# dependency graph, which is precisely why this is a separate binary rather
+# than a feature flag on blaze-bench.
+[dependencies]
+burn = { path = "../../vendor/burn-stock/crates/burn", features = ["metal"] }
+burn-wgpu = { path = "../../vendor/burn-stock/crates/burn-wgpu", features = [
+    "metal",
+    "fusion",
+    "autotune",
+] }
+
+[profile.release]
+debug = true

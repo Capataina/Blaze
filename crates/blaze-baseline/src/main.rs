@@ -1,0 +1,193 @@
+//! The stock arm — the same workload, against pristine Burn.
+//!
+//! # Why this is a separate binary rather than a flag
+//!
+//! Two crates named `burn` at different paths cannot coexist in one dependency
+//! graph; their types do not unify. So comparing patched against pristine means
+//! two binaries, and the comparison happens across processes.
+//!
+//! # Why the network source is included by path
+//!
+//! ```ignore
+//! #[path = "../../blaze-bench/src/networks/mod.rs"]
+//! mod networks;
+//! ```
+//!
+//! The workload definitions are shared **by source**, not by crate. A crate
+//! dependency is impossible here, and re-typing the models would be worse than
+//! impossible — it would be quietly wrong, because the two arms would drift and
+//! the overhead measurement would silently become a comparison of two different
+//! graphs.
+//!
+//! This way the operation graph is identical by construction. The only
+//! difference between the two binaries is which Burn they were compiled
+//! against, which is exactly the variable being measured.
+//!
+//! # What this binary must never gain
+//!
+//! Any dependency on `blaze_plan_control`, `blaze-core`, or anything else
+//! Blaze-side. It has none, and it cannot: stock Burn does not carry the patch.
+//! That absence is the point — it is what makes this a baseline rather than a
+//! second treatment.
+
+#[path = "../../blaze-bench/src/networks/mod.rs"]
+mod networks;
+
+use burn::prelude::*;
+use burn::tensor::Distribution;
+use networks::Architecture;
+use std::time::Instant;
+
+/// Matches `blaze-bench`'s `PASSES_PER_ITERATION`. If these ever diverge the
+/// two arms stop measuring the same unit, and the overhead number becomes a
+/// ratio of two different things while still looking plausible.
+const PASSES_PER_ITERATION: usize = 5;
+
+fn env_usize(key: &str, default: usize) -> usize {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+fn main() {
+    let device = Device::metal(DeviceKind::DefaultDevice);
+    // Same seed as blaze-bench, so the weights are identical and the only
+    // difference between the arms is the framework build.
+    device.seed(0xB1A2E_5EED);
+
+    let name = std::env::var("BLAZE_NETWORK").unwrap_or_else(|_| "attention".into());
+    let architecture = Architecture::parse(&name).unwrap_or(Architecture::Attention);
+
+    let batch = env_usize("BLAZE_BATCH", 256);
+    let width = env_usize("BLAZE_WIDTH", 1024);
+    let depth = env_usize("BLAZE_DEPTH", 8);
+    let expansion = env_usize("BLAZE_EXPANSION", 4);
+    let seq = env_usize("BLAZE_SEQ", 256);
+    let channels = env_usize("BLAZE_CHANNELS", 32);
+    let warmup = env_usize("BLAZE_WARMUP", 12);
+    let samples = env_usize("BLAZE_SAMPLES", 15);
+    let rounds = env_usize("BLAZE_ROUNDS", 3);
+
+    let mut forward: Box<dyn FnMut()> = match architecture {
+        Architecture::ResidualStack => {
+            let shape = networks::ResidualStackShape {
+                width,
+                depth,
+                expansion,
+                ..Default::default()
+            };
+            let model = shape.init(&device);
+            let input = Tensor::<2>::random(
+                [batch, shape.input_features],
+                Distribution::Default,
+                &device,
+            );
+            let mut sink = None;
+            Box::new(move || {
+                for _ in 0..PASSES_PER_ITERATION {
+                    sink = Some(model.forward(input.clone()));
+                }
+            })
+        }
+        Architecture::ElementwiseChain => {
+            let shape = networks::ElementwiseChainShape {
+                batch,
+                width,
+                depth,
+            };
+            let chain = shape.init(&device);
+            let input =
+                Tensor::<2>::random([batch, width], Distribution::Default, &device);
+            let mut sink = None;
+            Box::new(move || {
+                for _ in 0..PASSES_PER_ITERATION {
+                    sink = Some(chain.forward(input.clone()));
+                }
+            })
+        }
+        Architecture::Attention => {
+            let shape = networks::AttentionBlockShape {
+                batch: batch.min(64),
+                seq,
+                dim: width,
+                depth,
+            };
+            let stack = shape.init(&device);
+            let input = Tensor::<3>::random(
+                [shape.batch, shape.seq, shape.dim],
+                Distribution::Default,
+                &device,
+            );
+            let mut sink = None;
+            Box::new(move || {
+                for _ in 0..PASSES_PER_ITERATION {
+                    sink = Some(stack.forward(input.clone()));
+                }
+            })
+        }
+        Architecture::Convolutional => {
+            let shape = networks::ConvolutionalNetworkShape {
+                batch: batch.min(128),
+                size: width.min(256),
+                channels,
+                depth: depth.min(4),
+            };
+            let net = shape.init(&device);
+            let input = Tensor::<4>::random(
+                [shape.batch, 1, shape.size, shape.size],
+                Distribution::Default,
+                &device,
+            );
+            let mut sink = None;
+            Box::new(move || {
+                for _ in 0..PASSES_PER_ITERATION {
+                    sink = Some(net.forward(input.clone()));
+                }
+            })
+        }
+    };
+
+    let sync = |device: &Device| {
+        device.flush();
+        device
+            .sync()
+            .expect("device sync failed — this makes the measurement invalid, not slow");
+    };
+
+    for _ in 0..warmup {
+        forward();
+        sync(&device);
+    }
+
+    let mut durations = Vec::with_capacity(samples * rounds);
+    for _ in 0..(samples * rounds) {
+        let start = Instant::now();
+        forward();
+        sync(&device);
+        durations.push(start.elapsed());
+    }
+
+    let mut ms: Vec<f64> = durations
+        .iter()
+        .map(|d| d.as_secs_f64() * 1e3)
+        .collect();
+    ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let median = if ms.len() % 2 == 0 {
+        (ms[ms.len() / 2 - 1] + ms[ms.len() / 2]) / 2.0
+    } else {
+        ms[ms.len() / 2]
+    };
+    // Half the p5–p95 spread, matching blaze-core's `robust_band_pct`. Min/max
+    // was tried and rejected: with a few dozen samples the extremes are
+    // unstable, and it once reported ±8.5% on a run whose interquartile spread
+    // was 1.5%.
+    let p = |q: f64| ms[((q * (ms.len() - 1) as f64).round() as usize).min(ms.len() - 1)];
+    let band = (p(0.95) - p(0.05)) / 2.0 / median * 100.0;
+
+    println!(
+        "RESULT build=stock arch={} median_ms={median:.6} band_pct={band:.4} n={}",
+        architecture.name(),
+        ms.len()
+    );
+}

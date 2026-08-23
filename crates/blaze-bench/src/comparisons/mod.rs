@@ -40,3 +40,4 @@
 //! rather than against zero.
 
 pub mod explore_adaptive_selection;
+pub mod observe_adaptive_runtime;

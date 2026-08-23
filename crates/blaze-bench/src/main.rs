@@ -47,8 +47,19 @@ fn config_from_env() -> WorkloadConfig {
 fn budget_from_env() -> SelectionBudget {
     let d = SelectionBudget::default();
     SelectionBudget {
-        warmup: env_usize("BLAZE_WARMUP", d.warmup),
-        samples: env_usize("BLAZE_SAMPLES", d.samples),
+        // Durations, not iteration counts. A pilot run converts them into
+        // counts per workload, so a 0.2 ms chain and a 120 ms MLP get
+        // comparable statistical power rather than the same arbitrary number
+        // of samples.
+        warmup_time: std::time::Duration::from_millis(
+            env_usize("BLAZE_WARMUP_MS", d.warmup_time.as_millis() as usize) as u64,
+        ),
+        measure_time: std::time::Duration::from_millis(
+            env_usize("BLAZE_MEASURE_MS", d.measure_time.as_millis() as usize) as u64,
+        ),
+        min_warmup: env_usize("BLAZE_MIN_WARMUP", d.min_warmup),
+        min_samples: env_usize("BLAZE_MIN_SAMPLES", d.min_samples),
+        max_samples: env_usize("BLAZE_MAX_SAMPLES", d.max_samples),
         rounds: env_usize("BLAZE_ROUNDS", d.rounds),
         equivalence_rtol: std::env::var("BLAZE_RTOL")
             .ok()
@@ -81,8 +92,8 @@ fn main() {
         ui::kv(
             "budget",
             &format!(
-                "{} warmup · {} samples · {} rounds",
-                budget.warmup, budget.samples, budget.rounds
+                "{:?} warmup · {:?} measure · {} rounds (iterations derived per workload)",
+                budget.warmup_time, budget.measure_time, budget.rounds
             ),
         );
     }
@@ -109,9 +120,15 @@ fn main() {
             print!("{}", describe_plan_outcome::render(&report));
         }
         "forced" => run_forced_plan(&config, &budget, &device, quiet),
+        "adaptive" => {
+            let name = std::env::var("BLAZE_NETWORK").unwrap_or_else(|_| "attention".into());
+            let architecture = Architecture::parse(&name).unwrap_or(Architecture::Attention);
+            let steps = env_usize("BLAZE_STEPS", 400);
+            comparisons::observe_adaptive_runtime::run(architecture, &config, steps, &device);
+        }
         other => {
             ui::fail(&format!(
-                "unknown branch {other:?} — expected selection, single, or forced"
+                "unknown branch {other:?} — expected selection, single, forced, or adaptive"
             ));
             std::process::exit(2);
         }
@@ -147,10 +164,23 @@ fn run_forced_plan(config: &WorkloadConfig, budget: &SelectionBudget, device: &D
     let mut runner = run_workload_through_burn::BurnWorkloadRunner::new(device.clone(), workload);
 
     runner.apply(&candidate);
-    blaze_core::measure_candidate_plans::warm_up(&mut runner, budget.warmup);
+
+    // Same pilot-derived counts as the planner uses, so a forced-plan run and a
+    // selection run measure the same unit. If these diverged, branch 1's
+    // overhead number would be a ratio of two differently-sized measurements
+    // while still looking perfectly reasonable.
+    blaze_core::measure_candidate_plans::warm_up(&mut runner, budget.min_warmup);
+    let pilot = {
+        let start = std::time::Instant::now();
+        runner.run_once();
+        runner.sync();
+        start.elapsed()
+    };
+    let (warmup_iters, sample_iters) = budget.iterations_for(pilot);
+    blaze_core::measure_candidate_plans::warm_up(&mut runner, warmup_iters);
 
     let mut durations = Vec::new();
-    for _ in 0..(budget.samples * budget.rounds) {
+    for _ in 0..(sample_iters * budget.rounds) {
         let start = std::time::Instant::now();
         runner.run_once();
         runner.sync();

@@ -4,4 +4,14 @@ members = ["crates/*"]
 # The vendored Burn checkout is a build input, not a member. Including it would
 # pull Burn's own ~30 crates into this workspace and make `cargo build` at the
 # root compile the entire framework as first-party code.
-exclude = ["vendor"]
+#
+# `blaze-baseline` is excluded for a different and more interesting reason: it
+# resolves `burn` from vendor/burn-stock while every other member resolves it
+# from vendor/burn-blaze. Cargo cannot write two packages with the same name and
+# version at different paths into one lockfile, and that refusal is correct —
+# their types would not unify anyway. The baseline therefore carries its own
+# lockfile and is built with `--manifest-path`.
+#
+# The separation is the measurement, not an obstacle to it. Comparing patched
+# Burn against pristine Burn requires two binaries by construction.
+exclude = ["vendor", "crates/blaze-baseline"]

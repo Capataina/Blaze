@@ -69,6 +69,80 @@ Architecture-adaptivity comes for free and is never special-cased: Blaze sees an
 
 ---
 
+## Using Blaze, if you already use Burn
+
+You change one line of configuration. Not your model, not your device, not your training loop.
+
+### 1. Build against the patched Burn
+
+Blaze is not a crate you add alongside Burn — it is Burn with a small patch, plus a planner that Burn calls into. The patch is tracked, so the checkout is reproducible:
+
+```bash
+./scripts/setup-burn.sh
+```
+
+That produces two trees. `vendor/burn-stock` is pristine and exists only so the patch can be priced; `vendor/burn-blaze` is the one you build against. Point your `Cargo.toml` at it and add the adapter:
+
+```toml
+[dependencies]
+burn       = { path = "vendor/burn-blaze/crates/burn", features = ["metal"] }
+blaze-burn = { path = "crates/blaze-burn" }
+```
+
+### 2. Ask for adaptive planning
+
+In `burn.toml`, in your working directory:
+
+```toml
+[fusion]
+planner = "adaptive"
+```
+
+That is the entire user-facing surface. Leave it out, or set `planner = "static"`, and you get stock Burn behaviour exactly.
+
+### 3. Engage it once at startup
+
+```rust
+fn main() {
+    blaze_burn::engage_if_configured();   // no-op unless burn.toml asks for it
+
+    let device = Device::metal(DeviceKind::DefaultDevice);
+    let model  = MyModel::new(&device);
+    // ... your training loop, unchanged ...
+}
+```
+
+Everything after that is your ordinary code. The planner observes executions as they happen, tries candidate partitions across successive steps, and settles on the fastest one that computes the same answer.
+
+### What it actually does, and when it is worth it
+
+```
+your steps 0..N     each stretch runs under a different candidate partition.
+                    These are REAL steps — they update weights like any other,
+                    so the only cost is the penalty of the suboptimal ones
+step N              the winner is locked in
+periodically        the winner is re-checked against the runner-up, backing
+                    off exponentially. A reshape or dtype change re-opens
+                    selection immediately
+```
+
+Selection pays for itself in seconds of training on the workloads measured here. Anyone training long enough to care about a few percent of throughput trains for orders of magnitude longer than selection costs — and if you are training for two minutes, you do not need this and should pick a setting by hand.
+
+**It cannot break your run.** Every failure path — a candidate that will not build, a numerical rejection, an exhausted budget — falls back to Burn's own plan and records why. The worst outcome is that it achieves nothing.
+
+**It will not change your numbers.** Every candidate is fingerprinted against the framework's own output before it is allowed to compete, and any plan that changes a prediction is rejected however fast it is.
+
+### Inspecting what it chose
+
+```rust
+if let Some(choice) = blaze_burn::drive_selection_on_live_steps::describe_choice() {
+    println!("blaze: {choice}");
+    // e.g. "chose intermediate — [0 1 2][3 4 5]"
+}
+```
+
+---
+
 ## Why — the limitation, verified in Burn's source
 
 Every fusion decision in Burn passes through one function, in `crates/burn-cubecl-fusion/src/engine/scoring.rs`:

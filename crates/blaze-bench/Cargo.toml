@@ -13,6 +13,7 @@ edition = "2024"
 # downstream would be unfalsifiable.
 [dependencies]
 blaze-core = { path = "../blaze-core" }
+blaze-burn = { path = "../blaze-burn" }
 burn = { path = "../../vendor/burn-blaze/crates/burn", features = ["metal"] }
 burn-wgpu = { path = "../../vendor/burn-blaze/crates/burn-wgpu", features = [
     "metal",

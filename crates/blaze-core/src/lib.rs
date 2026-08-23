@@ -109,17 +109,39 @@ pub trait WorkloadRunner {
     fn describe(&self) -> String;
 }
 
-/// How hard to work at selection. Separated from the runner so the same
-/// planner serves a quick interactive run and a publication-grade sweep.
+/// How hard to work at selection.
+///
+/// # Iteration counts are derived, not chosen
+///
+/// Fixed counts are arbitrary in a way that matters. Twelve warm-up iterations
+/// and fifteen samples give wildly different statistical power to a workload
+/// running at 0.2 ms and one running at 120 ms, and wildly different total
+/// cost: the same numbers that are generous for one are either a waste of
+/// minutes or statistically threadbare for the other.
+///
+/// So the counts are derived from a **pilot measurement**, as Criterion does:
+/// time one iteration, then run for as long as the target durations ask. Cheap
+/// workloads get many samples and expensive ones get few, which equalises both
+/// the confidence and the wall-clock across a heterogeneous set — and that is
+/// what makes a sweep over several architectures comparable at all.
 #[derive(Debug, Clone)]
 pub struct SelectionBudget {
-    /// Iterations discarded before any sample is kept, per candidate.
-    pub warmup: usize,
-    /// Timed samples per candidate, per round.
-    pub samples: usize,
-    /// Interleaved rounds. More rounds beat more samples: rounds spread
-    /// thermal drift across candidates, samples only average within one
-    /// thermal state.
+    /// How long to warm up per candidate, before any sample is kept. Covers
+    /// kernel compilation and autotune cache fill, both enormous next to a
+    /// steady-state pass.
+    pub warmup_time: Duration,
+    /// How long to spend collecting samples per candidate, per round.
+    pub measure_time: Duration,
+    /// Floors, so a very expensive workload still yields enough samples for a
+    /// median and a percentile band to mean anything.
+    pub min_warmup: usize,
+    pub min_samples: usize,
+    /// Ceiling, so a very cheap workload does not spend the whole budget
+    /// collecting a million samples whose extra precision changes no decision.
+    pub max_samples: usize,
+    /// Interleaved rounds. More rounds beat more samples per round: rounds
+    /// spread thermal drift across candidates, whereas samples only average
+    /// within one thermal state.
     pub rounds: usize,
     /// Relative tolerance for the equivalence check. Fusion legitimately
     /// changes rounding — a value kept in a register avoids a round trip
@@ -131,8 +153,11 @@ pub struct SelectionBudget {
 impl Default for SelectionBudget {
     fn default() -> Self {
         Self {
-            warmup: 12,
-            samples: 15,
+            warmup_time: Duration::from_millis(300),
+            measure_time: Duration::from_millis(400),
+            min_warmup: 3,
+            min_samples: 8,
+            max_samples: 400,
             rounds: 3,
             equivalence_rtol: 1e-4,
         }
@@ -141,20 +166,35 @@ impl Default for SelectionBudget {
 
 impl SelectionBudget {
     /// A cheap budget for a live training run, where selection iterations are
-    /// real training steps and the cost is only the penalty of running some of
+    /// real training steps and the only cost is the penalty of running some of
     /// them under a suboptimal plan.
     pub fn runtime() -> Self {
         Self {
-            warmup: 3,
-            samples: 8,
+            warmup_time: Duration::from_millis(60),
+            measure_time: Duration::from_millis(120),
+            min_warmup: 2,
+            min_samples: 5,
+            max_samples: 60,
             rounds: 2,
             equivalence_rtol: 1e-4,
         }
     }
 
-    /// Total workload executions this budget implies, per candidate.
-    pub fn iterations_per_candidate(&self) -> usize {
-        (self.warmup + self.samples) * self.rounds
+    /// Iteration counts for a workload whose single iteration takes `pilot`.
+    ///
+    /// Returns `(warmup, samples)`. Both are clamped: the floors stop an
+    /// expensive workload from being measured on two samples, and the ceiling
+    /// stops a trivially cheap one from collecting far more precision than any
+    /// decision needs.
+    pub fn iterations_for(&self, pilot: Duration) -> (usize, usize) {
+        let per_iter = pilot.as_secs_f64().max(1e-9);
+        let derive = |target: Duration| (target.as_secs_f64() / per_iter).ceil() as usize;
+
+        let warmup = derive(self.warmup_time).max(self.min_warmup);
+        let samples = derive(self.measure_time)
+            .max(self.min_samples)
+            .min(self.max_samples);
+        (warmup, samples)
     }
 }
 
@@ -185,6 +225,40 @@ pub fn select_best_plan<R: WorkloadRunner>(
     report.workload = runner.describe();
     report.selection_cost = started.elapsed();
     report
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn a_cheap_workload_gets_many_samples_and_an_expensive_one_gets_few() {
+        let b = SelectionBudget::default();
+        let (_, cheap) = b.iterations_for(Duration::from_micros(200));
+        let (_, dear) = b.iterations_for(Duration::from_millis(120));
+        assert!(
+            cheap > dear * 10,
+            "cheap {cheap} should vastly outnumber expensive {dear}"
+        );
+    }
+
+    #[test]
+    fn the_floor_protects_an_extremely_expensive_workload() {
+        // One iteration taking ten seconds must still yield enough samples for
+        // a median and a percentile band to mean anything, even though the
+        // target duration alone would ask for one.
+        let b = SelectionBudget::default();
+        let (warmup, samples) = b.iterations_for(Duration::from_secs(10));
+        assert_eq!(warmup, b.min_warmup);
+        assert_eq!(samples, b.min_samples);
+    }
+
+    #[test]
+    fn the_ceiling_stops_a_trivial_workload_running_forever() {
+        let b = SelectionBudget::default();
+        let (_, samples) = b.iterations_for(Duration::from_nanos(1));
+        assert_eq!(samples, b.max_samples);
+    }
 }
 
 /// How long training must run for selection to have paid for itself.
