@@ -1,6 +1,6 @@
 # `scripts/` — the measurement protocol's outer loop
 
-Four bash drivers. One reconstructs the two Burn checkouts every measurement depends on; the other three run comparison arms against each other and print a verdict table.
+Five bash drivers. One reconstructs the two Burn checkouts every measurement depends on; the other four run comparison arms against each other and print a verdict table — `sweep-ops-per-kernel.sh` (added in `7976cdd`) sweeps the second fusion axis, the per-kernel operation cap, which is the only axis with anything in it on graphs where Burn discovers no merge boundaries.
 
 **These scripts are where the protocol is enforced, not the Rust.** Interleaving, alternation, repeat structure, which configuration each arm gets, and the arithmetic that turns raw samples into a verdict all live here. `blaze-bench` and `blaze-baseline` each time *one* thing under *one* configuration; deciding what to compare against what, in what order, is this folder's job.
 

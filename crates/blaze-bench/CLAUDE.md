@@ -60,6 +60,8 @@ smoke       does this architecture run, and are its outputs numbers? No planner,
 
 `selection` covered four architectures for as long as only four had been measured — an unclassified architecture appearing there would assert a result nobody had taken. The 2026-08-24 classification sweep measured four more, and `known_conclusions()` grew to match: `se`, `gn` and `dws` joined as full-fusion members, each with the shape it was measured at. `gemm` did **not** join, because it has no settled category and the branch's whole contract is that every entry carries a verdict someone can be held to.
 
+**The enlarged `selection` branch has never been run end to end** (`487fa0f`, stated as an explicit unverified). Each of `se`, `gn` and `dws` was measured through `run_one`, which is the same function the branch calls, at exactly the config now recorded — so what is untested is only the branch's own expectation-matching across the enlarged set, not the measurements behind the entries. It was left unrun because the branch's cost is dominated by the pre-existing attention entry rather than by anything the sweep added. Anyone running it should expect a long attention leg and should treat a mismatch on `se`, `gn` or `dws` as a bug in the expectation plumbing before doubting the recorded verdict.
+
 `adaptive` only engages the planner if `burn.toml` carries `planner = "adaptive"` under `[fusion]`; without it the loop still runs, on Burn's own plan, and the binary says so rather than silently reporting a static run as an adaptive one.
 
 `comparisons/CLAUDE.md` maps these onto the three comparison branches and their driver scripts.
@@ -98,7 +100,7 @@ Read by **this crate** (`main.rs`), defaults from `WorkloadConfig::default` and 
 | Variable | Default | What it moves |
 |---|---|---|
 | `BLAZE_BRANCH` | `selection` | which of the five branches runs |
-| `BLAZE_NETWORK` | `attention` | architecture for `single` / `forced` / `adaptive` / `smoke` — `mlp`, `chain`, `attention`, `cnn`, `se`, `gn` (aliases in `networks/mod.rs`). The rejection message derives this list from `Architecture::all()` rather than restating it |
+| `BLAZE_NETWORK` | `attention` | architecture for `single` / `forced` / `adaptive` / `smoke` — `mlp`, `chain`, `attention`, `cnn`, `se`, `gn`, `gemm`, `dws` (aliases in `networks/mod.rs`). The rejection message derives this list from `Architecture::all()` rather than restating it |
 | `BLAZE_PLAN` | `full` | `forced` only: `full` or `none`/`unfused` |
 | `BLAZE_STEPS` | 400 | steps in the observed loop (`adaptive`); forward passes before readback (`smoke`, default 20) |
 | `BLAZE_QUIET` | unset | suppress the pretty output |
@@ -148,7 +150,7 @@ Everything unset must be bit-identical to stock Burn. That invariant is priced, 
 
 ## Current state — 2026-08-24
 
-Version 0.2.1. Builds and runs on Apple M5 / Metal against `vendor/burn-blaze` (Burn `0.22.0-pre.2` @ `2c06be35` + the Blaze patch).
+Version 0.2.2. Builds and runs on Apple M5 / Metal against `vendor/burn-blaze` (Burn `0.22.0-pre.2` @ `2c06be35` + the Blaze patch).
 
 All five branches run. Branch 3 is the rig-local validation that matters: driving `blaze-core` across the four architectures, **all four of v1's hand-measured conclusions reproduce through the planner** (`979e021`) — which is simultaneously evidence the planner works and evidence the hand runs were right, since a disagreement would have implicated one of them.
 
@@ -251,4 +253,4 @@ vendor/burn-blaze ── the patched checkout this crate's path deps resolve aga
 scripts/          ── the driver scripts for branches 1 and 2; see comparisons/CLAUDE.md
 ```
 
-`crates/CLAUDE.md` owns the boundary between the four crates and the workspace mechanics that keep `blaze-baseline` out of the workspace. The root `CLAUDE.md` owns every result number and the project's decision record.
+`crates/CLAUDE.md` owns the boundaries between the five crates and the workspace mechanics that keep `blaze-baseline` out of the workspace. The root `CLAUDE.md` owns every result number and the project's decision record.

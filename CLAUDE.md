@@ -58,13 +58,27 @@ The premise correction from the first sessions still stands and is the project's
 ```
 research and design    ██████████  done
 source re-verified     ██████████  done, against pinned SHA
-blaze-bench            ██████████  built, four workloads, exhaustive plan spaces
+blaze-bench            ██████████  built, EIGHT workloads, exhaustive plan spaces
 gate experiment (v1)   ██████████  PASSED — intermediate optimum on attention
-the system (v2)        ████████░░  blaze-core + blaze-burn + blaze-baseline built and
+the system (v2)        █████████░  blaze-core + blaze-burn + blaze-baseline built and
                                    running; the live path selects, settles and wins.
-                                   Remaining: the equivalence gate (task 27), the
-                                   parked mlp anomaly, the 4/4/4 sweep, the GUI
-the GUI simulator      ██░░░░░░░░  designed in full (record, 2026-08-24), not built
+                                   Remaining: the equivalence gate (task 27) and the
+                                   parked mlp anomaly. The 4/4/4 sweep ran and the
+                                   GUI is built — both moved to their own rows
+the 4/4/4 sweep        ███████░░░  RUN 2026-08-24. Full fusion is over-full at six
+                                   members; no-fusion and intermediate still hold one
+                                   architecture each. Both reduce-then-broadcast leads
+                                   are spent. See Next actions item 3
+the GUI simulator      ████████░░  BUILT AND RUNNING — shell and rail, the ignition
+                                   flame ported cell-for-cell from the design lab, the
+                                   landing page with its fusion-concept animations and
+                                   diverging bars, the headline lane with lines that
+                                   wobble inside their measured bands, a headless pilot
+                                   mode and a layout instrument. Zero Burn dependencies.
+                                   Four pages remain honest stubs, per-page polish is
+                                   ongoing, and whether it LOOKS right is a human
+                                   judgement the owner has not yet made. Test counts
+                                   and page-by-page state: crates/blaze-gui/CLAUDE.md
 the write-up           ░░░░░░░░░░  not started — and it is the actual deliverable
 cross-device (v3)      ░░░░░░░░░░  gated on v2
 ```
@@ -115,7 +129,12 @@ Blaze/
 │                 PATCHED checkout — `cd vendor/burn-blaze && git diff >
 │                 ../../patches/burn.patch`. Running that against burn-stock would emit
 │                 an empty diff and destroy the patch, since burn-stock is pristine now
-├─ scripts/       The driver scripts — see below. Not yet carrying a CLAUDE.md
+├─ scripts/       The measurement protocol's OUTER LOOP, and it now carries its own
+│                 CLAUDE.md. Interleaving, alternation, repeat structure, which
+│                 configuration each arm gets and the sample-to-verdict arithmetic
+│                 all live here rather than in the Rust — the crates each time one
+│                 thing under one configuration; this folder decides what is
+│                 compared against what, in what order
 │  ├─ setup-burn.sh                   reconstructs BOTH vendored checkouts from the
 │  │                                  tracked patch alone, and refuses to continue if
 │  │                                  the baseline has local modifications
@@ -677,10 +696,17 @@ What genuinely remains, in dependency order:
    or A REDUCTION BETWEEN TWO MATMULS that is neither an MLP nor attention.
    Table, provenance and the cut-point finding that explains the
    falsifications: crates/blaze-bench/CLAUDE.md
-4. THE GUI SIMULATOR (blaze-gui, egui) — designed in full in the record entry
-   of 2026-08-24, including the arithmetic-simulator pivot. Nothing is built.
-   It renders bundled measured rates; it never runs training, so it needs the
-   provenance file the N=1200 table already provides
+4. THE GUI SIMULATOR (blaze-gui, egui) — BUILT AND RUNNING as of 2026-08-24;
+   the design entry in the decision record above is now a record of what was
+   decided rather than a plan waiting to be executed. It renders bundled measured rates and never
+   runs training, exactly as the pivot specified, and it reads the provenance
+   the N=1200 table provides. What remains is the honest half: four pages are
+   styled stubs naming their planned contents (you guessed right, you guessed
+   wrong, the evidence matrix, design your own), the lane is fixed to
+   attention while the other arms are reachable only headless, and no human
+   has yet judged whether the result LOOKS right — the layout instrument can
+   prove nothing collides and cannot prove anything is beautiful. The crate's
+   own CLAUDE.md owns the page-by-page state and the test count
 5. THE WRITE-UP — the actual deliverable. Gated on nothing but the above
    being worth writing about, and it already is
 ```

@@ -53,7 +53,7 @@ crates/blaze-baseline/
 │                A dependency bump has to be made here as well as at the root
 ├─ src/
 │  └─ main.rs    The whole crate. Doc comment carries the two mechanics above;
-│                body is arg parsing, the six architectures, and two run modes
+│                body is arg parsing, the eight architectures, and two run modes
 └─ target/       Its own build directory, because it is not a workspace member.
                  The driver scripts read the binary from here directly
 ```
@@ -86,15 +86,17 @@ Everything is environment-driven; there are no CLI arguments (`src/main.rs:46-72
 
 | Variable | Default | What it selects |
 |---|---|---|
-| `BLAZE_NETWORK` | `attention` | exactly `mlp`\|`residual`, `chain`\|`elementwise`, `attention`, `cnn`\|`convolutional`, `se`\|`se_block`\|`squeeze_excitation`, `gn`\|`groupnorm`\|`group_norm` (`Architecture::parse` in `blaze-bench/src/networks/mod.rs`) — anything else silently falls back to attention |
-| `BLAZE_BATCH` | 256 | clamped to 64 on attention, 128 on CNN, 32 on SE and GroupNorm |
-| `BLAZE_WIDTH` | 1024 | attention `dim`; spatial `size` on CNN (clamped to 256), SE and GroupNorm (clamped to 64) |
-| `BLAZE_DEPTH` | 8 | CNN clamps to 4; SE and GroupNorm clamp to 6 |
+| `BLAZE_NETWORK` | `attention` | exactly `mlp`\|`residual`, `chain`\|`elementwise`, `attention`, `cnn`\|`convolutional`, `se`\|`se_block`\|`squeeze_excitation`, `gn`\|`groupnorm`\|`group_norm`, `gemm`\|`gemm_epilogue`, `dws`\|`depthwise`\|`depthwise_separable` (`Architecture::parse` in `blaze-bench/src/networks/mod.rs`) — anything else silently falls back to attention (`main.rs:60`) |
+| `BLAZE_BATCH` | 256 | clamped to 64 on attention, 128 on CNN, 32 on SE, GroupNorm and depthwise-separable |
+| `BLAZE_WIDTH` | 1024 | attention `dim`; spatial `size` on CNN (clamped to 256), SE, GroupNorm and depthwise-separable (clamped to 64) |
+| `BLAZE_DEPTH` | 8 | CNN clamps to 4; SE, GroupNorm and depthwise-separable clamp to 6 |
 | `BLAZE_SEQ` | 256 | attention only |
-| `BLAZE_EXPANSION` / `BLAZE_CHANNELS` | 4 / 32 | residual stack and SE / CNN, SE and GroupNorm |
+| `BLAZE_EXPANSION` / `BLAZE_CHANNELS` | 4 / 32 | residual stack and SE / CNN, SE, GroupNorm and depthwise-separable |
 | `BLAZE_SE_REDUCTION` / `BLAZE_GROUPS` | 4 / 8 | SE squeeze ratio / GroupNorm groups. **Read directly from the environment here**, because this crate has no `WorkloadConfig` — the defaults are duplicated literals and must match `blaze-bench`'s |
 | `BLAZE_WARMUP` / `BLAZE_SAMPLES` / `BLAZE_ROUNDS` | 12 / 15 / 3 | sampling mode only |
 | `BLAZE_TOTAL_STEPS` | unset | **switches run mode** — see below |
+
+**`gemm_epilogue` takes no clamp at all, and its absence from every clamp row above is deliberate rather than an omission.** It is 2-D and matmul-dominated, so it clamps exactly as `ResidualStack` and `ElementwiseChain` do — which is to say not at all (`main.rs:196-204`). Read a missing name in those rows as "unclamped by design", and check the `blaze-bench` adapter before adding one: a clamp invented here and not mirrored there is precisely the drift the coupling's blind spot describes below.
 
 The fusion plan itself is *not* an argument. It is set by rewriting `burn.toml` in the working directory before launch, because Burn's config is a process-global singleton; the drivers do exactly that with their `plain_cfg` / `unfused_cfg` helpers.
 
@@ -121,7 +123,7 @@ The band is half the p5–p95 spread, matching blaze-core's `robust_band_pct`. M
 
 - **The stale baseline.** `cargo build --release` at the root does not touch this crate, and does not say so. You change `src/main.rs` or the shared networks, rebuild at the root, run a driver, and get results — from the *previous* binary. Nothing errors, nothing warns, and the comparison is void. Rebuild with `--manifest-path` every time either arm changes. Mechanism: workspace exclusion plus drivers that read a pre-built path and never build.
 
-- **The shared source guarantees the same *network*, never the same *shape*.** This is the coupling's blind spot, and it widened on 2026-08-24. `networks/` is shared by `#[path]`, so both arms build the identical model — but the shape handed to it is *not* shared. `blaze-bench` reads a `WorkloadConfig`; this crate has no such struct and reads the environment itself, so every clamp and default is a **duplicated literal in two files**. The SE and GroupNorm arms added that day duplicate five of them each (`batch.min(32)`, `width.min(64)`, `depth.min(6)`, plus the `BLAZE_SE_REDUCTION`/`BLAZE_GROUPS` defaults). Let one drift and the arms run the same architecture at different sizes, which does not present as an error — it presents as patch overhead, in exactly the direction of whichever arm got the smaller tensor. Same failure family as the `PASSES_PER_ITERATION` mismatch that once reported a 77.8% win.
+- **The shared source guarantees the same *network*, never the same *shape*.** This is the coupling's blind spot, and it widened on 2026-08-24. `networks/` is shared by `#[path]`, so both arms build the identical model — but the shape handed to it is *not* shared. `blaze-bench` reads a `WorkloadConfig`; this crate has no such struct and reads the environment itself, so every clamp and default is a **duplicated literal in two files**. The SE and GroupNorm arms added that day duplicate five of them each (`batch.min(32)`, `width.min(64)`, `depth.min(6)`, plus the `BLAZE_SE_REDUCTION`/`BLAZE_GROUPS` defaults), and it widened again later the same day with `gemm_epilogue` and `depthwise_separable` (`d355ec3`): `depthwise_separable` duplicates the same three clamps a third time (`main.rs:221-224`), while `gemm_epilogue` duplicates none because it takes none. Three arms now carry the identical `batch.min(32)` / `width.min(64)` / `depth.min(6)` triple, so a single drift in `blaze-bench` falsifies three rows at once rather than one. Let one drift and the arms run the same architecture at different sizes, which does not present as an error — it presents as patch overhead, in exactly the direction of whichever arm got the smaller tensor. Same failure family as the `PASSES_PER_ITERATION` mismatch that once reported a 77.8% win.
 
 - **The shared-source coupling runs both ways.** `crates/blaze-bench/src/networks/` is compiled into *this* binary too, by `#[path]`. Editing a network changes the baseline silently — and only after a rebuild, which means an edit plus a partial rebuild leaves the two arms running **different graphs** while every output still looks well-formed. Anyone touching that folder rebuilds both arms or the comparison is void. This coupling is the mechanism that guarantees graph identity; it is also the mechanism that destroys it when half-applied.
 

@@ -1,14 +1,14 @@
 # crates — the Rust workspace members
 
-Blaze's own code: the planner, the adapter that wires it into Burn, the rig that exercises it, and the stock arm it is measured against. Nothing here is a fork of Burn — the Burn-side change is a patch applied to a vendored checkout, tracked as `patches/burn.patch`.
+Blaze's own code: the planner, the adapter that wires it into Burn, the rig that exercises it, the stock arm it is measured against, and the simulator that replays the results. Nothing here is a fork of Burn — the Burn-side change is a patch applied to a vendored checkout, tracked as `patches/burn.patch`.
 
-This file carries only what is invisible from inside any single crate: the boundary between the four, the direction the dependencies point, and the workspace mechanics that make `cargo build` at the root do something other than what a stranger expects. Each crate's own `CLAUDE.md` owns its internals; the root `CLAUDE.md` owns every result number.
+This file carries only what is invisible from inside any single crate: the boundaries between the five, the direction the dependencies point, and the workspace mechanics that make `cargo build` at the root do something other than what a stranger expects. Each crate's own `CLAUDE.md` owns its internals; the root `CLAUDE.md` owns every result number.
 
 ## The map
 
 ```
 crates/
-├─ CLAUDE.md         this file — the boundary between the four, and the workspace mechanics
+├─ CLAUDE.md         this file — the boundaries between the five, and the workspace mechanics
 ├─ blaze-core/       the planner: enumerate, measure, verify, select, guard, report.
 │                    Zero dependencies — see its own CLAUDE.md
 ├─ blaze-burn/       the adapter, the only crate that knows both blaze-core and Burn.
@@ -22,7 +22,7 @@ crates/
                      by design. See its own CLAUDE.md
 ```
 
-## How the four fit together
+## How the five fit together
 
 The arrows are the whole architecture, and every one of them is a decision recorded in the manifest that expresses it.
 
@@ -110,7 +110,7 @@ Both directories are gitignored; the patch is the only tracked copy of the Burn-
 
 ## What is still ahead
 
-`blaze-gui` **now exists**, as of 2026-08-24: the simulator core, the headless pilot, the app shell, the ignition screen and one full lane page. Four of its six pages are still styled stubs, and its own `CLAUDE.md` owns what remains. The root `CLAUDE.md`'s *"the GUI is an interactive research platform, not a dashboard"* entry owns the design, the lightweight constraint, and the agent-pilotable requirement; neither is restated here.
+`blaze-gui` **now exists**, as of 2026-08-24: the simulator core, the headless pilot, the layout instrument, the app shell, the ignition screen, the landing page and the headline lane. Two of its six pages are fully built and four are still styled stubs, and its own `CLAUDE.md` owns what remains. The root `CLAUDE.md`'s *"the GUI is an interactive research platform, not a dashboard"* entry owns the design, the lightweight constraint, and the agent-pilotable requirement; neither is restated here.
 
 Two things about it belong at this level rather than inside it. **It is the only member with no path into `vendor/`**, which is deliberate and is what the dependency diagram above records. And **the agent-pilotable requirement is met by two flags rather than one**: `--headless` prints the same race the window draws, and `--layout-report` draws a page with no window and reports where every string landed, so both the numbers and the layout are checkable without a screen.
 
