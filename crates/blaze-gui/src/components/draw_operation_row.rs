@@ -40,16 +40,22 @@
 //! centre theirs inside a narrow card. Both are legitimate composition, so both survive;
 //! what is unified is how a block is *drawn*, not where the row sits.
 
-use crate::theme::design_tokens::{BLAZE, HAIRLINE, PANEL2, lerp_colour};
+use crate::theme::design_tokens::{BLAZE, HAIRLINE, OP_RADIUS, PANEL2, lerp_colour};
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 /// The fill a fully-lit block reaches. A warm brown-orange rather than the accent
 /// itself, so the Blaze-coloured border still reads against it.
 const HOT_FILL: Color32 = Color32::from_rgb(0x4A, 0x2E, 0x14);
 
-/// The corner radius the mock gives an operation block at its own 18pt height
-/// (`.op{border-radius:4px}`), and the height that radius was measured against.
-const RADIUS_AT: (f32, f32) = (4.0, 18.0);
+/// The block height the mock's own `OP_RADIUS` was measured against
+/// (`.op{width:20px;height:18px}`), so the radius can be scaled from it.
+///
+/// The radius itself is [`OP_RADIUS`] rather than a second `4.0` written here. That was
+/// a real miss caught in review: this module exists to end duplicated corner-rounding
+/// logic, and its first version reinvented the one number the token layer already names
+/// for exactly this shape — the same mistake it was built to fix, one layer up. The two
+/// agreed, which is why nothing failed.
+const RADIUS_MEASURED_AT_HEIGHT: f32 = 18.0;
 
 /// Where the row sits inside the rectangle it is given.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -80,8 +86,8 @@ impl OperationRowStyle {
     /// where it rounds a third of the block's height away and the seam stops reading as
     /// a seam. The floor of 2 keeps a small block from becoming a hard rectangle.
     fn radius(&self) -> u8 {
-        let (radius, at_height) = RADIUS_AT;
-        ((self.block.y * radius / at_height).round() as u8).clamp(2, radius as u8)
+        let full = f32::from(OP_RADIUS);
+        ((self.block.y * full / RADIUS_MEASURED_AT_HEIGHT).round() as u8).clamp(2, OP_RADIUS)
     }
 }
 

@@ -138,7 +138,7 @@ mod tests {
             let ctx = Context::default();
             let mut w = 0.0;
             let mut out = ctx.run_ui(RawInput::default(), |ui| {
-                w = text_width(ui, "RIGHT", egui::TextStyle::Body.resolve(&ui.style()));
+                w = text_width(ui, "RIGHT", egui::TextStyle::Body.resolve(ui.style()));
             });
             out.textures_delta.clear();
             w

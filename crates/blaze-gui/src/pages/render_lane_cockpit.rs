@@ -16,6 +16,7 @@ use crate::theme::design_tokens::{
 };
 use crate::charts::draw_advantage_over_best_stock_chart;
 use crate::components::draw_transport::{draw_transport, transport_height};
+use crate::components::equalise_row_heights::{observe_member_height, shared_row_height};
 use crate::model::format_measurements::{clock_seconds, milliseconds_per_step};
 use crate::components::draw_badge::{BadgeTone, badge_size, draw_badge};
 use crate::components::draw_button::{self, ButtonKind};
@@ -531,7 +532,17 @@ fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32) {
                     "fusion changes time, never mathematics".to_string(),
                 ),
             ];
+            // **Row-mates share height, and the height is now measured.** This row was
+            // `set_min_height(96.0)`, which is a claim that no card's content ever
+            // exceeds 96pt — and a capture at the app's own default window size showed
+            // the first card, whose caption wraps to two lines, standing visibly taller
+            // than its three neighbours. The literal was not merely stale: it could not
+            // have been right at more than one window width, since a narrower card wraps
+            // more.
+            let row_id = ui.id().with("lane-explanation-row");
+            let shared_height = shared_row_height(ui, row_id);
             let draw_card = |ui: &mut Ui, w: f32, title: &str, body_fn: CardBody, caption: &str| {
+                let mut natural = 0.0f32;
                 ui.allocate_ui_with_layout(
                     EVec2::new(w, 0.0),
                     egui::Layout::top_down(egui::Align::LEFT),
@@ -540,8 +551,7 @@ fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32) {
                         card().show(ui, |ui| {
                             let inner = w - 32.0;
                             ui.set_width(inner);
-                            // Row-mates share height.
-                            ui.set_min_height(96.0);
+                            let content_top = ui.min_rect().bottom();
                             crate::components::draw_letter_spaced_label::draw_letter_spaced_label(
                                 ui,
                                 title,
@@ -558,9 +568,18 @@ fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32) {
                                 )
                                 .wrap(),
                             );
+                            // **Measure the content, then pad to the row's height.**
+                            // Using `set_min_height(shared)` instead would make every
+                            // card report `shared` as its own height, so the row's
+                            // measurement would be reading back its own previous answer
+                            // and could never shrink when a caption got shorter. The
+                            // natural height is taken before any padding is added.
+                            natural = ui.min_rect().bottom() - content_top;
+                            ui.add_space((shared_height - natural).max(0.0));
                         });
                     },
                 );
+                observe_member_height(ui, row_id, natural);
             };
             if stacked {
                 for (title, body_fn, caption) in &cards {

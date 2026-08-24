@@ -10,3 +10,4 @@ pub mod draw_scroll_edge_fades;
 pub mod fade_content_on_change;
 pub mod layout_prose;
 pub mod draw_transport;
+pub mod equalise_row_heights;

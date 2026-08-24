@@ -36,7 +36,8 @@
 //! cell presented as settled.
 
 use crate::theme::design_tokens::{
-    BLAZE, CARD_GUTTER, CARD_RADIUS, DIM, FLAME_1, FLAME_3, GLYPH_SEP, GROUND, HAIRLINE_BRIGHT,
+    BLAZE, CARD_GUTTER, CARD_RADIUS, CHIP_RADIUS, DIM, FLAME_1, FLAME_3, GLYPH_SEP, GROUND,
+    HAIRLINE_BRIGHT,
     MUTED, PAGE_MAX_WIDTH, PANEL2, STOCK_A, TEXT, body, card, display, display_medium, mono,
     mono_bold,
 };
@@ -800,10 +801,10 @@ fn chips_along(
         } else {
             Rect::from_min_size(egui::pos2(x, y - size.y * 0.5), size)
         };
-        painter.rect_filled(rect, CornerRadius::same(3), Color32::TRANSPARENT);
+        painter.rect_filled(rect, CornerRadius::same(CHIP_RADIUS), Color32::TRANSPARENT);
         painter.rect_stroke(
             rect,
-            CornerRadius::same(3),
+            CornerRadius::same(CHIP_RADIUS),
             Stroke::new(1.0, colour.linear_multiply(0.6)),
             egui::StrokeKind::Inside,
         );
@@ -903,11 +904,11 @@ fn batch_rung(ui: &mut Ui, width: f32, row: &MatrixRow, widest: f64) {
         egui::pos2(track_left, rect.center().y - 5.0),
         Vec2::new(track, 10.0),
     );
-    painter.rect_filled(full, CornerRadius::same(3), PANEL2);
+    painter.rect_filled(full, CornerRadius::same(CHIP_RADIUS), PANEL2);
     let fraction = ((1.0 + worth.max(0.0)).ln() / (1.0 + widest).ln()).clamp(0.0, 1.0) as f32;
     painter.rect_filled(
         Rect::from_min_size(full.min, Vec2::new(full.width() * fraction, 10.0)),
-        CornerRadius::same(3),
+        CornerRadius::same(CHIP_RADIUS),
         category_colour(Verdict::Full),
     );
     painter.text(

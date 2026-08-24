@@ -34,10 +34,13 @@ screenshot instrument ██████████  done: offscreen wgpu, ever
                                   opens — the redesign fleet's whole feedback loop
 the flame             ██████████  the v11 corpus engine, 30 tests, equal
                                   to its spec cell for cell
-component layer       ██████████  buttons, badges, the speed selector and
-                                  letter-spacing, built, tested and wired into every
-                                  existing call site the mock specifies one for
-                                  (2026-08-24) — see its own section below
+component layer       ██████████  NINE modules as of 2026-08-24. The original four —
+                                  buttons, badges, the speed selector, letter-spacing —
+                                  cover the shapes the mock NAMES. The five added in the
+                                  vocabulary-unification pass cover the shapes two pages
+                                  both wanted and each had reimplemented: ease_hover,
+                                  draw_operation_row, layout_prose, draw_transport,
+                                  equalise_row_heights. See its own section below
 app shell + rail      ██████████  done, and re-measured against the mock's own CSS
                                   (2026-08-24): eased width curve, a separate label-
                                   fade curve, clipped labels, corrected geometry
@@ -66,7 +69,7 @@ designer                          with measured-value chips, the MEASURED/ESTIMA
                                   over a synthetic architecture. Headless via --design
 ```
 
-286 tests pass (re-measured after the restructure and the matrix refresh; the figure below narrates the earlier 187-era history). The count reached 187 at the component layer landing (2026-08-24), up from 164 before it, and **was re-measured at 187 after the typeface swap** — `cargo test -p blaze-gui`, 187 passed, 0 failed, exit 0, run fresh against `d3b9eec`: the swap changed metrics rather than assertions, and no test was relaxed to absorb it. The jump from 164 was 20 new tests across the four component modules, plus a handful from concurrent work on the layout inspector and the screenshot instrument that landed the same day. It includes six tests that drive synthetic pointer presses through the real widget tree to prove a rail click changes the page and a transport click reaches the lane, and a PNG-capture path (`capture_page_as_png`) with its own tests. `cargo build` at the workspace root succeeds with this crate in it. **This count is a snapshot rather than an invariant** — it has moved several times in one day already and will keep moving; a stale figure here should be re-measured with `cargo test -p blaze-gui` rather than trusted.
+341 tests pass as of the 2026-08-24 vocabulary-unification pass (`cargo test -p blaze-gui`, 341 passed, 0 failed, exit 0; 289 before it, +52 across the six new modules and their re-pinned callers). The figure below narrates the earlier 187-era history. The count reached 187 at the component layer landing (2026-08-24), up from 164 before it, and **was re-measured at 187 after the typeface swap** — `cargo test -p blaze-gui`, 187 passed, 0 failed, exit 0, run fresh against `d3b9eec`: the swap changed metrics rather than assertions, and no test was relaxed to absorb it. The jump from 164 was 20 new tests across the four component modules, plus a handful from concurrent work on the layout inspector and the screenshot instrument that landed the same day. It includes six tests that drive synthetic pointer presses through the real widget tree to prove a rail click changes the page and a transport click reaches the lane, and a PNG-capture path (`capture_page_as_png`) with its own tests. `cargo build` at the workspace root succeeds with this crate in it. **This count is a snapshot rather than an invariant** — it has moved several times in one day already and will keep moving; a stale figure here should be re-measured with `cargo test -p blaze-gui` rather than trusted.
 
 ---
 
@@ -212,6 +215,37 @@ blaze-gui/
    │                               one layout helper: a bounded row with content
    │                               pinned to each edge. Exists because egui's own
    │                               right-alignment did not do what it looks like
+   ├─ ease_hover.rs                THE ONE HOVER CURVE. `hover_t(ui, id, hovered)` wraps
+   │                               `animate_bool_with_time` in the theme's `ease()` on
+   │                               `RAIL_EASING`, because egui interpolates LINEARLY and
+   │                               duration was never the interesting half. Every hover
+   │                               in the app routes through it; before it there were
+   │                               three behaviours (instant / linear / absent) and four
+   │                               durations claiming to be one
+   ├─ draw_operation_row.rs        THE ONE OP-BLOCK DIALECT. The nine-square fusion-plan
+   │                               picture, owning the outside-only corner rule (a
+   │                               welded run is ONE rounded shape with square seams,
+   │                               which is the only thing the diagram says), the
+   │                               cold-to-hot fill interpolation, and block fitting.
+   │                               Callers keep their own gaps — that is where the
+   │                               animation lives — and their own decorations. Extracted
+   │                               from the hero panels, which were the faithful version;
+   │                               two page copies had each dropped all three
+   ├─ layout_prose.rs              column / paragraph / wrapped / draw_section_kicker,
+   │                               previously byte-identical in up to four page files.
+   │                               Owns the `ui.scope`-inherits-its-layout trap, asserted
+   │                               rather than described
+   ├─ draw_transport.rs            THE ONE TRANSPORT. play/pause, speed, restart, plus
+   │                               `SPEEDS` (1x/5x/12x/25x) and a font-measured
+   │                               `transport_height`. Three hand-rolled copies disagreed
+   │                               about whether the app has three speeds or four.
+   │                               Restart is RETURNED, not a callback: every caller's
+   │                               `playing`/`speed` are fields of the struct a closure
+   │                               would have to borrow
+   ├─ equalise_row_heights.rs      row-mates share height, MEASURED. Replaces three
+   │                               `set_min_height` literals (88 / 112 / 96), each a
+   │                               claim about a typeface and a window width. One frame
+   │                               late by construction and documented as such
    ├─ sample_step_time_noise.rs    the wobble every jagged line is drawn from: deterministic
    │                               value noise keyed on (arm, step), scaled to each arm's
    │                               MEASURED band. Borrows the flame's value_noise rather than
@@ -364,7 +398,9 @@ That one place is why this section gained a second guard. **`--screenshot` used 
 
 ## The component layer — the contract for page agents
 
-**Pages compose these. A page does not hand-draw a rounded rectangle, a bare `ui.button`, or a manually-spaced string.** That is the whole rule this section exists to state: every visual primitive the mock's CSS names as a reusable class (`.btn`, `.badge`, `.speed`, and anything using `letter-spacing`) now has exactly one Rust function that draws it, and a page redesign reaches for that function rather than reimplementing the mock's CSS by hand a second time. `design_tokens.rs` remains the rule for colour; this layer is the equivalent rule for these four shapes.
+**Pages compose these. A page does not hand-draw a rounded rectangle, a bare `ui.button`, or a manually-spaced string.** That is the whole rule this section exists to state: every visual primitive the mock's CSS names as a reusable class (`.btn`, `.badge`, `.speed`, and anything using `letter-spacing`) now has exactly one Rust function that draws it, and a page redesign reaches for that function rather than reimplementing the mock's CSS by hand a second time. `design_tokens.rs` remains the rule for colour; this layer is the equivalent rule for these shapes.
+
+**The rule extended past CSS classes on 2026-08-24, and the extension is the more useful half.** Three isolated reviews of this crate converged on the same finding: the four original components covered the shapes the mock happens to *name*, and every shape it does not name had been reimplemented per page — the op-block diagram three ways, the prose column four times, the transport three times, a hover curve five times at four durations. Those were not style drift; each copy had dropped something load-bearing, and none of it was visible in any single screenshot because no two copies are ever on screen together. So the layer now covers **any shape two pages both want**, whether or not the mock gives it a class name, and the test for whether something belongs here is duplication rather than CSS. Five modules landed under that rule: `ease_hover`, `draw_operation_row`, `layout_prose`, `draw_transport`, `equalise_row_heights`.
 
 Landed 2026-08-24, migrating every existing call site the mock specifies a component for: the research page's two calls to action, the lane's three arm-column badges and title labels, the lane's transport row (Pause/Restart/speed), the lane's three chart headers, and the rail's wordmark. Two things were deliberately **not** touched, because they are page composition rather than component-layer work: page layout and page content (`render_stub_page.rs`'s four placeholders, the research page's card grid, the fusion-concept panels) are untouched, and the two known edge-inset gaps recorded below `Gaps` are still there on purpose.
 
@@ -631,6 +667,16 @@ Each of these produced a plausible-looking result rather than an obvious failure
 - **A card's width is a request, and an over-wide row inside it is granted rather than clipped.** `ui.set_width(inner)` does not stop an `ui.horizontal` whose children total more than `inner` - the card grows instead, and every sibling to its right moves. On the guessed lanes this put the explanation card 8pt from the right window edge at 1080x720 rail-open, which the edge-inset law did catch, and the cause was two rows inside a column card: a clock beside a rate, and a title beside a badge. `place_row_with_left_and_right::place_row` is the fix, because it bounds both halves against a width the caller already knows. Two further guards came with it, both derived rather than tuned: the clock's font shrinks to whatever fits when the number reaches three digits of seconds, and the badge beside a column title is dropped entirely when keeping it would truncate the title, since which arm a column is is the one thing that column cannot afford to lose.
 - **`snapshot`'s `scrolls` flag decides whether the bottom-edge law runs at all, so a page misclassified there is not checked wrongly, it is not checked.** The flag is derived from a page-name match, and a fixed-height page left out of that match is treated as a scrolling document - where content ending above the fold is the page working, so the bottom-edge check is skipped by design. The two guessed lanes were missing from it while being exactly the pages pinned to a vertical budget and therefore the most likely to run past the bottom. It reported them clean throughout; the check simply never ran. Corrected in `snapshot` **and** in the tests' own `sizes_for`, which are two separate lists that have to agree, and any new fixed-height page has to be added to both.
 - **A hover-only readout is invisible to `snapshot`, which feeds no input events at all.** Anything drawn only under a pointer - the guessed lanes' whole chart readout - is absent from every ordinary layout snapshot, so "no problems found" says nothing about it. `snapshot_hovering` re-sends `PointerMoved` on every frame (a single move on frame one is stale by the frame the readout is drawn) and is what makes that path checkable at all.
+
+- **`Color32`'s accessors return PREMULTIPLIED bytes, so rebuilding a colour through `from_rgba_unmultiplied` multiplies by alpha twice.** It is an identity for opaque colours and a silent darkening for every translucent one, which is why four separate helpers in this crate carried it without anything ever failing: the theme's `lerp_colour`, a private copy in `draw_fusion_concept_panels`, and the private fade helpers in `run_app_shell`, `show_ignition_overlay` and `draw_diverging_bars` were each only ever called with opaque input. It surfaced the moment the two-arm lane's leader border needed to ease toward `LEADER_BORDER` (`rgba(246,130,31,.6)`), which is the app's first translucent interpolation. `lerp_colour` and the new `with_opacity` both build with `from_rgba_premultiplied`; the guard is `interpolating_to_a_translucent_colour_returns_that_colour_and_not_a_darker_one`, written against a translucent endpoint on purpose because with two opaque colours the wrong implementation passes every assertion.
+
+- **`Context::animate_bool_with_time` initialises an id it has never seen to its TARGET value rather than animating toward it.** A hover probed on its very first frame legitimately reports `1.0`, and a test that omits a resting frame is therefore measuring egui's initialisation rather than the curve — it reports "no easing" against a perfectly good implementation. Every test in `ease_hover` starts with at least one unhovered frame, and the reason is written at the fixture rather than in a commit nobody will find.
+
+- **A test that restates a constant instead of reading it goes stale silently, and this crate has a worked instance.** `the_landing_page_carries_every_block_the_design_calls_for` snapshotted the landing page at a hardcoded `1800.0` while `SCROLLING_PAGE_HEIGHTS` said `2600.0`. Measured: the page drew 97 strings at 1800pt against 104 at 2600pt, so **seven blocks were already being culled before the assertion ever ran** — the test passed only because the particular strings it names happened to sit above that fold. That is the recorded scrolling-page trap firing inside the very test written to guard against it. A row-height change moved one string further down and the luck ran out. The height is read from the constant now.
+
+- **A row that equalises its members by `set_min_height(shared)` cannot measure itself.** Each member then reports `shared` as its own height, so the next frame's measurement reads back its own previous answer and the row can never shrink when a caption gets shorter. The three rows using `equalise_row_heights` measure the content's natural height first (`ui.min_rect()` before any padding) and then `add_space` up to the shared height — the other order looks identical and ratchets.
+
+- **A segment's clickable box is wider than its label, so the gap between two labels is not a gap between two segments.** Re-pinning the lane's synthetic-pointer transport test after the speed selector gained a fourth segment, a coordinate chosen in the visual gap between `12x` and `25x` still landed inside `12x`, because `draw_speed_selector` pads each segment by 13pt either side. Take click coordinates from `--layout-report`'s own printed boxes, which are label boxes, and aim at label centres.
 
 ## Findings
 

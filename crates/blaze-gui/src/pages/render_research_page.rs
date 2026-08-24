@@ -37,6 +37,7 @@ use crate::charts::draw_diverging_bars::{BarScale, DivergingRow};
 use crate::components::draw_fusion_concept_panels::{self, PANELS};
 use crate::components::draw_letter_spaced_label::{draw_letter_spaced_label, em_spacing};
 use crate::components::layout_prose::{column, draw_section_kicker, paragraph};
+use crate::components::equalise_row_heights::{observe_member_height, shared_row_height};
 use crate::model::format_measurements::{seconds, signed_percent};
 use crate::model::load_measured_rates::MeasuredRates;
 use crate::model::simulate_race_from_measured_rates::{Arm, RaceModel};
@@ -223,15 +224,18 @@ fn draw_method_strip(ui: &mut Ui, width: f32, time: f64) {
         );
     };
 
+    // Row-mates share height, measured rather than asserted. The literal this replaces
+    // was sized for a two-line caption at one window width; a narrower card wraps to
+    // three and the row silently stopped being level.
+    let row_id = ui.id().with("method-strip-row");
+    let shared_height = shared_row_height(ui, row_id);
     let step = |ui: &mut Ui, w: f32, number: &str, title: &str, caption: &str, body_fn: &dyn Fn(&mut Ui, f32)| {
+        let mut natural = 0.0f32;
         column(ui, w, |ui| {
             card().show(ui, |ui| {
                 let inner = w - 32.0;
                 ui.set_width(inner);
-                // Row-mates share height: sized for the tallest member (a caption
-                // wrapping to two lines), so a one-line neighbour pads instead of
-                // the row reading as three different cards.
-                ui.set_min_height(88.0);
+                let content_top = ui.min_rect().bottom();
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(number).font(mono(9.5)).color(BLAZE));
                     ui.add_space(6.0);
@@ -241,8 +245,13 @@ fn draw_method_strip(ui: &mut Ui, width: f32, time: f64) {
                 body_fn(ui, inner);
                 ui.add_space(6.0);
                 paragraph(ui, inner, caption, mono(9.5), DIM);
+                // Natural height first, padding second — the other order makes the
+                // measurement read back its own previous answer.
+                natural = ui.min_rect().bottom() - content_top;
+                ui.add_space((shared_height - natural).max(0.0));
             });
         });
+        observe_member_height(ui, row_id, natural);
     };
 
     // The three bodies say what they mean in HEAT now rather than in flat colours: the
@@ -482,6 +491,8 @@ fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
     let entries = card_entries(rates);
     let count = entries.len().max(1);
     let width = (content - CARD_GUTTER * (count as f32 - 1.0)) / count as f32;
+    let cards_row = ui.id().with("result-cards-row");
+    let shared_height = shared_row_height(ui, cards_row);
     ui.horizontal_top(|ui| {
         // The reserved arithmetic above accounts for `CARD_GUTTER` and nothing else, so
         // egui's own inter-widget spacing has to be off for it to hold. With it on,
@@ -492,6 +503,7 @@ fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (i, arch) in entries.iter().enumerate() {
             column(ui, width, |ui| {
+                let mut natural = 0.0f32;
                 // The mock's `.card:hover` warms the border toward Blaze and lifts the
                 // card 2pt, over `.18s`. `card_warm` is the token layer's own affordance
                 // for the first half, and `hover_t` gives the eased 0..1 in both
@@ -522,9 +534,11 @@ fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
                         // The card frame's own margins are 16 either side.
                         let inner = width - 32.0;
                         ui.set_width(inner);
-                        // Row-mates share height: the tallest verdict runs three
-                        // wrapped lines at this width, and every card pads to it.
-                        ui.set_min_height(112.0);
+                        // Row-mates share height, measured. The literal here claimed
+                        // the tallest verdict runs three wrapped lines "at this width",
+                        // which was true at one width and at no other — and the row
+                        // gained a fifth architecture since it was written.
+                        let content_top = ui.min_rect().bottom();
                         paragraph(ui, inner, &arch.label, mono(11.0), MUTED);
                         ui.add_space(4.0);
                         ui.label(
@@ -534,8 +548,11 @@ fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
                         );
                         ui.add_space(2.0);
                         paragraph(ui, inner, &arch.verdict_line, body(12.0), MUTED);
+                        natural = ui.min_rect().bottom() - content_top;
+                        ui.add_space((shared_height - natural).max(0.0));
                     })
                     .response;
+                observe_member_height(ui, cards_row, natural);
                 ui.interact(response.rect, id, egui::Sense::hover());
             });
             if i < count - 1 {

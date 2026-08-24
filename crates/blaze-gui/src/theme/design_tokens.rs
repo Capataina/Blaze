@@ -153,6 +153,14 @@ pub const CHIP_RADIUS: u8 = 3;
 // the numbers that turned that judgement into an assertion.
 
 /// `.lanewrap{max-width:1280px;padding:26px 34px 20px}`.
+///
+/// **Unreferenced, and kept deliberately rather than deleted as a dead token.** The
+/// four insets beside it are all read by the edge-inset law's own test, which proves
+/// `MIN_EDGE_INSET` is the tightest inset the mock actually uses — so they are live
+/// even though no page imports them. This one has no such reader, and it is still a
+/// fact about the design authority rather than leftover code: the lane fills its
+/// window where the mock bounds it at 1280. That is a recorded fidelity gap with a
+/// number attached, and deleting the number would turn it into a gap nobody can see.
 pub const LANE_MAX_WIDTH: f32 = 1280.0;
 pub const LANE_INSET_X: f32 = 34.0;
 pub const LANE_INSET_TOP: f32 = 26.0;
@@ -191,6 +199,11 @@ pub const NAV_HOVER_TINT: Color32 = Color32::from_rgba_premultiplied(0x0F, 0x08,
 /// `.op.hot{background:rgba(246,130,31,.15)}` and the selected speed button.
 pub const ACCENT_TINT_15: Color32 = Color32::from_rgba_premultiplied(0x25, 0x13, 0x05, 0x26);
 /// `.plan .pb.lit{background:rgba(246,130,31,.18)}`.
+///
+/// Unreferenced. Kept for the same reason as [`LANE_MAX_WIDTH`]: the lane's plan strip
+/// draws its lit blocks through the shared operation-row primitive now, which
+/// interpolates a fill rather than switching to a flat tint, so the mock's single lit
+/// colour has no call site by design rather than by neglect.
 pub const ACCENT_TINT_18: Color32 = Color32::from_rgba_premultiplied(0x2C, 0x17, 0x06, 0x2E);
 
 /// The primary button's vertical gradient: `linear-gradient(180deg,#F6821F,#DD5B1D)`.
@@ -488,7 +501,7 @@ pub fn log_pane() -> Frame {
     Frame::new()
         .fill(LOG_BACKGROUND)
         .stroke(Stroke::new(1.0, HAIRLINE))
-        .corner_radius(CornerRadius::same(7))
+        .corner_radius(CornerRadius::same(LOG_RADIUS))
         .inner_margin(Margin::symmetric(11, 8))
 }
 
@@ -721,7 +734,7 @@ mod tests {
         for real in [LANE_INSET_X, LANE_INSET_TOP, LANE_INSET_BOTTOM, PAGE_INSET_X, PAGE_INSET_TOP] {
             assert!(MIN_EDGE_INSET <= real, "the law {MIN_EDGE_INSET} is tighter than a real inset {real}");
         }
-        assert!(MIN_CARD_GUTTER <= CARD_GUTTER);
+        const { assert!(MIN_CARD_GUTTER <= CARD_GUTTER) };
     }
 
     #[test]
@@ -789,8 +802,12 @@ mod tests {
     /// quicker than a content change has lost the distinction they encode.
     #[test]
     fn a_hover_settles_faster_than_a_content_change() {
-        assert!(MOTION_HOVER_SECONDS < MOTION_CHANGE_SECONDS);
-        assert_eq!(RAIL_TRANSITION_SECONDS, MOTION_HOVER_SECONDS);
+        // A `const` block, so the relationship is checked when the crate compiles
+        // rather than when the suite runs: both sides are constants, and a test that
+        // can only fail at run time for a fact known at compile time is a slower way of
+        // learning the same thing.
+        const { assert!(MOTION_HOVER_SECONDS < MOTION_CHANGE_SECONDS) };
+        const { assert!(RAIL_TRANSITION_SECONDS == MOTION_HOVER_SECONDS) };
     }
 
     #[test]

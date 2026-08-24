@@ -7,7 +7,7 @@
 //! string sitting where the mock draws a pill. That gap, not a styling mismatch, is
 //! what this module closes.
 
-use crate::theme::design_tokens::{BLAZE, DIM, HAIRLINE, PILL_RADIUS, mono};
+use crate::theme::design_tokens::{BLAZE, CHIP_RADIUS, DIM, HAIRLINE, PILL_RADIUS, mono};
 use egui::{Align2, Color32, CornerRadius, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 /// Which of the mock's two badge treatments to draw.
@@ -53,7 +53,7 @@ pub fn draw_banner_badge(ui: &mut Ui, text: &str, tone: BadgeTone, width: f32) -
     let painter = ui.painter();
     painter.rect(
         rect,
-        egui::CornerRadius::same(3),
+        egui::CornerRadius::same(CHIP_RADIUS),
         crate::theme::design_tokens::PANEL2,
         egui::Stroke::new(1.0, border),
         egui::StrokeKind::Inside,

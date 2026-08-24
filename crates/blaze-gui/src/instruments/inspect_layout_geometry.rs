@@ -1229,7 +1229,18 @@ mod tests {
     fn the_landing_page_carries_every_block_the_design_calls_for() {
         // Checked at full content height, because at window height two thirds of this
         // list is culled before it is ever painted.
-        let snap = snapshot("research", Vec2::new(1440.0, 1800.0), 4, false);
+        //
+        // **The height is read from `SCROLLING_PAGE_HEIGHTS` rather than restated**, and
+        // that is a correction rather than a tidy-up. This test carried its own literal
+        // `1800.0` while the constant said `2600.0`, and the page had already outgrown
+        // the literal: measured at the previous commit, the landing page drew 97 strings
+        // at 1800pt against 104 at 2600pt, so seven blocks were being culled before this
+        // assertion ever ran. It passed because the particular strings it names happened
+        // to sit above that fold — which is the recorded scrolling-page trap firing
+        // inside the very test written to guard against it. A row-height change moved one
+        // of those strings a little further down and the luck ran out.
+        let (width, height) = SCROLLING_PAGE_HEIGHTS[0];
+        let snap = snapshot("research", Vec2::new(width, height), 4, false);
         for required in [
             "A RESEARCH DEMO",
             "The compiler guesses.",
