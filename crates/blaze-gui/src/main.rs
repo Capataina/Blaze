@@ -10,41 +10,6 @@
 //! The window and the headless pilot call the same `RaceModel`, so anything an agent
 //! can check on the command line is the same arithmetic a viewer is watching.
 
-mod build_flame_eigenbasis;
-mod capture_page_as_png;
-mod derive_guessed_lane_setup;
-mod design_tokens;
-mod draw_advantage_over_best_stock_chart;
-mod draw_atmosphere_layers;
-mod draw_badge;
-mod draw_button;
-mod draw_chart_primitives;
-mod draw_diverging_bars;
-mod draw_fusion_concept_panels;
-mod draw_cumulative_race_chart;
-mod draw_letter_spaced_label;
-mod draw_organic_ascii_flame;
-mod draw_speed_selector;
-mod draw_step_latency_chart;
-mod inspect_layout_geometry;
-mod load_classification_matrix;
-mod load_flame_corpus;
-mod load_measured_rates;
-mod model_designer_shape;
-mod place_row_with_left_and_right;
-mod render_evidence_matrix_page;
-mod render_guessed_right_page;
-mod render_guessed_wrong_page;
-mod render_experiment_designer_page;
-mod render_lane_cockpit;
-mod render_research_page;
-mod render_two_arm_race_lane;
-mod simulate_race_from_measured_rates;
-mod run_app_shell;
-mod run_headless_pilot;
-mod sample_flame_noise;
-mod sample_step_time_noise;
-mod show_ignition_overlay;
 
 /// Maps a lane name to the architecture it races. Lanes are the viewer's vocabulary;
 /// architectures are the data file's.
@@ -81,6 +46,23 @@ fn flag_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
         .and_then(|i| args.get(i + 1))
         .map(|s| s.as_str())
 }
+
+pub mod app;
+pub mod charts;
+pub mod components;
+pub mod flame;
+pub mod instruments;
+pub mod model;
+pub mod pages;
+pub mod theme;
+use instruments::capture_page_as_png;
+use model::derive_guessed_lane_setup;
+use flame::draw_organic_ascii_flame;
+use instruments::inspect_layout_geometry;
+use model::load_measured_rates;
+use model::model_designer_shape;
+use app::run_app_shell;
+use instruments::run_headless_pilot;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

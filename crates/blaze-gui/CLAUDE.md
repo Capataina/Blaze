@@ -103,10 +103,48 @@ blaze-gui/
 │                                  Four frames rendered by design/flame/flame-lab.html
 │                                  itself in node. The flame's port test asserts equality
 │                                  against them, cell for cell
-└─ src/
+└─ src/                            RESTRUCTURED 2026-08-24 from 37 flat files into
+   │                               seven folders. The organising rule: anything two
+   │                               pages both want lives in a shared layer neither
+   │                               page owns. File names and their glosses below are
+   │                               unchanged by the move — only their homes moved.
    ├─ main.rs                      argument parsing and the five entry points:
    │                               window, --headless, --layout-report, --screenshot,
    │                               --flame-preview
+   ├─ app/                         run_app_shell, show_ignition_overlay,
+   │                               draw_atmosphere_layers — the window, rail,
+   │                               routing and launch chrome
+   ├─ theme/                       design_tokens — colours, type roles, fonts,
+   │                               verified glyphs. Still the only place a colour
+   │                               is defined
+   ├─ components/                  the local component library, page-blind by
+   │                               contract: draw_badge, draw_button,
+   │                               draw_speed_selector, draw_letter_spaced_label,
+   │                               place_row_with_left_and_right,
+   │                               draw_fusion_concept_panels
+   ├─ charts/                      draw_chart_primitives, draw_cumulative_race_chart,
+   │                               draw_step_latency_chart,
+   │                               draw_advantage_over_best_stock_chart,
+   │                               draw_diverging_bars
+   ├─ flame/                       the frozen corpus engine: sample_flame_noise,
+   │                               load_flame_corpus, build_flame_eigenbasis,
+   │                               draw_organic_ascii_flame
+   ├─ model/                       pure arithmetic, no egui anywhere:
+   │                               simulate_race_from_measured_rates,
+   │                               load_measured_rates, load_classification_matrix,
+   │                               model_designer_shape, sample_step_time_noise,
+   │                               derive_guessed_lane_setup
+   ├─ pages/                       the seven compositions: render_research_page,
+   │                               render_lane_cockpit, render_guessed_right_page,
+   │                               render_guessed_wrong_page, render_two_arm_race_lane,
+   │                               render_evidence_matrix_page,
+   │                               render_experiment_designer_page
+   └─ instruments/                 capture_page_as_png, inspect_layout_geometry,
+                                   run_headless_pilot — the agent-facing verification
+                                   surface
+
+   Per-file glosses below predate the move and keep their detail; read a bare
+   file name as living in the folder the tree above assigns it.
    ├─ capture_page_as_png.rs       the offscreen screenshot instrument: renders any page
    │                               to a real PNG with no window, no surface, no display
    │                               handle. `egui_kittest::wgpu::WgpuTestRenderer`, driven
