@@ -155,7 +155,7 @@ fn draw_provenance_strip(ui: &mut Ui, matrix: &ClassificationMatrix, width: f32)
         ui.set_width(inner);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-            chip(ui, "DATED SNAPSHOT", &p.staleness_note, BadgeTone::Blaze);
+            chip(ui, &p.kind.to_uppercase(), &p.staleness_note, BadgeTone::Blaze);
             chip(
                 ui,
                 &format!("bench @ {}", p.snapshot_commit),
@@ -173,6 +173,7 @@ fn draw_provenance_strip(ui: &mut Ui, matrix: &ClassificationMatrix, width: f32)
             chip(ui, "band", &p.band_definition, BadgeTone::Neutral);
             chip(ui, "fusion worth", &p.fusion_worth_definition, BadgeTone::Neutral);
             chip(ui, "two instruments", &p.instrument_note, BadgeTone::Neutral);
+            chip(ui, "counting rule", &p.count_rule, BadgeTone::Neutral);
         });
     });
 }
@@ -343,13 +344,35 @@ fn draw_spread(ui: &mut Ui, matrix: &ClassificationMatrix, width: f32) {
             .collect();
         draw_diverging_bars::draw(ui, inner, &bars, BarScale::SignedLogarithmic);
         ui.add_space(12.0);
+        // The two instruments named from the data rather than from prose here, because
+        // the chart is the one place they sit on a shared axis and the reader needs to
+        // know which of the two took a row before comparing any two bars.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 5.0);
+            for instrument in &matrix.instruments {
+                // One badge carrying both the tag and its expansion, rather than a badge
+                // beside a label. The two-widget version overlapped: a badge drawn inside
+                // a wrapped horizontal row does not reserve the width its own text needs,
+                // so the label following it landed on top of "SEARCH".
+                draw_badge(
+                    ui,
+                    &format!("{} {GLYPH_SEP} {}", instrument.short, instrument.label),
+                    BadgeTone::Neutral,
+                )
+                .on_hover_text(
+                    egui::RichText::new(&instrument.description)
+                        .font(body(12.5))
+                        .color(TEXT),
+                );
+            }
+        });
+        ui.add_space(10.0);
         wrapped(
             ui,
             inner,
-            "Rows marked SCREEN come from the forced-plan screen rather than a full plan search, so they carry \
-             no verdict of their own. They share this chart because the widest loss in the project is one of \
-             them, and a spread that stopped at the instrument boundary would have hidden it. They are never \
-             mixed into a category count.",
+            "A row marked SCREEN carries no verdict of its own. Screen rows share this chart because the \
+             widest loss in the project is one of them, and a spread that stopped at the instrument boundary \
+             would have hidden it. They are never mixed into a category count.",
             body(12.0),
             DIM,
         );

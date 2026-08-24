@@ -119,6 +119,7 @@ impl DesignerState {
         &self.designed
     }
 
+    #[allow(dead_code, reason = "read by this module's own race and transport tests")]
     pub fn model(&self) -> &RaceModel {
         &self.model
     }
@@ -449,7 +450,16 @@ fn draw_race(ui: &mut Ui, state: &mut DesignerState, width: f32) {
         // below it gives the chart the space it assumes it has.
         let (response, painter) =
             ui.allocate_painter(Vec2::new(inner, chart_height + TITLE_HEADROOM), Sense::hover());
-        draw_cumulative_race_chart::draw(&painter, plot_area(response.rect), model, step);
+        // The pointer is handed through so this page's charts read out under the cursor
+        // exactly as the headline lane's do. Passing None would have compiled and left
+        // the designer with the only two charts in the app that do not respond.
+        draw_cumulative_race_chart::draw(
+            &painter,
+            plot_area(response.rect),
+            model,
+            step,
+            response.hover_pos(),
+        );
         response.on_hover_text(
             egui::RichText::new(
                 "Seconds of training against steps taken. The solid part is the run as drawn; the \
@@ -462,7 +472,14 @@ fn draw_race(ui: &mut Ui, state: &mut DesignerState, width: f32) {
         ui.add_space(10.0);
         let (response, painter) =
             ui.allocate_painter(Vec2::new(inner, chart_height + TITLE_HEADROOM), Sense::hover());
-        draw_step_latency_chart::draw(&painter, plot_area(response.rect), model, step, horizon);
+        draw_step_latency_chart::draw(
+            &painter,
+            plot_area(response.rect),
+            model,
+            step,
+            horizon,
+            response.hover_pos(),
+        );
         response.on_hover_text(
             egui::RichText::new(
                 "What one step costs on each arm. The adaptive arm's own step drops when the \
@@ -580,7 +597,9 @@ fn draw_model_note(ui: &mut Ui, state: &DesignerState, width: f32) {
                         Provenance::Measured => "Measured directly.".to_string(),
                         Provenance::Estimate(source) => {
                             let mut s = source.sentence();
-                            s.get_mut(0..1).map(|c| c.make_ascii_uppercase());
+                            if let Some(first) = s.get_mut(0..1) {
+                                first.make_ascii_uppercase();
+                            }
                             s
                         }
                     }

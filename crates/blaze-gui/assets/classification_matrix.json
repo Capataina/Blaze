@@ -14,19 +14,16 @@
     "staleness_note": "This file is a dated snapshot rather than a live view. The classification sweep is still running, so rows may have been appended to the bench folder's own table after the commit stamped above. Read that table for the current set; read this file for what the app is drawing.",
     "instrument_note": "Two instruments, and their numbers are not interchangeable. A classification row pays a full plan search: cut points discovered by instrumenting a real run, a confirm gate proving each candidate genuinely differs before anything is timed, an equivalence fingerprint on every candidate, then three interleaved rounds. A width-sweep row is a forced-plan screen: two fixed plans alternated across processes, with no enumeration and no selection. A screen answers only what fusion is worth on a shape.",
     "count_rule": "Category counts are distinct architecture and verdict pairs over classification rows only, with provisional rows and unclassifiable rows excluded. Width-sweep rows never enter a count, because a forced-plan screen takes no verdict. An architecture that flips category between two shapes is counted once in each, which is the finding rather than a double count.",
-    "contention_note": "Contention moves the band rather than the medians. The same tower measured 3.93% contended and 0.31% idle with medians agreeing to 0.3%, so a contended run does not produce wrong numbers, it produces numbers that cannot decide anything at the scale this project works at. Every row whose decision turns on a margin under about 5% was taken with the machine otherwise idle.",
-    "short_label_note": "short_label is the name the spread chart prints, kept under fifteen characters because the chart's label column is fixed and a clipped label hides exactly the distinction this page exists to draw, which is dim 256 against dim 257. A trailing asterisk marks a forced-plan screen row."
+    "contention_note": "Contention moves the band rather than the medians. The same tower measured 3.93% contended and 0.31% idle with medians agreeing to 0.3%, so a contended run does not produce wrong numbers, it produces numbers that cannot decide anything at the scale this project works at. Every row whose decision turns on a margin under about 5% was taken with the machine otherwise idle."
   },
   "category_target": 5,
   "instruments": [
     {
-      "key": "classification",
       "label": "full plan search",
       "short": "SEARCH",
       "description": "blaze-core's own protocol in process, three interleaved rounds, every candidate fingerprinted for equivalence before it is timed."
     },
     {
-      "key": "width_sweep",
       "label": "forced-plan screen",
       "short": "SCREEN",
       "description": "Two fixed plans alternated across processes, twelve rounds, no enumeration and no selection. It answers what fusion is worth and takes no verdict."

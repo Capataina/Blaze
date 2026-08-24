@@ -36,15 +36,6 @@ impl Verdict {
     /// already follows, the plans it cannot express, and the case where it is wrong.
     pub const CATEGORIES: [Verdict; 3] = [Verdict::Full, Verdict::Intermediate, Verdict::None];
 
-    pub fn key(self) -> &'static str {
-        match self {
-            Verdict::Full => "full",
-            Verdict::Intermediate => "intermediate",
-            Verdict::None => "none",
-            Verdict::Unclassifiable => "unclassifiable",
-        }
-    }
-
     /// The heading the category card carries.
     pub fn title(self) -> &'static str {
         match self {
@@ -104,12 +95,10 @@ pub struct Provenance {
     pub instrument_note: String,
     pub count_rule: String,
     pub contention_note: String,
-    pub short_label_note: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InstrumentNote {
-    pub key: String,
     pub label: String,
     pub short: String,
     pub description: String,
@@ -434,7 +423,7 @@ mod tests {
             assert!(
                 count.settled.iter().any(|a| a == "mlp"),
                 "the residual MLP is missing from {}",
-                verdict.key()
+                verdict.title()
             );
         }
     }
