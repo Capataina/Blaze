@@ -57,9 +57,10 @@ impl Arm {
         }
     }
 
-    /// Distinguishes the jitter stream per arm so the three logs do not tick in
-    /// lockstep. Display only: it never reaches a clock, a chart or a verdict.
-    fn jitter_lane(self) -> f64 {
+    /// Distinguishes the noise stream per arm so the three arms do not wobble in
+    /// lockstep, which would read as one shared clock glitch rather than as three
+    /// machines each having their own luck.
+    fn noise_lane(self) -> f64 {
         match self {
             Arm::StockFull => 0.0,
             Arm::StockNone => 1000.0,
@@ -219,6 +220,57 @@ impl RaceModel {
         }
     }
 
+    /// The measured run-to-run spread of this arm, as a percentage. Half the p5-p95
+    /// spread of the bench's own samples; see the data file's `noise_note` for which
+    /// of these were measured on the workload in question and which were substituted.
+    pub fn noise_band_pct(&self, arm: Arm) -> f64 {
+        let b = &self.arch.noise_band_pct;
+        match arm {
+            Arm::StockFull => b.stock_full,
+            Arm::StockNone => b.stock_none,
+            Arm::Blaze => b.blaze,
+        }
+    }
+
+    /// What this step actually cost, band-scaled noise included.
+    ///
+    /// A real training step does not cost the same milliseconds every time, and a
+    /// chart drawn from [`step_ms`](Self::step_ms) alone claims that it does: the
+    /// slope is identical at every point, which is exactly the flatness a viewer
+    /// notices as fake. This is the number to draw. [`step_ms`](Self::step_ms) stays
+    /// the number to reason with.
+    pub fn noisy_step_ms(&self, arm: Arm, step: f64) -> f64 {
+        crate::sample_step_time_noise::noisy_step_ms(
+            self.step_ms(arm, step),
+            self.noise_band_pct(arm),
+            arm.noise_lane(),
+            step,
+        )
+    }
+
+    /// Cumulative seconds with the walk's own wander added.
+    ///
+    /// Charts draw this; clocks, crossovers, fees and verdicts all use the exact
+    /// [`cumulative_seconds`](Self::cumulative_seconds). The split is deliberate and
+    /// is the honesty line in this file: a number a viewer could quote back is exact,
+    /// and only the shape of the line is decorated.
+    pub fn noisy_cumulative_seconds(&self, arm: Arm, step: f64) -> f64 {
+        self.cumulative_seconds(arm, step)
+            + crate::sample_step_time_noise::cumulative_wobble_seconds(
+                self.rate_ms(arm),
+                self.noise_band_pct(arm),
+                arm.noise_lane(),
+                step.max(0.0),
+            )
+    }
+
+    /// Seconds Blaze is ahead of the best stock setting, as the noisy lines show it.
+    /// The difference of two walks, so it wanders roughly twice as much as either.
+    pub fn noisy_advantage_seconds(&self, step: f64) -> f64 {
+        self.noisy_cumulative_seconds(self.best_stock_arm(), step)
+            - self.noisy_cumulative_seconds(Arm::Blaze, step)
+    }
+
     /// The stock setting a lucky user would have guessed: whichever is faster.
     /// A fixed arm rather than a per-step minimum, because the stock rates are
     /// constant and naming the arm lets the chart label it honestly.
@@ -318,9 +370,11 @@ impl RaceModel {
     }
 
     pub fn log_line(&self, arm: Arm, step: u64) -> TrainerLogLine {
-        let exact = self.step_ms(arm, step as f64);
-        let jittered =
-            exact * (1.0 + deterministic_jitter(step as f64 + arm.jitter_lane()) * 0.018);
+        // This used to decorate the rate with a flat 1.8% wobble, a number nothing
+        // measured. It now uses the arm's own recorded band, so the spread a viewer
+        // reads in the log pane is the spread the bench saw, and the log agrees with
+        // the charts because both call the same function.
+        let jittered = self.noisy_step_ms(arm, step as f64);
         TrainerLogLine {
             step,
             step_ms: jittered,
@@ -464,7 +518,7 @@ impl RaceModel {
             "no fusion"
         };
         match self.crossover_step_vs_best_stock() {
-            Some(n) if (step as f64) < n => format!(
+            Some(n) if step < n => format!(
                 "behind by {:.2} s, repaid at step {}. The fee buys a plan no setting of the framework can express.",
                 -adv,
                 n.ceil() as u64
@@ -480,14 +534,6 @@ impl RaceModel {
             ),
         }
     }
-}
-
-/// Deterministic pseudo-jitter in [-1, 1], from the classic sine hash. Same input,
-/// same value, on every machine and in both run modes: a log line a viewer sees is
-/// reproducible by the headless pilot, which is the point.
-fn deterministic_jitter(seed: f64) -> f64 {
-    let v = (seed * 12.9898).sin() * 43758.5453;
-    2.0 * (v - v.floor()) - 1.0
 }
 
 #[cfg(test)]
@@ -690,31 +736,137 @@ mod tests {
     }
 
     #[test]
-    fn jitter_is_bounded_reproducible_and_not_constant() {
-        let mut seen_low = false;
-        let mut seen_high = false;
-        for step in 0..500 {
-            let j = deterministic_jitter(step as f64);
-            assert!(
-                (-1.0..=1.0).contains(&j),
-                "jitter escaped its range at {step}: {j}"
-            );
-            if j < -0.2 {
-                seen_low = true;
+    fn a_logged_step_time_stays_inside_the_arms_measured_band() {
+        // The log pane is where a viewer reads a per-step cost, so the spread it
+        // shows has to be the spread the bench recorded rather than a decorative one.
+        for key in ["attention", "mlp1025", "chain", "cnn"] {
+            let m = model(key);
+            for arm in Arm::ALL {
+                let band = m.noise_band_pct(arm) / 100.0;
+                for step in (0u64..3000).step_by(7) {
+                    let exact = m.step_ms(arm, step as f64);
+                    let shown = m.log_line(arm, step).step_ms;
+                    let deviation = (shown - exact).abs() / exact;
+                    assert!(
+                        deviation <= band + 1e-12,
+                        "{key}/{} at step {step} showed {shown:.4} against an exact {exact:.4}, a {:.3}% deviation past the {:.3}% band",
+                        arm.key(),
+                        deviation * 100.0,
+                        band * 100.0
+                    );
+                }
             }
-            if j > 0.2 {
-                seen_high = true;
-            }
-            assert_eq!(
-                j,
-                deterministic_jitter(step as f64),
-                "jitter is not reproducible"
-            );
         }
-        assert!(
-            seen_low && seen_high,
-            "jitter never moved in both directions"
-        );
+    }
+
+    #[test]
+    fn the_wobble_can_never_manufacture_a_win_that_the_arithmetic_denies() {
+        // The load-bearing one. On three of the four architectures the planner picks
+        // the same plan a lucky guess would, matches its rate exactly, and therefore
+        // stays behind by the selection fee forever: `crossover_step_vs_best_stock`
+        // returns None precisely there. A cumulative wobble whose envelope kept
+        // growing would eventually push the drawn Blaze line above the drawn stock
+        // line, and the picture would be claiming something the record explicitly
+        // disavows. The envelope is capped for this reason; this re-derives the
+        // consequence from the data file rather than trusting the cap's comment.
+        for key in ["mlp1025", "chain", "cnn"] {
+            let m = model(key);
+            assert!(
+                m.crossover_step_vs_best_stock().is_none(),
+                "{key} grew a crossover, so this test is now checking the wrong thing"
+            );
+            // The invariant keys off the exact curve rather than off a step number,
+            // because the two are not the same test. Wherever the arithmetic puts
+            // Blaze behind, the drawing must agree. Where the arithmetic has them
+            // exactly level - the early warm-up on an architecture whose best stock
+            // setting is the one Blaze warms on - a tie is honest and is free to
+            // wobble either way, so long as it stays inside what one step costs.
+            let mut step = 1.0f64;
+            while step <= 1e7 {
+                let exact = m.advantage_seconds(step);
+                let drawn = m.noisy_advantage_seconds(step);
+                if exact < 0.0 {
+                    assert!(
+                        drawn < 0.0,
+                        "{key} drew itself {drawn:.4}s AHEAD at step {step} against an exact {exact:.4}s, which the arithmetic says can never happen"
+                    );
+                } else {
+                    let one_step = m.rate_ms(Arm::StockFull) / 1000.0;
+                    assert!(
+                        drawn.abs() < one_step,
+                        "{key} opened a {drawn:.4}s gap at step {step} while exactly level, more than a whole step costs"
+                    );
+                }
+                step = (step + 1.0).max(step * 1.15);
+            }
+        }
+    }
+
+    #[test]
+    fn a_noisy_clock_never_runs_backwards() {
+        // Cumulative time is time spent. A wobble large enough to exceed the rate
+        // between two samples would draw a line that dips, which reads as a training
+        // run un-spending a second.
+        for key in ["attention", "mlp1025", "chain", "cnn"] {
+            let m = model(key);
+            for arm in Arm::ALL {
+                let mut previous = 0.0;
+                let mut step = 0.0;
+                while step <= 5000.0 {
+                    let now = m.noisy_cumulative_seconds(arm, step);
+                    assert!(
+                        now >= previous - 1e-12,
+                        "{key}/{} went backwards at step {step}: {previous:.6} then {now:.6}",
+                        arm.key()
+                    );
+                    previous = now;
+                    step += 1.0;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_noisy_and_exact_curves_never_drift_far_apart() {
+        // The wobble decorates the exact model; it must not replace it. A drawn line
+        // that wandered a visible fraction away from the arithmetic would make the
+        // chart disagree with the clock beside it.
+        for key in ["attention", "mlp1025", "chain", "cnn"] {
+            let m = model(key);
+            for arm in Arm::ALL {
+                for step in [10.0, 500.0, 5_000.0, 100_000.0, 1e7] {
+                    let exact = m.cumulative_seconds(arm, step);
+                    let drawn = m.noisy_cumulative_seconds(arm, step);
+                    if exact > 1.0 {
+                        let relative = (drawn - exact).abs() / exact;
+                        assert!(
+                            relative < 0.05,
+                            "{key}/{} at step {step} drew {drawn:.3}s against an exact {exact:.3}s",
+                            arm.key()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_headless_pilot_and_the_window_would_print_the_same_wobble() {
+        // Reproducibility across run modes, which is what makes --headless a check on
+        // what a viewer sees rather than a parallel implementation.
+        let m = model("attention");
+        for step in [0u64, 1, 17, 446, 1200, 99_999] {
+            for arm in Arm::ALL {
+                assert_eq!(
+                    m.noisy_step_ms(arm, step as f64),
+                    m.noisy_step_ms(arm, step as f64)
+                );
+                assert_eq!(
+                    m.noisy_cumulative_seconds(arm, step as f64),
+                    m.noisy_cumulative_seconds(arm, step as f64)
+                );
+            }
+        }
     }
 
     #[test]

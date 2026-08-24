@@ -28,7 +28,7 @@ the research page     ████░░░░░░  thin but real: claim, four
 four stub pages       ██░░░░░░░░  styled placeholders naming their planned contents
 ```
 
-102 tests pass, including three that drive synthetic pointer presses through the real widget tree to prove a rail click changes the page and a transport click reaches the lane. `cargo build` at the workspace root succeeds with this crate in it.
+123 tests pass, including three that drive synthetic pointer presses through the real widget tree to prove a rail click changes the page and a transport click reaches the lane. `cargo build` at the workspace root succeeds with this crate in it.
 
 ---
 
@@ -68,6 +68,11 @@ blaze-gui/
    │                               one layout helper: a bounded row with content
    │                               pinned to each edge. Exists because egui's own
    │                               right-alignment did not do what it looks like
+   ├─ sample_step_time_noise.rs    the wobble every jagged line is drawn from: deterministic
+   │                               value noise keyed on (arm, step), scaled to each arm's
+   │                               MEASURED band. Borrows the flame's value_noise rather than
+   │                               growing a second hash. Owns the envelope cap that stops a
+   │                               long run manufacturing a win the arithmetic denies
    ├─ sample_flame_noise.rs        the hash and value noise the flame is built on,
    │                               transcribed from the lab page rather than
    │                               reimplemented. See its own module note on why the
@@ -88,6 +93,10 @@ blaze-gui/
    ├─ render_stub_page.rs          the four placeholders
    ├─ draw_chart_primitives.rs     axes, ticks, dashed lines, range mapping
    ├─ draw_cumulative_race_chart.rs
+   │                               solid lines are the run as drawn, dashed are the exact model
+   ├─ draw_step_latency_chart.rs   milliseconds per step, per arm. The only view where the
+   │                               wobble is both true AND visible, and the only one where the
+   │                               planner's commit reads as a step rather than a slope change
    └─ draw_advantage_over_best_stock_chart.rs
 ```
 
@@ -133,6 +142,13 @@ cargo test -p blaze-gui
 | `blaze.settled_ms` | the committed rate, paid forever after |
 | `blaze.decision`, `winning_cut_label`, `winning_cuts` | what it chose, in words and as cut indices |
 | `op_count` | how many blocks the plan strip draws |
+| `noise_band_pct` | half the p5-p95 spread of the bench's samples, per arm. Every jagged line is scaled to this |
+| `fusion_worth_pct` | what the framework's fuse-everything rule is worth here, from the root record's result matrix |
+| `headline_pct`, `headline_verdict`, `headline_tone` | the figure and words the landing page's card leads with |
+
+**`headline_pct` is not always `fusion_worth_pct`, and that is deliberate.** On attention the rule itself is worth about +4%, while the intermediate plan the rule cannot express sits 4.2% below the framework's pick. The card leads with the second because it is the one that makes the point; the magnitude bars use the first because their caption claims to be about the rule. `provenance.fusion_worth_note` carries the same sentence in the data file.
+
+**Only attention's bands were measured per arm.** The gate table records one band per plan there (0.56 / 0.37 / 0.46). The residual MLP carries the single band its sweep recorded, 1.64, on all three arms. The chain and the CNN have no recorded band at all and carry 0.7, the bench's cross-round figure for a different workload. That substitution is named in `provenance.noise_note` and is the first thing to correct if those two are ever re-measured.
 
 The adaptive arm's cumulative time is piecewise linear with two knots: it runs at `stock_full_ms` while warming, `sampling_avg_ms` while sampling, `settled_ms` thereafter. **Continuity at both knots is a test, not an assumption.**
 
@@ -144,7 +160,8 @@ The adaptive arm's cumulative time is piecewise linear with two knots: it runs a
 
 - **Blaze's settled rate can never be worse than the best stock rate.** The framework's own plan is always one of the candidates it measures. Enforced by a test over the data file.
 - **Loss and accuracy are functions of the step alone**, so they are bit-identical across all three arms. That identity is the claim the whole project rests on: fusion changes how long a step takes, never what it computes. The headless verdict re-checks it on every run and reports `loss_identical_across_arms`.
-- **Jitter is display only.** Log lines are decorated with a deterministic wobble; clocks, charts, crossovers and verdicts all use the exact model.
+- **The wobble is display only, and the split now runs through the charts rather than around them.** This invariant used to read "clocks, charts, crossovers and verdicts all use the exact model", and half of it stopped being true when the lines became walks. What holds now: clocks, crossovers, selection fees, the forecast half of every line and every headless verdict field use the exact model, and the drawn portion of a line uses the exact model plus a bounded wobble. Anything a viewer could read as a number is exact; only the shape of a line is decorated.
+- **The wobble can never manufacture a win the arithmetic denies.** Three of the four architectures have no crossover: Blaze matches the best stock rate and stays behind by the fee forever. A cumulative wobble whose envelope kept growing would eventually cross that line and the picture would claim something the record explicitly disavows, so the envelope is capped at 50,000 steps. Enforced by a test that sweeps to ten million steps and re-derives the bound from the data file.
 - **The run is endless.** No step cap. The model stores no time series, so memory does not grow; the log panes are capped ring buffers.
 - **Nothing outside `design_tokens.rs` defines a colour.**
 
@@ -163,9 +180,15 @@ Each of these produced a plausible-looking result rather than an obvious failure
 - **epaint panics on drop if a font atlas update was never consumed.** The layout inspector has no renderer, so it clears `textures_delta` explicitly each frame.
 - **Reduced motion must still the decoration, never the content.** Skipping the repaint request entirely under reduced motion froze the race: clocks stopped, the planner never settled, and the app only advanced when the viewer happened to move the mouse. The lane now ticks at 200ms in that mode.
 - **The flame's walk never leaves the torch, and that is the approved behaviour.** `design/flame/CLAUDE.md` describes it as torch-weighted about 3:1 with anime admitted at 0.33, which reads as a mix of the four reference animations. It is not one: jump candidates are the frames most similar to the natural successor, similar frames come from the same animation, and the similarity threshold is tight enough that no torch frame has a non-torch candidate. Confirmed by driving the lab page itself in node over 6000 frames on four seeds: source hits are `[6000, 0, 0, 0]` every time, with about 315 jumps genuinely taken inside the torch. The other three animations still shape every frame through the eigenflame basis, which is built over all 149. There is a test pinning this so nobody "fixes" it into a mix.
+- **A row that reserves its own width by formula under-reserves it, and the overflow expands the card instead of clipping.** The chart card's legend reserved `13 + 10 + 8` per entry and needed `13 + spacing + label + spacing`, because egui inserts `item_spacing.x` between *every* pair of widgets and each entry is two of them. It was 22pt short and had been for as long as the legend existed; it fitted only because the heading beside it had slack. Renaming one entry from "forecast" to "exact model" spent the last of that slack, and the result was not a clipped legend: the overflow widened the card to 1363pt inside a 1326pt column and put its right border 7pt outside a 1440pt window, so the border simply was not drawn. Reserve by summing what each widget actually consumes, spacing included, and read `spacing` from the `Ui` rather than hard-coding the token's value.
+- **The lane has no spare row, and the thing that proves it is the 1080x720 rail-open case.** Adding a single 12pt line of provenance text fitted at 1440x920 and pushed the transport controls off the bottom at the enforced minimum size with the rail expanded. A claim that belongs to a chart gets *painted* on the chart, where it costs no layout; a third chart goes inside the card the other two already share, by re-apportioning a height that exists. Check every size and both rail states, not the default one.
 - **Screenshots are not a layout instrument here.** Capturing the window from a terminal records whatever is actually in front, which is the terminal, and full-screen capture pulls in unrelated private content. `--layout-report` replaced this entirely and is both faster and exact.
 
 ---
+
+## Findings
+
+- **A physically honest cumulative wobble is invisible, and that is not a bug to fix by exaggerating it.** Cumulative time is a running total, so a walk of 400 steps each varying by attention's measured 0.46% deviates from its own straight line by about 1.6 ms. Measured headless: max drawn-versus-exact deviation 0.0016 s over 400 steps. On a 17-second axis in a 379pt chart that is 0.036pt, which is a thirtieth of a pixel. The cumulative lines therefore *are* walks and still read as straight, correctly. Per-step latency is where the same variation appears at full amplitude, which is why `draw_step_latency_chart` exists rather than the wobble being scaled up until it showed. Scaling it up would have meant drawing variability the machine never had, on the one project whose whole argument is that you measure instead of guessing.
 
 ## Decisions, with what they beat
 
@@ -181,6 +204,11 @@ Each of these produced a plausible-looking result rather than an obvious failure
 | The eigen decomposition is computed at startup rather than committed | It is 20ms once per process, shared by both flames through a `OnceLock`. Committing derived eigenvectors would add a second artefact that can silently disagree with the corpus it came from | The build cost reaching a point where it is visible on the ignition screen |
 | The flame keeps the caller's grid, so the ignition body is about 9% wider than the lab's | The corpus is portrait at 38:56 and the ignition grid is square. Correcting it means changing the caller's grid, which moves the wordmark and everything under it, and the brief for this change was the flame alone | Someone deciding the ignition screen's proportions are worth re-laying out |
 | egui's built-in monospace rather than a bundled JetBrains Mono | The bundled Hack carries every glyph the app draws, checked against its cmap; committing a font binary buys nothing | A glyph the app needs that Hack lacks |
+| Jagged solid lines, smooth dashed ones | A straight line claims an identical slope at every point, which is what reads as fake, and real step times vary. Drawing the forecast smooth and the past jagged also renders the project's own method: derive it, then watch reality arrive at it | Nothing. The split is the honesty contract |
+| The wobble is deterministic value noise keyed on `(arm, step)`, not a generator | A chart samples at whatever resolution the window happens to be, in whatever order, so a stateful generator would give a different answer each time it was asked and `--headless` would stop being reproducible. Verified: two headless runs of 400 steps are byte-identical | Nothing |
+| The wobble reuses the flame's `value_noise` | It is already here, already deterministic, already tested against reference values, and the flame is frozen. Writing a second hash beside it would be a reimplementation with no offsetting benefit | The flame modules ceasing to be frozen |
+| A third chart inside the existing card, not a new row | The lane is a fixed single screen; a new row was measured pushing the controls off the bottom at 1080x720. Re-apportioning the card's own height costs nothing and keeps all three charts on one x-domain, so a vertical line through the settle step reads in all three at once | The lane gaining a scroll, which would change what the layout report counts as a defect |
+| `headline_pct` is a separate field from `fusion_worth_pct` | They are different measurements and disagree on attention. Deriving either from the bundled rates gives neither: the rates are branch-2 runtime figures and the matrix is bench, so a derivation would quietly print +1336% where the record says +1411% | A single bench-derived rate set replacing both |
 | Crossover returns `Option` | On three of the four architectures the planner picks the same plan a lucky guess would, matches its rate exactly, and never repays the fee. Returning a number there is a division by roughly zero dressed as a forecast | Nothing |
 
 ---
@@ -189,6 +217,7 @@ Each of these produced a plausible-looking result rather than an obvious failure
 
 - **The research page is thin.** It carries the claim, the four measured results and the honest win/lose lists. The long, skimmable, animation-first landing described in the root `CLAUDE.md` is a later pass.
 - **Four pages are stubs**: you guessed right, you guessed wrong, the evidence matrix, design your own. Each names its planned contents on screen.
+- **The chain's and the CNN's noise bands were never measured.** They carry 0.7%, borrowed from the residual MLP's cross-round figure, and are labelled as a substitution in the data file's `noise_note`. Everything drawn from them is the right shape and the wrong amplitude.
 - **The fusion concept animation from the mockup is not ported** (the three looping op-block panels on the landing page). The lane's plan strip does the same job in the one place it currently matters.
 - **Visual quality is unverified.** Layout *correctness* is checked exhaustively by `--layout-report`; whether the result is beautiful is a human judgement nobody has made yet. Say so rather than implying a design review happened.
 - **The flame's fidelity is proven, its appearance is not.** The engine reproduces `design/flame/flame-lab.html` at every one of 2128 cells on four reference frames, twenty seconds apart and on two seeds, so the port is right. What nobody has judged is the *painting*: the lab draws square cells with a 1.35x font, and this app draws 0.62-aspect character cells with a 1.4x font, so glyph density and overlap differ from the lab whatever the engine does. If the flame ever looks wrong beside the lab, that geometry is the first thing to look at and the engine is the last.

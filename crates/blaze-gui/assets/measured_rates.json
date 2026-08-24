@@ -4,7 +4,9 @@
     "burn_rev": "2c06be35",
     "burn_version": "0.22.0-pre.2",
     "measured": "2026-08-24",
-    "note": "Rates and fees replayed from branch 2 bench runs. Nothing in this file is simulated; the simulation is what the app does with it."
+    "note": "Rates and fees replayed from branch 2 bench runs. Nothing in this file is simulated; the simulation is what the app does with it.",
+    "noise_note": "noise_band_pct is half the p5-p95 spread of the measured samples, so it is a real property of the machine. The particular jiggle the app draws is NOT measured: it is deterministic value noise scaled to fit inside that band. The band is evidence, the wobble is illustration. Attention's three bands are the gate table's own per-mask figures (mask0 0.56, unfused 0.37, mask48 0.46). The residual MLP carries the one band that sweep recorded, 1.64, on all three arms. NO band was ever recorded for the chain or the CNN: they carry 0.7, the bench's cross-round figure for the residual MLP, which is a substitution rather than a measurement of those two workloads.",
+    "fusion_worth_note": "fusion_worth_pct is what Burn's fuse-everything rule is worth on that architecture, from the root record's result matrix. headline_pct is the figure the landing page's card leads with, which is not always the same number: on attention the rule itself is worth about +4%, while the intermediate plan the rule cannot express sits 4.2% below Burn's pick, and the second figure is the one that makes the point."
   },
   "architectures": [
     {
@@ -14,6 +16,15 @@
       "op_count": 9,
       "stock_full_ms": 43.6,
       "stock_none_ms": 45.9,
+      "fusion_worth_pct": 4.0,
+      "headline_pct": -4.2,
+      "headline_verdict": "an in-between plan beats both",
+      "headline_tone": "intermediate",
+      "noise_band_pct": {
+        "stock_full": 0.56,
+        "stock_none": 0.37,
+        "blaze": 0.46
+      },
       "blaze": {
         "warm_end_step": 16,
         "settle_step": 446,
@@ -31,6 +42,15 @@
       "op_count": 9,
       "stock_full_ms": 120.9,
       "stock_none_ms": 97.3,
+      "fusion_worth_pct": -19.0,
+      "headline_pct": -19.0,
+      "headline_verdict": "fusing anything loses",
+      "headline_tone": "fusion_loses",
+      "noise_band_pct": {
+        "stock_full": 1.64,
+        "stock_none": 1.64,
+        "blaze": 1.64
+      },
       "blaze": {
         "warm_end_step": 16,
         "settle_step": 121,
@@ -48,6 +68,15 @@
       "op_count": 9,
       "stock_full_ms": 3.14,
       "stock_none_ms": 45.1,
+      "fusion_worth_pct": 1411.0,
+      "headline_pct": 1411.0,
+      "headline_verdict": "fusing everything wins, hugely",
+      "headline_tone": "fusion_wins",
+      "noise_band_pct": {
+        "stock_full": 0.7,
+        "stock_none": 0.7,
+        "blaze": 0.7
+      },
       "blaze": {
         "warm_end_step": 16,
         "settle_step": 96,
@@ -65,6 +94,15 @@
       "op_count": 9,
       "stock_full_ms": 15.3,
       "stock_none_ms": 36.1,
+      "fusion_worth_pct": 141.0,
+      "headline_pct": 141.0,
+      "headline_verdict": "fusing everything wins",
+      "headline_tone": "fusion_wins",
+      "noise_band_pct": {
+        "stock_full": 0.7,
+        "stock_none": 0.7,
+        "blaze": 0.7
+      },
       "blaze": {
         "warm_end_step": 16,
         "settle_step": 60,

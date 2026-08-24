@@ -17,6 +17,7 @@ mod draw_atmosphere_layers;
 mod draw_chart_primitives;
 mod draw_cumulative_race_chart;
 mod draw_organic_ascii_flame;
+mod draw_step_latency_chart;
 mod inspect_layout_geometry;
 mod load_flame_corpus;
 mod load_measured_rates;
@@ -28,6 +29,7 @@ mod simulate_race_from_measured_rates;
 mod run_app_shell;
 mod run_headless_pilot;
 mod sample_flame_noise;
+mod sample_step_time_noise;
 mod show_ignition_overlay;
 
 /// Maps a lane name to the architecture it races. Lanes are the viewer's vocabulary;
@@ -135,10 +137,9 @@ fn prefers_reduced_motion() -> bool {
         if let Ok(output) = std::process::Command::new("defaults")
             .args(["read", "com.apple.universalaccess", "reduceMotion"])
             .output()
+            && output.status.success()
         {
-            if output.status.success() {
-                return String::from_utf8_lossy(&output.stdout).trim() == "1";
-            }
+            return String::from_utf8_lossy(&output.stdout).trim() == "1";
         }
     }
     false

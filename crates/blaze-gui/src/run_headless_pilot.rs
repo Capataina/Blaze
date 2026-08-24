@@ -47,6 +47,15 @@ pub fn run(arch_key: &str, steps: u64) -> i32 {
                 "blaze_sampling_avg": arch.blaze.sampling_avg_ms,
                 "blaze_settled": arch.blaze.settled_ms,
             },
+            // The band is measured; the wobble drawn inside it is synthesised. Both
+            // halves of that sentence travel with the stream, because a consumer of
+            // this JSON has no other way to tell which of the two it is reading.
+            "noise_band_pct": {
+                "stock_full": arch.noise_band_pct.stock_full,
+                "stock_none": arch.noise_band_pct.stock_none,
+                "blaze": arch.noise_band_pct.blaze,
+                "note": p.noise_note,
+            },
             "planner": {
                 "warm_end_step": arch.blaze.warm_end_step,
                 "settle_step": arch.blaze.settle_step,
@@ -82,7 +91,13 @@ pub fn run(arch_key: &str, steps: u64) -> i32 {
                     "step": next,
                     "arm": arm.key(),
                     "step_ms": round6(line.step_ms),
+                    "step_ms_exact": round6(model.step_ms(arm, next as f64)),
                     "cumulative_s": round6(model.cumulative_seconds(arm, next as f64)),
+                    // What the chart actually plots, so the jagged line is checkable
+                    // from here rather than only by looking at it. The pair of fields
+                    // is the point: `cumulative_s` is the arithmetic and this is the
+                    // drawing, and they must stay close.
+                    "cumulative_drawn_s": round6(model.noisy_cumulative_seconds(arm, next as f64)),
                     "loss": round6(line.loss),
                     "accuracy": round6(line.accuracy),
                     "rendered": line.render(),

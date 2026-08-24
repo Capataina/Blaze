@@ -103,7 +103,7 @@ impl BlazeApp {
             .clone();
         Self {
             page: Page::HeadlineLane,
-            lane: LaneCockpitState::new(RaceModel::new(attention)),
+            lane: LaneCockpitState::new(RaceModel::new(attention), rates.provenance.measured.clone()),
             atmosphere: AtmosphereLayers::new(),
             ignition: IgnitionOverlay::new(),
             rail_flame: OrganicAsciiFlame::new(17, 19, 0xB1A2E),
@@ -149,6 +149,7 @@ impl BlazeApp {
 
     /// The page currently showing, by the same name `show_page` accepts. Lets a test
     /// assert that a synthetic click actually changed the page.
+    #[allow(dead_code, reason = "read by the rail-navigation tests")]
     pub fn current_page_name(&self) -> &'static str {
         match self.page {
             Page::Research => "research",

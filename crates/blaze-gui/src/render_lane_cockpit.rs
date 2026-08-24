@@ -16,6 +16,7 @@ use crate::design_tokens::{
 };
 use crate::draw_advantage_over_best_stock_chart;
 use crate::draw_cumulative_race_chart::{self, arm_colour, forecast_horizon};
+use crate::draw_step_latency_chart;
 use crate::place_row_with_left_and_right::{place_row, text_width};
 use crate::simulate_race_from_measured_rates::{
     Arm, LOG_EVERY_STEPS, PlannerPhase, RaceModel, TrainerLogLine,
@@ -48,17 +49,23 @@ pub struct LaneCockpitState {
     pub step: f64,
     pub playing: bool,
     pub speed: f64,
+    /// The date the bundled rates were measured, carried in from the data file's
+    /// provenance rather than written into the chrome as a literal. The literal was
+    /// the same string in two places, and the copy in the chrome is the one nobody
+    /// would remember to move.
+    measured_on: String,
     logged_to: u64,
     logs: [VecDeque<LogEntry>; 3],
 }
 
 impl LaneCockpitState {
-    pub fn new(model: RaceModel) -> Self {
+    pub fn new(model: RaceModel, measured_on: String) -> Self {
         Self {
             model,
             step: 0.0,
             playing: true,
             speed: 5.0,
+            measured_on,
             logged_to: 0,
             logs: [VecDeque::new(), VecDeque::new(), VecDeque::new()],
         }
@@ -212,12 +219,23 @@ fn draw_provenance_strip(ui: &mut Ui, state: &LaneCockpitState) {
     // The honesty contract, in the chrome, on the page a viewer looks at longest.
     // Nothing here ran on a GPU and the app never lets that slide.
     ui.label(
-        egui::RichText::new(
-            "SIMULATED from rates measured 2026-08-24 · zero GPU cost · loss identical across arms: fusion changes time, never mathematics",
-        )
+        egui::RichText::new(format!(
+            "SIMULATED from rates measured {} {GLYPH_SEP} zero GPU cost {GLYPH_SEP} loss identical across arms: fusion changes time, never mathematics",
+            state.measured_on
+        ))
         .font(mono(10.5))
         .color(DIM),
     );
+    // The other half of the honesty contract - that the lines wobble inside a
+    // measured band, and that the wobble itself is synthesised - is painted onto the
+    // advantage chart's header instead of getting a row here. Two measurements sent
+    // it there. Appended to the line above it ran past the column and, being a
+    // non-wrapping label, widened its own parent until the chart card's right border
+    // sat 7pt outside a 1440pt window. Given its own row it fitted at 1440x920 and
+    // pushed the transport controls off the bottom at 1080x720 with the rail open,
+    // which is the enforced minimum size. The lane is a fixed single screen with no
+    // spare rows in it; a claim that belongs to the charts can be painted on the
+    // charts, where it costs no layout at all.
 }
 
 fn draw_arm_columns(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f32) {
@@ -473,12 +491,27 @@ fn draw_charts_and_controls(
         ui.set_width(inner);
         ui.set_height(card_height - 28.0);
 
-        // Four swatches at 13pt plus their labels, measured rather than guessed.
-        let legend_width = 4.0 * (13.0 + 10.0 + 8.0)
-            + ["forecast", "blaze", "stock none", "stock full"]
-                .iter()
-                .map(|n| text_width(ui, n, mono(10.5)))
-                .sum::<f32>();
+        // What the legend row actually consumes, item by item, rather than a formula
+        // that approximates it.
+        //
+        // The previous version reserved `13 + 10 + 8` per entry and under-counted by
+        // about 22pt, because egui inserts `item_spacing.x` between *every* pair of
+        // widgets and each entry is two widgets: a swatch and a label. It fitted only
+        // because the header on the left had slack to give. Renaming one entry from
+        // "forecast" to "exact model" spent the last of that slack, the legend
+        // overflowed the rectangle reserved for it, and the overflow expanded the
+        // whole chart card to 1363pt in a 1326pt column, putting its right border
+        // 7pt off a 1440pt window. Nothing clipped and nothing looked broken; the
+        // border was simply not drawn. The layout report is what caught it.
+        let spacing = ui.spacing().item_spacing.x;
+        const SWATCH_WIDTH: f32 = 13.0;
+        const GAP_AFTER_ENTRY: f32 = 10.0;
+        let names = ["stock full", "stock none", "blaze", "exact model"];
+        let legend_width = names
+            .iter()
+            .map(|n| SWATCH_WIDTH + spacing + text_width(ui, n, mono(10.5)) + spacing)
+            .sum::<f32>()
+            + GAP_AFTER_ENTRY * (names.len() - 1) as f32;
         place_row(
             ui,
             inner,
@@ -502,13 +535,24 @@ fn draw_charts_and_controls(
                     legend_swatch(ui, arm_colour(arm), name);
                     ui.add_space(10.0);
                 }
-                legend_swatch(ui, DIM, "forecast");
+                // Named for the contrast rather than for itself: the dashed line is
+                // the exact arithmetic and the solid ones are that arithmetic wearing
+                // the machine's measured step-to-step spread. A legend entry reading
+                // "forecast" left a viewer no way to know why one line is smooth.
+                legend_swatch(ui, DIM, "exact model");
             },
         );
 
+        // Three charts inside the card the two used to share, rather than a third row
+        // on the page. The lane is a fixed single screen and has no spare row: adding
+        // one was measured pushing the transport controls off the bottom at 1080x720
+        // with the rail open. Re-apportioning a height that already exists costs
+        // nothing and keeps all three on one x-domain, so a viewer can drop a vertical
+        // line through the settle step and see it in every view at once.
         let charts_height = (card_height - 28.0 - 22.0).max(120.0);
-        let main_height = charts_height * 0.66;
-        let advantage_height = charts_height - main_height - 4.0;
+        let main_height = charts_height * 0.52;
+        let latency_height = charts_height * 0.22;
+        let advantage_height = charts_height - main_height - latency_height - 8.0;
 
         // Explicit sizes throughout: the allocated rect is the chart's area, and both
         // dimensions come from numbers computed above rather than from whatever space
@@ -522,9 +566,20 @@ fn draw_charts_and_controls(
             state.step,
         );
 
+        let horizon = forecast_horizon(&state.model, state.step);
+
+        let (latency_response, latency_painter) =
+            ui.allocate_painter(Vec2::new(inner, latency_height), Sense::hover());
+        draw_step_latency_chart::draw(
+            &latency_painter,
+            latency_response.rect,
+            &state.model,
+            state.step,
+            horizon,
+        );
+
         let (adv_response, adv_painter) =
             ui.allocate_painter(Vec2::new(inner, advantage_height), Sense::hover());
-        let horizon = forecast_horizon(&state.model, state.step);
         draw_advantage_over_best_stock_chart::draw(
             &adv_painter,
             adv_response.rect,
@@ -615,7 +670,10 @@ mod tests {
 
     fn state(key: &str) -> LaneCockpitState {
         let r = MeasuredRates::load_embedded();
-        LaneCockpitState::new(RaceModel::new(r.architecture(key).unwrap().clone()))
+        LaneCockpitState::new(
+            RaceModel::new(r.architecture(key).unwrap().clone()),
+            r.provenance.measured.clone(),
+        )
     }
 
     #[test]

@@ -44,6 +44,7 @@ pub struct LayoutSnapshot {
     /// How long egui was asked to wait before the next frame. `ZERO` means a
     /// continuous animation was requested; a very large value means the app went
     /// fully idle and will not advance again on its own.
+    #[allow(dead_code, reason = "read by the reduced-motion layout test")]
     pub repaint_delay: std::time::Duration,
     /// Whether the page scrolls vertically.
     ///
@@ -572,6 +573,11 @@ mod tests {
             "BLAZE VS THE BEST STOCK SETTING",
             "The plan Burn cannot pick",
             "SIMULATED from rates measured",
+            // The honesty contract for the jagged lines. It is one painted string on
+            // one chart, which makes it exactly the kind of thing a later layout pass
+            // deletes without noticing, so it is pinned here.
+            "the band is measured, the wobble inside it is not",
+            "exact model",
         ] {
             assert!(
                 snap.find(required).is_some(),

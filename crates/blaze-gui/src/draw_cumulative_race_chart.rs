@@ -6,6 +6,20 @@
 //! point of the animation, and it is the project's own method rendered: derive the
 //! crossing from the arithmetic, then watch it happen. So the x-domain always keeps
 //! the crossover on screen, even at step 10.
+//!
+//! **The solid lines are jagged and the dashed ones are not, deliberately.** A real
+//! training step does not cost the same milliseconds twice, so a cumulative curve
+//! drawn straight is claiming an identical slope at every point, which is exactly
+//! what reads as fake. The solid lines therefore plot
+//! [`noisy_cumulative_seconds`](RaceModel::noisy_cumulative_seconds), which wanders
+//! inside each arm's measured band. The dashed forecast plots the exact model,
+//! because a forecast is arithmetic and has no business pretending to know which way
+//! a future step will jump. Prediction smooth, reality jagged, in one picture: that
+//! contrast is the chart's second argument, after the crossing itself.
+//!
+//! Everything a viewer could quote back stays exact. The crossover step, the fee, the
+//! clocks and the verdict are all computed off the smooth model; only the shape of
+//! the drawn line is decorated.
 
 use crate::design_tokens::{BLAZE, DIM, FLAME_1, MUTED, STOCK_A, STOCK_B, TEXT, mono};
 use crate::draw_chart_primitives::{
@@ -73,7 +87,13 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64) {
     // the app is already claiming.
     for arm in Arm::ALL {
         let colour = arm_colour(arm).gamma_multiply(0.55);
-        let points = sample_series(model, arm, step, horizon, &to_x, &to_y);
+        let points = sample_series(
+            model,
+            arm,
+            SeriesRequest { from: step, to: horizon, count: 64, exactness: Exactness::Model },
+            &to_x,
+            &to_y,
+        );
         dashed_polyline(painter, &points, Stroke::new(1.4, colour), 5.0, 5.0);
     }
 
@@ -101,8 +121,25 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64) {
     }
 
     // ── the live lines ────────────────────────────────────────────────────────
+    // One sample per pixel column. The wobble lives in step space with a period of
+    // tens of steps, so a fixed 64-point sample would alias it into whatever pattern
+    // the horizon happened to beat against, and the jaggedness would change shape as
+    // the run grew. Sampling at the resolution the line is actually drawn at cannot
+    // alias: there is nothing between two adjacent pixels to miss.
+    let resolution = (plot.width().ceil() as usize).clamp(64, 4096);
     for arm in Arm::ALL {
-        let points = sample_series(model, arm, 0.0, step.min(horizon), &to_x, &to_y);
+        let points = sample_series(
+            model,
+            arm,
+            SeriesRequest {
+                from: 0.0,
+                to: step.min(horizon),
+                count: resolution,
+                exactness: Exactness::AsRun,
+            },
+            &to_x,
+            &to_y,
+        );
         if points.len() < 2 {
             continue;
         }
@@ -110,10 +147,11 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64) {
         painter.add(egui::Shape::line(points, Stroke::new(width, arm_colour(arm))));
     }
 
-    // The live head, so the eye can find "now" without hunting.
+    // The live head, so the eye can find "now" without hunting. It sits on the drawn
+    // line rather than on the exact one, or it would float off its own curve.
     if step > 0.0 && step <= horizon {
         for arm in Arm::ALL {
-            let p = Pos2::new(to_x(step), to_y(model.cumulative_seconds(arm, step)));
+            let p = Pos2::new(to_x(step), to_y(model.noisy_cumulative_seconds(arm, step)));
             painter.circle_filled(p, if arm == Arm::Blaze { 3.0 } else { 2.0 }, arm_colour(arm));
         }
     }
@@ -135,22 +173,47 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64) {
     let _ = TEXT;
 }
 
-/// Samples one arm between two steps. The series is piecewise linear with at most two
-/// knots, so a modest sample count is exact everywhere except at the knots, and both
-/// knots are added explicitly so a corner is never rounded off by the sampling grid.
+/// What to sample, as one value rather than four loose parameters. Bundled because
+/// the four travel together and always have: a caller that wanted the as-run curve at
+/// pixel resolution had to get two independent arguments right, in the correct order,
+/// with nothing in the types to stop them being swapped.
+struct SeriesRequest {
+    from: f64,
+    to: f64,
+    /// How many points to evaluate. The exact curve is piecewise linear and needs
+    /// almost none; the as-run curve needs one per pixel column.
+    count: usize,
+    exactness: Exactness,
+}
+
+/// Which of the two curves a series is drawing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Exactness {
+    /// The arithmetic: what the model says the arm costs. Used for forecasts, and for
+    /// anything a viewer might read a number off.
+    Model,
+    /// The arithmetic plus the arm's own measured run-to-run wobble. Used for the
+    /// portion of the line that has already happened.
+    AsRun,
+}
+
+/// Samples one arm between two steps. The exact series is piecewise linear with at
+/// most two knots, so a modest sample count is exact everywhere except at the knots,
+/// and both knots are added explicitly so a corner is never rounded off by the
+/// sampling grid. The as-run series is not piecewise linear and needs `count` set to
+/// the drawing resolution instead; see the call site.
 fn sample_series(
     model: &RaceModel,
     arm: Arm,
-    from: f64,
-    to: f64,
+    request: SeriesRequest,
     to_x: &impl Fn(f64) -> f32,
     to_y: &impl Fn(f64) -> f32,
 ) -> Vec<Pos2> {
+    let SeriesRequest { from, to, count, exactness } = request;
     if to <= from {
         return Vec::new();
     }
-    let mut steps: Vec<f64> = Vec::with_capacity(70);
-    let count = 64;
+    let mut steps: Vec<f64> = Vec::with_capacity(count + 8);
     for i in 0..=count {
         steps.push(from + (to - from) * i as f64 / count as f64);
     }
@@ -163,7 +226,13 @@ fn sample_series(
     steps.sort_by(|a, b| a.partial_cmp(b).unwrap());
     steps
         .into_iter()
-        .map(|s| Pos2::new(to_x(s), to_y(model.cumulative_seconds(arm, s))))
+        .map(|s| {
+            let seconds = match exactness {
+                Exactness::Model => model.cumulative_seconds(arm, s),
+                Exactness::AsRun => model.noisy_cumulative_seconds(arm, s),
+            };
+            Pos2::new(to_x(s), to_y(seconds))
+        })
         .collect()
 }
 
@@ -232,7 +301,13 @@ mod tests {
         let b = m.architecture().blaze.clone();
         let identity_x = |s: f64| s as f32;
         let identity_y = |v: f64| v as f32;
-        let points = sample_series(&m, Arm::Blaze, 0.0, 1000.0, &identity_x, &identity_y);
+        let points = sample_series(
+            &m,
+            Arm::Blaze,
+            SeriesRequest { from: 0.0, to: 1000.0, count: 64, exactness: Exactness::Model },
+            &identity_x,
+            &identity_y,
+        );
         for knot in [b.warm_end_step as f32, b.settle_step as f32] {
             assert!(
                 points.iter().any(|p| (p.x - knot).abs() < 1e-3),
@@ -246,7 +321,104 @@ mod tests {
     fn an_empty_or_reversed_range_produces_no_points_rather_than_panicking() {
         let m = model("attention");
         let f = |v: f64| v as f32;
-        assert!(sample_series(&m, Arm::Blaze, 0.0, 0.0, &f, &f).is_empty());
-        assert!(sample_series(&m, Arm::Blaze, 100.0, 10.0, &f, &f).is_empty());
+        for exactness in [Exactness::Model, Exactness::AsRun] {
+            let empty = SeriesRequest { from: 0.0, to: 0.0, count: 64, exactness };
+            let reversed = SeriesRequest { from: 100.0, to: 10.0, count: 64, exactness };
+            assert!(sample_series(&m, Arm::Blaze, empty, &f, &f).is_empty());
+            assert!(sample_series(&m, Arm::Blaze, reversed, &f, &f).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_as_run_line_is_visibly_jagged_where_the_model_line_is_perfectly_straight() {
+        // The complaint this answers, in the owner's terms: a straight line assumes
+        // the slope at every x is the same, and during real training it is not. So
+        // the test is about slopes, not about the values themselves. Over a stretch
+        // where the exact model is a single straight segment - after settling, with
+        // no knot in sight - the exact line must have one slope and the drawn line
+        // must have many.
+        let m = model("attention");
+        let f = |v: f64| v as f32;
+        let (from, to) = (600.0, 1400.0); // wholly past the settle knot at 446
+        let slopes = |exactness| -> Vec<f32> {
+            sample_series(
+                &m,
+                Arm::Blaze,
+                SeriesRequest { from, to, count: 400, exactness },
+                &f,
+                &f,
+            )
+            .windows(2)
+                .map(|w| (w[1].y - w[0].y) / (w[1].x - w[0].x))
+                .collect()
+        };
+
+        // Measured relative to the slope itself. An absolute epsilon here has to be
+        // below f32 resolution to mean "straight", and it is not: the exact line's
+        // slopes are seconds-per-step around 0.042 computed on f32 y values near 80,
+        // so they disagree in the seventh decimal place purely from rounding. The
+        // ratio is the property that actually distinguishes a ruler from a walk.
+        let spread = |s: &[f32]| {
+            let lo = s.iter().cloned().fold(f32::INFINITY, f32::min);
+            let hi = s.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            let mean: f32 = s.iter().sum::<f32>() / s.len() as f32;
+            (hi - lo) / mean
+        };
+
+        let exact = slopes(Exactness::Model);
+        assert!(
+            spread(&exact) < 1e-4,
+            "the exact line was not straight over a segment with no knot: its slope varied by {:.6}%",
+            spread(&exact) * 100.0
+        );
+
+        let drawn = slopes(Exactness::AsRun);
+        assert!(
+            spread(&drawn) > 0.005,
+            "the as-run line is as flat as the model: its slope varied by only {:.4}%",
+            spread(&drawn) * 100.0
+        );
+        assert!(
+            spread(&drawn) > spread(&exact) * 50.0,
+            "drawn slope spread {:.6} is not meaningfully above the exact line's {:.6}",
+            spread(&drawn),
+            spread(&exact)
+        );
+        // And it must wobble repeatedly rather than bending once. A line that curved
+        // smoothly away and back would pass both spread checks above while looking
+        // nothing like a training curve, so what is counted is how often the slope
+        // crosses its own average.
+        let mean: f32 = drawn.iter().sum::<f32>() / drawn.len() as f32;
+        let crossings = drawn
+            .windows(2)
+            .filter(|w| (w[0] - mean).signum() != (w[1] - mean).signum())
+            .count();
+        assert!(
+            crossings >= 5,
+            "the as-run line crossed its own average slope only {crossings} times in 800 steps, so it bends rather than wobbles"
+        );
+    }
+
+    #[test]
+    fn the_two_curves_stay_on_top_of_each_other_at_the_scale_the_chart_draws() {
+        // Jagged must mean textured, not relocated. If the drawn line drifted a
+        // visible distance from the model, the chart would disagree with the clock
+        // beside it and the crossover marker would sit off its own line.
+        let m = model("attention");
+        let f = |v: f64| v as f32;
+        let at = |exactness| SeriesRequest { from: 0.0, to: 2000.0, count: 400, exactness };
+        let exact = sample_series(&m, Arm::Blaze, at(Exactness::Model), &f, &f);
+        let drawn = sample_series(&m, Arm::Blaze, at(Exactness::AsRun), &f, &f);
+        for (a, b) in exact.iter().zip(&drawn) {
+            // Both axes are the identity here, so y is seconds. Attention's whole run
+            // to step 2000 is about 85 s, and a tenth of a second is well under a
+            // pixel at any height this chart is ever given.
+            assert!(
+                (a.y - b.y).abs() < 0.1,
+                "the drawn line left the model by {:.3}s at step {}",
+                (a.y - b.y).abs(),
+                a.x
+            );
+        }
     }
 }

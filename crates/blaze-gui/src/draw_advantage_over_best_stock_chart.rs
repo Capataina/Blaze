@@ -34,12 +34,34 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64, horizon
         mono(9.5),
         MUTED,
     );
+    // The honesty contract for every jagged line in the app, painted on the chart
+    // that carries the most of it. This chart plots a difference, so it wears two
+    // arms' bands at once and is the line most likely to make a viewer wonder what
+    // exactly is being claimed. Painted rather than laid out: the lane is a fixed
+    // single screen and has no spare row.
+    painter.text(
+        Pos2::new(area.right() - 12.0, area.top()),
+        Align2::RIGHT_TOP,
+        "the band is measured, the wobble inside it is not",
+        mono(9.0),
+        DIM,
+    );
 
     // The domain is symmetric about zero so that "ahead" and "behind" are read at the
     // same scale. A viewer comparing a 0.4 s debt against a 2 s lead on two different
     // scales would draw the wrong conclusion from the picture.
+    // Both curves feed the domain. The drawn line carries two arms' wobble, so on a
+    // workload where the exact advantage sits near zero for a long stretch it is the
+    // wobble that sets the extremes, and a domain fitted to the exact curve alone
+    // would let the drawn line run outside its own plot.
     let extreme = (0..=48)
-        .map(|i| model.advantage_seconds(horizon * i as f64 / 48.0).abs())
+        .map(|i| {
+            let s = horizon * i as f64 / 48.0;
+            model
+                .advantage_seconds(s)
+                .abs()
+                .max(model.noisy_advantage_seconds(s).abs())
+        })
         .fold(0.05f64, f64::max)
         * 1.2;
 
@@ -88,23 +110,37 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64, horizon
         STOCK_A.gamma_multiply(0.8),
     );
 
-    let sample = |from: f64, to: f64| -> Vec<Pos2> {
+    // The live half plots the difference of the two *drawn* walks, so it inherits
+    // both arms' wobble and is the noisiest line in the app: two independent bands
+    // subtracted. That is honest rather than unfortunate. A viewer watching a lead
+    // of a few tenths of a second emerge should see it emerge out of noise, because
+    // that is what distinguishes a real 1.9 ms/step advantage from a rounding
+    // artefact. The forecast half stays on the exact model, as everywhere else.
+    let sample = |from: f64, to: f64, count: usize, as_run: bool| -> Vec<Pos2> {
         if to <= from {
             return Vec::new();
         }
-        (0..=80)
+        (0..=count)
             .map(|i| {
-                let s = from + (to - from) * i as f64 / 80.0;
-                Pos2::new(to_x(s), to_y(model.advantage_seconds(s)))
+                let s = from + (to - from) * i as f64 / count as f64;
+                let v = if as_run {
+                    model.noisy_advantage_seconds(s)
+                } else {
+                    model.advantage_seconds(s)
+                };
+                Pos2::new(to_x(s), to_y(v))
             })
             .collect()
     };
 
     // Forecast first, so the live line draws over it.
-    let ahead = sample(step, horizon);
+    let ahead = sample(step, horizon, 80, false);
     dashed_polyline(painter, &ahead, Stroke::new(1.3, BLAZE.gamma_multiply(0.5)), 5.0, 5.0);
 
-    let live = sample(0.0, step.min(horizon));
+    // One sample per pixel column, for the anti-aliasing reason recorded on the
+    // cumulative chart's live lines.
+    let resolution = (plot.width().ceil() as usize).clamp(64, 4096);
+    let live = sample(0.0, step.min(horizon), resolution, true);
     if live.len() >= 2 {
         painter.add(egui::Shape::line(live.clone(), Stroke::new(2.0, BLAZE)));
         if let Some(head) = live.last() {
@@ -113,16 +149,11 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64, horizon
     }
 
     // The zero crossing, labelled where it happens rather than in a caption.
-    if let Some(n) = model.crossover_step_vs_best_stock() {
-        if n <= horizon {
-            let x = to_x(n);
-            crate::draw_cumulative_race_chart::draw_diamond(
-                painter,
-                Pos2::new(x, zero_y),
-                4.0,
-                FLAME_1,
-            );
-        }
+    if let Some(n) = model.crossover_step_vs_best_stock()
+        && n <= horizon
+    {
+        let x = to_x(n);
+        crate::draw_cumulative_race_chart::draw_diamond(painter, Pos2::new(x, zero_y), 4.0, FLAME_1);
     }
 }
 
@@ -169,6 +200,29 @@ mod tests {
             let b = m.advantage_seconds(200_000.0);
             assert!((a - b).abs() < 1e-6, "{key}: the gap kept growing after settling");
         }
+    }
+
+    #[test]
+    fn the_drawn_line_wanders_around_the_exact_one_without_ever_leaving_it() {
+        // This chart plots a difference, so it carries two arms' bands and is the
+        // most volatile line in the app. Both halves of that need holding: it has to
+        // actually move, and it has to stay a decoration of the exact curve rather
+        // than a second, differently-shaped claim.
+        let m = model("attention");
+        let mut departures = 0;
+        for i in 0..=2000 {
+            let s = f64::from(i);
+            let exact = m.advantage_seconds(s);
+            let drawn = m.noisy_advantage_seconds(s);
+            if (drawn - exact).abs() > 1e-9 {
+                departures += 1;
+            }
+            assert!(
+                (drawn - exact).abs() < 0.15,
+                "at step {s} the drawn advantage was {drawn:.4}s against an exact {exact:.4}s"
+            );
+        }
+        assert!(departures > 1900, "the drawn line barely left the exact one");
     }
 
     #[test]
