@@ -24,9 +24,11 @@ A standalone research repository testing whether GPU fusion plans should be **me
 
 Both tables live in the decision record and are not duplicated here; the record entry owns them.
 
-### The complete result matrix
+### The founding result matrix
 
 Four architectures × two control axes. Every cell measured with the same protocol on Apple M5, Burn `0.22.0-pre.2` @ `2c06be35`.
+
+**This is the founding argument, not the current membership.** The 4/4/4 sweep of 2026-08-24 measured four more architectures and three more shapes; `crates/blaze-bench/CLAUDE.md` owns that classification table and its provenance. Nothing below was revised by it — the sweep extended the set rather than correcting it, and the two rows it could not fill are named in Next actions.
 
 ```
 architecture      fusion worth   merge axis              ops-per-kernel axis
@@ -119,7 +121,12 @@ Blaze/
 │  │                                  the baseline has local modifications
 │  ├─ compare-adaptive-against-stock.sh   branch 2: the three-arm fair fight
 │  ├─ compare-patch-overhead.sh       prices the patch against pristine Burn
-│  └─ measure-crossover.sh            the two-point fit for fee and settled rate
+│  ├─ measure-crossover.sh            the two-point fit for fee and settled rate
+│  └─ sweep-ops-per-kernel.sh         THE SECOND AXIS — sweeps
+│                                     BLAZE_MAX_OPS_PER_KERNEL across processes,
+│                                     alternated for thermals. Needed because the
+│                                     merge veto cannot subdivide a block, so on a
+│                                     one-cut graph it searches a space of two
 ├─ design/       Visual-design artefacts and iteration records: the flame lab, the
 │                 reference gifs and their ASCII corpus, and the record of eleven
 │                 flame versions so none is re-walked — see design/CLAUDE.md
@@ -657,11 +664,17 @@ What genuinely remains, in dependency order:
    ALTERNATING runs before it is anything at all; block-measured, it is a
    thermal curve. Parked deliberately rather than claimed — it currently makes
    Blaze look better than it has earned
-3. THE 4/4/4 ARCHITECTURE SWEEP — four architectures per fusion-policy
-   category. The candidate packet and its mechanisms are already in
-   research/, including the two strongest intermediate-category leads
-   (Squeeze-and-Excitation blocks, training-mode BatchNorm/GroupNorm towers).
-   Cheap now that each architecture is one file
+3. THE 4/4/4 ARCHITECTURE SWEEP — RUN 2026-08-24, and it filled ONE column.
+   Full fusion now holds six members (chain, cnn, se, gn, dws, mlp@1024).
+   No fusion holds one architecture at two odd widths (1025, 2049);
+   intermediate holds one (attention). Both reduce-then-broadcast leads the
+   research packet named — squeeze-excitation and the GroupNorm tower —
+   measured FULL FUSION on both axes, so those candidates are spent rather
+   than pending, and a third graph built on the same mechanism is predicted
+   to land the same way. The remaining gap needs a graph posing ALIGNMENT
+   or A REDUCTION BETWEEN TWO MATMULS that is neither an MLP nor attention.
+   Table, provenance and the cut-point finding that explains the
+   falsifications: crates/blaze-bench/CLAUDE.md
 4. THE GUI SIMULATOR (blaze-gui, egui) — designed in full in the record entry
    of 2026-08-24, including the arithmetic-simulator pivot. Nothing is built.
    It renders bundled measured rates; it never runs training, so it needs the
