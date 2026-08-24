@@ -9,13 +9,33 @@ This folder appeared 2026-08-24 with its first packet, per the no-empty-scaffold
 ```
 research/
 ├─ CLAUDE.md                                       this file
-└─ Fusion Policy Candidates For The 4-4-4 Matrix.md
-                                                   2026-08-24 packet: candidate
-                                                   architectures per fusion-policy
-                                                   category (no/full/intermediate),
-                                                   mechanisms, confidence, the GNN
-                                                   contradiction, and the named gaps
-                                                   (width-parity is a novel finding)
+├─ Fusion Policy Candidates For The 4-4-4 Matrix.md
+│                                                  2026-08-24 packet, wave 1: candidate
+│                                                  architectures per fusion-policy
+│                                                  category (no/full/intermediate),
+│                                                  mechanisms, confidence, the GNN
+│                                                  contradiction, and the named gaps
+│                                                  (width-parity flagged as a novel
+│                                                  finding). Its two strongest
+│                                                  intermediate leads (squeeze-
+│                                                  excitation, group-norm) were built
+│                                                  and MEASURED FULL FUSION the same
+│                                                  day — see wave 2
+└─ Fusion Policy Candidates, Wave 2 — Matmul-Sandwiched Reductions.md
+                                                   2026-08-24 packet, wave 2: redirected
+                                                   from Blaze's own discovered-cut-point
+                                                   table after wave 1's falsification.
+                                                   The mechanism inference (matmul-
+                                                   sandwiched reductions create merge
+                                                   decisions; conv-embedded ones don't)
+                                                   and its ranked candidates — full
+                                                   transformer block top priority. Also
+                                                   narrows the width-parity novelty claim
+                                                   (mechanism has prior art; the specific
+                                                   plan-category flip does not) and adds a
+                                                   new no-fusion mechanism: threadgroup/
+                                                   shared-memory occupancy, distinct from
+                                                   register pressure and alignment
 ```
 
 ## Conventions
