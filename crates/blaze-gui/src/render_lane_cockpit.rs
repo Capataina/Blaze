@@ -324,7 +324,7 @@ pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
         ui.set_width(content_width);
         draw_provenance_strip(ui, state);
         ui.add_space(10.0);
-        draw_arm_columns(ui, state, content_width, log_height);
+        draw_arm_columns(ui, state, content_width, log_height, reduced_motion);
         ui.add_space(10.0);
         let header_and_columns = ui.min_rect().height();
         let remaining = (content_height - header_and_columns - 10.0).max(180.0);
@@ -376,7 +376,13 @@ fn draw_provenance_strip(ui: &mut Ui, state: &LaneCockpitState) {
     // charts, where it costs no layout at all.
 }
 
-fn draw_arm_columns(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f32, log_height: f32) {
+fn draw_arm_columns(
+    ui: &mut Ui,
+    state: &mut LaneCockpitState,
+    content_width: f32,
+    log_height: f32,
+    reduced_motion: bool,
+) {
     let leader = if state.step > 30.0 { Some(state.model.leader(state.step)) } else { None };
     // The adaptive column earns more room: it is the only one whose contents change.
     let unit = (content_width - COLUMN_GAP * 2.0) / 3.22;
@@ -423,7 +429,7 @@ fn draw_arm_columns(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f3
                     (false, true) => 0.45,
                     (false, false) => 0.0,
                 },
-                0.18,
+                if reduced_motion { 0.0 } else { 0.18 },
             );
             let frame = if warmth > 0.001 { card_warm(warmth) } else { card() };
             // `allocate_ui_with_layout` rather than `scope`: a scope inherits the
@@ -447,7 +453,7 @@ fn draw_arm_columns(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f3
                         let inner = (width - CARD_PADDING).max(0.0);
                         ui.set_width(inner);
                         ui.set_min_height(COLUMN_HEIGHT - 28.0);
-                        draw_one_column(ui, state, arm, is_leader, inner, log_height);
+                        draw_one_column(ui, state, arm, is_leader, inner, log_height, reduced_motion);
                     });
                     // Recorded for the next frame's hover test, above.
                     ui.ctx()
@@ -468,6 +474,7 @@ fn draw_one_column(
     is_leader: bool,
     inner: f32,
     log_height: f32,
+    reduced_motion: bool,
 ) {
     let model = &state.model;
     let step = state.step;
@@ -540,7 +547,7 @@ fn draw_one_column(
     });
 
     ui.add_space(6.0);
-    draw_plan_strip(ui, state, arm, inner);
+    draw_plan_strip(ui, state, arm, inner, reduced_motion);
     ui.add_space(6.0);
 
     // Two lines of plain prose. The log pane below is supplementary to this, never a
@@ -674,7 +681,13 @@ fn plan_for(state: &LaneCockpitState, arm: Arm) -> (Vec<usize>, String, bool) {
 /// welded and cut, so when the planner switches candidate the strip visibly reshuffles
 /// instead of snapping. That movement is the clearest signal on the page that something
 /// is being searched rather than assumed.
-fn draw_plan_strip(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) {
+fn draw_plan_strip(
+    ui: &mut Ui,
+    state: &LaneCockpitState,
+    arm: Arm,
+    inner: f32,
+    reduced_motion: bool,
+) {
     let arch = state.model.architecture();
     let ops = arch.op_count;
     let (cuts, label, settled) = plan_for(state, arm);
@@ -702,8 +715,10 @@ fn draw_plan_strip(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) 
     // `.plan .pb{border-radius:3px}` at a group's outer ends, square where a block
     // continues into its neighbour.
     const GROUP_RADIUS: f32 = 3.0;
-    // `transition: all .4s`.
-    const TRANSITION: f32 = 0.4;
+    // `transition: all .4s`, and zero under reduced motion. The strip's reshuffle is
+    // decoration in the exact sense the crate's own trap means it: the partition it
+    // ends on is the content, and arriving there instantly loses nothing.
+    let transition = if reduced_motion { 0.0 } else { 0.4 };
 
     let mut is_cut = vec![false; ops + 1];
     for c in cuts.iter().copied().filter(|c| *c > 0 && *c < ops) {
@@ -719,7 +734,7 @@ fn draw_plan_strip(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) 
                 1.0
             } else {
                 let id = ui.id().with(("plan_cut", arm.key(), b));
-                ui.ctx().animate_value_with_time(id, if is_cut[b] { 1.0 } else { 0.0 }, TRANSITION)
+                ui.ctx().animate_value_with_time(id, if is_cut[b] { 1.0 } else { 0.0 }, transition)
             }
         })
         .collect();
@@ -796,7 +811,23 @@ fn draw_plan_strip(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) 
 
 fn draw_log_pane(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32, log_height: f32) {
     let entries = &state.logs[LaneCockpitState::slot(arm)];
-    log_pane().show(ui, |ui| {
+    // The log pane answers the pointer too. It is the page's TUI-style readout and was
+    // the one surface a viewer could put a cursor on that did nothing at all: its
+    // border brightens toward Blaze, matching the arm column's own treatment so the two
+    // read as one nested response rather than as two unrelated effects.
+    //
+    // Read from the previous frame's rectangle for the same reason the column is: the
+    // frame has to be chosen before the content that determines its size is laid out.
+    let hover_id = ui.id().with(("log_hover", arm.key()));
+    let previous: Option<Rect> = ui.ctx().memory(|m| m.data.get_temp(hover_id));
+    let pointer = ui.ctx().pointer_hover_pos();
+    let hovered = matches!((previous, pointer), (Some(r), Some(p)) if r.contains(p));
+    let pane = if hovered {
+        log_pane().stroke(Stroke::new(1.0, BLAZE.gamma_multiply(0.7)))
+    } else {
+        log_pane()
+    };
+    let shown = pane.show(ui, |ui| {
         ui.set_width((inner - LOG_PANE_PADDING).max(0.0));
         ui.set_height(log_height);
         egui::ScrollArea::vertical()
@@ -819,6 +850,7 @@ fn draw_log_pane(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32, lo
                 }
             });
     });
+    ui.ctx().memory_mut(|m| m.data.insert_temp(hover_id, shown.response.rect));
 }
 
 fn draw_charts_and_controls(
@@ -1244,6 +1276,64 @@ mod tests {
             }
         }
         assert!(checked > 0, "no sampling step was actually compared, so this proved nothing");
+    }
+
+    /// The strip's reshuffle is claimed to honour the mock's `transition: all .4s`, and
+    /// a claim about motion is exactly the kind that gets shipped unverified because a
+    /// still capture cannot show it. This drives the same primitive the strip uses
+    /// through a real context with a real clock.
+    ///
+    /// It also pins the reduced-motion contract: the crate's stance is that reduced
+    /// motion stills decoration without stopping content, and a strip that snapped
+    /// straight to its target would satisfy that while a strip that kept easing would
+    /// not.
+    #[test]
+    fn a_boundary_eases_between_welded_and_cut_and_snaps_under_reduced_motion() {
+        let step_context = |transition: f32| {
+            let ctx = egui::Context::default();
+            let id = egui::Id::new("boundary");
+            // Settle at 0, then ask for 1 and advance a fraction of the transition.
+            // epaint panics on drop if a font atlas update is never consumed, and
+            // nothing here is rendering, so every frame's delta is cleared by hand.
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    ui.ctx().animate_value_with_time(id, 0.0, transition);
+                });
+                out.textures_delta.clear();
+            }
+            let mut seen = Vec::new();
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput { predicted_dt: 0.05, ..Default::default() },
+                    |ui| {
+                        seen.push(ui.ctx().animate_value_with_time(id, 1.0, transition));
+                    },
+                );
+                out.textures_delta.clear();
+            }
+            seen
+        };
+
+        let eased = step_context(0.4);
+        assert!(
+            eased.iter().any(|v| *v > 0.001 && *v < 0.999),
+            "the boundary jumped rather than easing over its 0.4s transition: {eased:?}"
+        );
+
+        // Under reduced motion the value is only ever fully welded or fully cut: it
+        // registers the new target on the frame after it changes and snaps straight to
+        // it, so no intermediate ever appears. That, rather than "reaches 1 instantly",
+        // is the property - a zero-duration animation still costs the one frame egui
+        // takes to notice the target moved.
+        let stilled = step_context(0.0);
+        assert!(
+            stilled.iter().all(|v| *v <= 0.001 || *v >= 0.999),
+            "under reduced motion the boundary eased through an intermediate: {stilled:?}"
+        );
+        assert!(
+            stilled.last().is_some_and(|v| *v >= 0.999),
+            "under reduced motion the boundary never reached its target: {stilled:?}"
+        );
     }
 
     /// The strip must fit inside the width it was given, at every window size, or it
