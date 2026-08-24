@@ -56,19 +56,13 @@ pub fn worst_stock_arm(model: &RaceModel) -> Arm {
     }
 }
 
-/// Formats a horizon percentage at a precision its own size earns: a fee that has
-/// shrunk to hundredths of a per cent is the point being made, so it is not
-/// rounded up into visibility.
-pub fn format_horizon_percent(percent: f64) -> String {
-    let magnitude = percent.abs();
-    if magnitude >= 1.0 {
-        format!("{percent:+.1}%")
-    } else if magnitude >= 0.01 {
-        format!("{percent:+.2}%")
-    } else {
-        format!("{percent:+.3}%")
-    }
-}
+// `format_horizon_percent` used to live here. Its reasoning — that precision should
+// scale DOWN as a figure shrinks, so a fee worn to hundredths of a per cent stays
+// visible rather than being rounded up into a lie — was the best of the app's three
+// signed-percent formatters, and it is the rule
+// `format_measurements::signed_percent` now applies everywhere. The function is gone
+// rather than kept as a wrapper: two names for one policy is how the three copies
+// happened in the first place.
 
 /// Reads the rates file and yields one projection per architecture for each column
 /// of the landing page's two-column comparison. `MeasuredRates` owns the iteration
@@ -159,10 +153,15 @@ mod tests {
         }
     }
 
+    /// The property this module used to own its own formatter for. It is asserted
+    /// here as well as in `format_measurements` deliberately: this is the module whose
+    /// figures get small enough for it to matter, so if the shared policy ever stops
+    /// scaling precision downward, the failure should name the caller that cares.
     #[test]
     fn tiny_percentages_format_at_a_precision_their_size_earns() {
-        assert_eq!(format_horizon_percent(-0.004), "-0.004%");
-        assert_eq!(format_horizon_percent(-0.06), "-0.06%");
-        assert_eq!(format_horizon_percent(12.34), "+12.3%");
+        use crate::model::format_measurements::signed_percent;
+        assert_eq!(signed_percent(-0.004), "-0.004%");
+        assert_eq!(signed_percent(-0.06), "-0.06%");
+        assert_eq!(signed_percent(12.34), "+12.3%");
     }
 }

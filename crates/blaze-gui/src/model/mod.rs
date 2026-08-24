@@ -1,3 +1,4 @@
+pub mod format_measurements;
 pub mod simulate_race_from_measured_rates;
 pub mod load_measured_rates;
 pub mod load_classification_matrix;

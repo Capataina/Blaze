@@ -1016,25 +1016,44 @@ fn hatch(painter: &egui::Painter, rect: Rect, colour: Color32) {
     }
 }
 
-/// A signed percentage with the pointless decimal dropped, matching the landing page.
+/// A signed percentage, now genuinely matching the rest of the app.
+///
+/// This was a local implementation whose doc comment claimed to match the landing page
+/// and did not: it printed two decimals at every magnitude under 100 where the landing
+/// page collapsed whole numbers and printed one, so `-28.88` rendered `-28.88%` here
+/// and `-28.9%` three pages away. It is an alias for the shared formatter, kept as a
+/// name because `signed(worth)` reads better than the fully-qualified call at the ten
+/// sites in this file that use it.
 fn signed(value: f64) -> String {
-    let magnitude = value.abs();
-    let digits = if magnitude >= 100.0 { 0 } else { 2 };
-    let rounded = format!("{magnitude:.digits$}");
-    let sign = if value < 0.0 { "-" } else { "+" };
-    format!("{sign}{rounded}%")
+    crate::model::format_measurements::signed_percent(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// **Re-pinned when this page stopped carrying its own percentage formatter**, and
+    /// two of these four moved. They are re-pinned to the shared policy's answers
+    /// rather than the assertion being loosened, because the old answers were the
+    /// divergence this page's formatter existed as: its doc comment claimed to match
+    /// the landing page while printing two decimals where the landing page printed one.
+    ///
+    /// What changed, and why each is now right:
+    ///
+    /// ```text
+    ///   -28.88  "-28.88%" -> "-28.9%"   three significant figures at this
+    ///                                   magnitude; the second decimal was noise
+    ///     0.0   "+0.00%"  -> "+0%"      trailing zeros carry no information
+    /// ```
+    ///
+    /// The two that did not move are the ones that were already agreeing with the rest
+    /// of the app by coincidence.
     #[test]
     fn a_signed_percentage_carries_its_sign_and_drops_a_pointless_decimal() {
         assert_eq!(signed(4.22), "+4.22%");
-        assert_eq!(signed(-28.88), "-28.88%");
+        assert_eq!(signed(-28.88), "-28.9%");
         assert_eq!(signed(1525.69), "+1526%");
-        assert_eq!(signed(0.0), "+0.00%");
+        assert_eq!(signed(0.0), "+0%");
     }
 
     /// Every category has a colour, and the three real ones are visibly different.

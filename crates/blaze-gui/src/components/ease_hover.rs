@@ -26,9 +26,18 @@
 //! travel across the screen is what the setting exists to suppress, while *a hover
 //! tint responding to the pointer* does not, because it is feedback about where the
 //! pointer is rather than movement, and suppressing it makes the interface feel broken
-//! rather than calm. A caller that genuinely moves geometry on hover — the button's
-//! one-point lift — applies the flag itself to the offset while still easing the
-//! colour through here.
+//! rather than calm.
+//!
+//! **One known gap in that rule, stated rather than assumed away.** `draw_button` moves
+//! geometry on hover — the mock's `translateY(-1px)` — and does *not* gate it on
+//! reduced motion, because `draw_button` takes no such parameter and never has. The
+//! lift is one point and predates this module, so nothing regressed when the hover
+//! became eased; what is true is that the app currently applies the "motion that moves"
+//! half of this rule at the rail and nowhere else. Closing it means threading
+//! `reduced_motion` through `draw_button`'s signature to all of its call sites, which is
+//! a wider change than the motion unification it was found during. An earlier draft of
+//! this paragraph claimed the button already did this; it did not, and a false safety
+//! claim in a doc comment is worse than the gap it was describing.
 
 use crate::theme::design_tokens::{MOTION_HOVER_SECONDS, RAIL_EASING, ease};
 use egui::Ui;

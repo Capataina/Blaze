@@ -32,6 +32,7 @@ use crate::theme::design_tokens::{
     body, card, display, lerp_colour, mono, mono_bold,
 };
 use crate::components::ease_hover::hover_t;
+use crate::model::format_measurements::{clock_seconds, milliseconds_per_step, seconds, signed_seconds};
 use crate::components::draw_badge::{BadgeTone, badge_size, draw_badge};
 use crate::components::draw_button::{ButtonKind, draw_button};
 use crate::charts::draw_chart_primitives::{
@@ -512,7 +513,7 @@ fn draw_arm_column(ui: &mut Ui, state: &GuessedLaneState, arm: Arm, width: f32, 
                 );
 
                 ui.add_space(6.0);
-                let clock_text = format!("{:.2} s", model.cumulative_seconds(arm, step));
+                let clock_text = clock_seconds(model.cumulative_seconds(arm, step));
                 let rate_text = rate_caption(model, arm, step);
                 let rate_w = text_width(ui, &rate_text, mono(SIZE_MONO_CAPTION));
                 // The clock is the one string on this page whose width is unbounded by
@@ -584,10 +585,10 @@ fn rate_caption(model: &RaceModel, arm: Arm, step: f64) -> String {
         match model.planner_phase(step) {
             PlannerPhase::Warming => "warming".to_string(),
             PlannerPhase::Sampling => "measuring candidates".to_string(),
-            PlannerPhase::Settled => format!("{:.1} ms/step", model.rate_ms(Arm::Blaze)),
+            PlannerPhase::Settled => milliseconds_per_step(model.rate_ms(Arm::Blaze)),
         }
     } else {
-        format!("{:.1} ms/step", model.rate_ms(arm))
+        milliseconds_per_step(model.rate_ms(arm))
     }
 }
 
@@ -1249,7 +1250,7 @@ fn headline_figure(state: &GuessedLaneState) -> (String, String, Color32) {
     match state.lane {
         GuessedLane::Right => match guessed_right_outcome(model) {
             GuessedRightOutcome::FeeForever { fee_seconds } => (
-                format!("{fee_seconds:.2} s"),
+                seconds(fee_seconds),
                 "the entire cost of measuring, paid once".to_string(),
                 MUTED,
             ),
@@ -1258,13 +1259,13 @@ fn headline_figure(state: &GuessedLaneState) -> (String, String, Color32) {
                 crossover_step,
                 ..
             } => (
-                format!("{fee_seconds:.2} s"),
+                seconds(fee_seconds),
                 format!("paid once, repaid by step {}", crossover_step.ceil() as u64),
                 BLAZE,
             ),
         },
         GuessedLane::Wrong => (
-            format!("{:.1} ms/step", guessed_wrong_outcome(model).gap_gain_ms_per_step),
+            milliseconds_per_step(guessed_wrong_outcome(model).gap_gain_ms_per_step),
             format!(
                 "wasted on every step, against {}",
                 setting_name(arm)
@@ -1446,9 +1447,13 @@ fn draw_across_workloads(
     for arch in &rates.architectures {
         let model = RaceModel::new(arch.clone());
         let arm = stock_arm_for(&model, state.lane);
+        // Both arms of this match quote a signed distance in seconds, and they used to
+        // do it at two different precisions three lines apart — `{:+.2}` on one lane
+        // and `{:+.1}` on the other — so the same across-workloads table read
+        // differently depending on which page you had opened. One formatter now.
         let value = match state.lane {
-            GuessedLane::Right => format!("{:+.2} s", -model.selection_fee_seconds_vs(arm)),
-            GuessedLane::Wrong => format!("{:+.1} s", gap_seconds(&model, arm, QUOTED_STEPS)),
+            GuessedLane::Right => signed_seconds(-model.selection_fee_seconds_vs(arm)),
+            GuessedLane::Wrong => signed_seconds(gap_seconds(&model, arm, QUOTED_STEPS)),
         };
         let here = arch.key == state.arch_key;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(inner, row_h), Sense::hover());

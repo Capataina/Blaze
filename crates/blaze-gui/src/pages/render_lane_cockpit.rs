@@ -15,6 +15,7 @@ use crate::theme::design_tokens::{
     card, card_warm, display, log_pane, mono,
 };
 use crate::charts::draw_advantage_over_best_stock_chart;
+use crate::model::format_measurements::{clock_seconds, milliseconds_per_step};
 use crate::components::draw_badge::{BadgeTone, badge_size, draw_badge};
 use crate::components::draw_button::{self, ButtonKind, draw_button};
 use crate::charts::draw_cumulative_race_chart::{self, arm_colour, forecast_horizon};
@@ -752,7 +753,7 @@ fn draw_one_column(
     // "sampling · 44.6 ms/step avg" is exactly that long. Bounding it against the width
     // the clock actually consumed lets it truncate, which is the correct failure at the
     // app's floor size.
-    let clock = format!("{:.2} s", model.cumulative_seconds(arm, step));
+    let clock = clock_seconds(model.cumulative_seconds(arm, step));
     let clock_width = text_width(ui, &clock, display(27.0));
     let caption_width = (inner - clock_width - 8.0).max(0.0);
     ui.horizontal(|ui| {
@@ -813,15 +814,15 @@ fn rate_caption(model: &RaceModel, arm: Arm, step: f64) -> String {
         Arm::Blaze => match model.planner_phase(step) {
             PlannerPhase::Warming => "warming".to_string(),
             PlannerPhase::Sampling => format!(
-                "sampling {GLYPH_SEP} {:.1} ms/step avg",
-                model.architecture().blaze.sampling_avg_ms
+                "sampling {GLYPH_SEP} {} avg",
+                milliseconds_per_step(model.architecture().blaze.sampling_avg_ms)
             ),
             PlannerPhase::Settled => format!(
-                "{:.1} ms/step {GLYPH_SEP} settled",
-                model.architecture().blaze.settled_ms
+                "{} {GLYPH_SEP} settled",
+                milliseconds_per_step(model.architecture().blaze.settled_ms)
             ),
         },
-        _ => format!("{:.1} ms/step", model.rate_ms(arm)),
+        _ => milliseconds_per_step(model.rate_ms(arm)),
     }
 }
 

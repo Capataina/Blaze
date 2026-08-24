@@ -36,6 +36,7 @@ use crate::components::draw_button::{ButtonKind, draw_button};
 use crate::charts::draw_diverging_bars::{BarScale, DivergingRow};
 use crate::components::draw_fusion_concept_panels::{self, PANELS};
 use crate::components::draw_letter_spaced_label::{draw_letter_spaced_label, em_spacing};
+use crate::model::format_measurements::{seconds, signed_percent};
 use crate::model::load_measured_rates::MeasuredRates;
 use crate::model::simulate_race_from_measured_rates::{Arm, RaceModel};
 use egui::{Align, Layout, Ui, Vec2};
@@ -543,7 +544,7 @@ fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
                         paragraph(ui, inner, &arch.label, mono(11.0), MUTED);
                         ui.add_space(4.0);
                         ui.label(
-                            egui::RichText::new(format_percent(arch.headline_pct))
+                            egui::RichText::new(signed_percent(arch.headline_pct))
                                 .font(display(25.0))
                                 .color(tone_colour(&arch.tone)),
                         );
@@ -667,9 +668,7 @@ fn draw_headline_comparison(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
 /// One column of the twelve-hour comparison. `wrong` selects the reference arm: the
 /// worst stock setting for the left column, the best for the right.
 fn horizon_rows(rates: &MeasuredRates, wrong: bool) -> Vec<DivergingRow> {
-    use crate::model::project_long_horizon::{
-        format_horizon_percent, project_against, worst_stock_arm,
-    };
+    use crate::model::project_long_horizon::{project_against, worst_stock_arm};
     rates
         .architectures
         .iter()
@@ -684,12 +683,12 @@ fn horizon_rows(rates: &MeasuredRates, wrong: bool) -> Vec<DivergingRow> {
             let annotation = if p.percent >= 0.0 {
                 let saved_hours = (p.reference_seconds - p.blaze_seconds) / 3600.0;
                 if saved_hours >= 0.1 {
-                    format!("{} · {:.1} h saved", format_horizon_percent(p.percent), saved_hours)
+                    format!("{} · {:.1} h saved", signed_percent(p.percent), saved_hours)
                 } else {
-                    format!("{} faster", format_horizon_percent(p.percent))
+                    format!("{} faster", signed_percent(p.percent))
                 }
             } else {
-                format!("{} · the fee, once", format_horizon_percent(p.percent))
+                format!("{} · the fee, once", signed_percent(p.percent))
             };
             DivergingRow {
                 label: short_label(&arch.key),
@@ -1058,9 +1057,9 @@ fn headline_rows(rates: &MeasuredRates) -> Vec<DivergingRow> {
             let model = RaceModel::new(arch.clone());
             let percent = advantage_percent_at(&model, HEADLINE_STEPS);
             let annotation = if percent >= 0.0 {
-                format!("{} faster", format_percent(percent))
+                format!("{} faster", signed_percent(percent))
             } else {
-                format!("{} · the fee, once", format_percent(percent))
+                format!("{} · the fee, once", signed_percent(percent))
             };
             let best = model.cumulative_seconds(model.best_stock_arm(), HEADLINE_STEPS);
             let blaze = model.cumulative_seconds(Arm::Blaze, HEADLINE_STEPS);
@@ -1147,7 +1146,7 @@ pub fn win_lose_cases(rates: &MeasuredRates) -> (Vec<VerdictCase>, Vec<VerdictCa
             detail: "The fastest plan is an intermediate partition, which no setting of the framework expresses at any price. A user who guesses perfectly still does not get it.".to_string(),
         },
         VerdictCase {
-            badge: format!("crossover at {}", format_seconds(crossover)),
+            badge: format!("crossover at {}", seconds(crossover)),
             vignette: Vignette::Crossover,
             detail: "Training outlasts the fee. Past that point the saving is paid on every step, so the gap widens for as long as the run continues.".to_string(),
         },
@@ -1155,7 +1154,7 @@ pub fn win_lose_cases(rates: &MeasuredRates) -> (Vec<VerdictCase>, Vec<VerdictCa
 
     let losses = vec![
         VerdictCase {
-            badge: format!("the fee, once: {}", format_seconds(min_fee(&models))),
+            badge: format!("the fee, once: {}", seconds(min_fee(&models))),
             vignette: Vignette::FeeOnce { fee_fraction: 0.14 },
             detail: "You already knew the answer. The lucky guess keeps a lead exactly equal to what Blaze spent finding out, and never extends it.".to_string(),
         },
@@ -1181,33 +1180,12 @@ fn min_fee(models: &[RaceModel]) -> f64 {
         .fold(f64::MAX, f64::min)
 }
 
-/// Seconds, at a precision that does not overstate what was measured.
-fn format_seconds(seconds: f64) -> String {
-    if seconds < 1.0 {
-        format!("{:.2} s", seconds)
-    } else if seconds < 20.0 {
-        format!("{:.1} s", seconds)
-    } else {
-        format!("{:.0} s", seconds)
-    }
-}
-
 /// Short enough for a bar chart's label column, where the full architecture label
 /// would wrap or be truncated.
 fn short_label(key: &str) -> String {
     match key {
         "mlp1025" => "mlp w1025".to_string(),
         other => other.to_string(),
-    }
-}
-
-/// A signed percentage, with the trailing zero dropped when the number is whole.
-/// `+1411%` rather than `+1411.0%`, and `-4.2%` rather than `-4%`.
-fn format_percent(value: f64) -> String {
-    if (value - value.round()).abs() < 0.05 {
-        format!("{:+.0}%", value)
-    } else {
-        format!("{:+.1}%", value)
     }
 }
 
@@ -1306,14 +1284,14 @@ mod tests {
 
     #[test]
     fn percentages_are_signed_and_drop_a_pointless_decimal() {
-        assert_eq!(format_percent(1411.0), "+1411%");
-        assert_eq!(format_percent(-19.0), "-19%");
-        assert_eq!(format_percent(-4.2), "-4.2%");
-        assert_eq!(format_percent(4.0), "+4%");
-        assert_eq!(format_percent(0.0), "+0%");
+        assert_eq!(signed_percent(1411.0), "+1411%");
+        assert_eq!(signed_percent(-19.0), "-19%");
+        assert_eq!(signed_percent(-4.2), "-4.2%");
+        assert_eq!(signed_percent(4.0), "+4%");
+        assert_eq!(signed_percent(0.0), "+0%");
         // The sign is always present, because a bar chart with a zero anchor is
         // unreadable if the reader has to infer direction from the label.
-        assert!(format_percent(0.04).starts_with('+'));
+        assert!(signed_percent(0.04).starts_with('+'));
     }
 
     #[test]

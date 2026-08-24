@@ -33,6 +33,7 @@ use crate::charts::draw_cumulative_race_chart::{self, arm_colour, forecast_horiz
 use crate::components::draw_letter_spaced_label::{draw_letter_spaced_label, em_spacing};
 use crate::components::draw_speed_selector::draw_speed_selector;
 use crate::charts::draw_step_latency_chart;
+use crate::model::format_measurements::{clock_seconds, milliseconds_per_step};
 use crate::model::load_measured_rates::MeasuredRates;
 use crate::model::model_designer_shape::{
     ChosenShape, DesignedExperiment, ParameterSpec, Provenance, design, parameters, trim_number,
@@ -552,14 +553,17 @@ fn arm_readout(
     painter.text(
         egui::pos2(rect.left() + 10.0, rect.top() + 33.0),
         egui::Align2::LEFT_CENTER,
-        format!("{seconds:.2}s"),
+        // This was the only figure in the app rendered as `0.39s` with no space before
+        // the unit, and it is a live clock rather than a quoted figure, so it takes the
+        // fixed-width policy that stops digits shifting as it counts.
+        clock_seconds(seconds),
         display_medium(19.0),
         TEXT,
     );
     painter.text(
         egui::pos2(rect.left() + 10.0, rect.bottom() - 12.0),
         egui::Align2::LEFT_CENTER,
-        format!("{rate:.2} ms/step"),
+        milliseconds_per_step(rate),
         mono(9.5),
         DIM,
     );

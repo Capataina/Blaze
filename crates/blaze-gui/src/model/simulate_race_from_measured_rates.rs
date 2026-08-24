@@ -502,10 +502,10 @@ impl RaceModel {
             step: b.settle_step,
             kind: PlannerEventKind::Settled,
             text: format!(
-                "{GLYPH_SETTLED} picked {} · {} · {:.1} ms/step",
+                "{GLYPH_SETTLED} picked {} · {} · {}",
                 partition_brackets(self.arch.op_count, &b.winning_cuts),
                 b.winning_cut_label,
-                b.settled_ms
+                crate::model::format_measurements::milliseconds_per_step(b.settled_ms)
             ),
             cuts: Some(b.winning_cuts.clone()),
         });
