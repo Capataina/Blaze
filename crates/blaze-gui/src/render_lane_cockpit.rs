@@ -150,6 +150,100 @@ impl LaneCockpitState {
     }
 }
 
+/// Vertical gap between two charts sharing the card.
+const CHART_GAP: f32 = 8.0;
+
+/// How the card's vertical budget is split between the three charts, and which of them
+/// are drawn at all.
+///
+/// `None` means the chart is deliberately dropped because the card is too short to
+/// draw it legibly, which is a different thing from drawing it badly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ChartHeights {
+    main: f32,
+    latency: Option<f32>,
+    advantage: Option<f32>,
+}
+
+impl ChartHeights {
+    fn drawn(&self) -> usize {
+        1 + self.latency.is_some() as usize + self.advantage.is_some() as usize
+    }
+
+    /// Total vertical space the apportionment consumes, gaps included.
+    fn total(&self) -> f32 {
+        self.main
+            + self.latency.map_or(0.0, |h| h + CHART_GAP)
+            + self.advantage.map_or(0.0, |h| h + CHART_GAP)
+    }
+}
+
+/// The smallest area each chart can be given and still say what it exists to say.
+///
+/// **Derived from the font's own row height rather than written as literals**, because
+/// every hardcoded height reserve in this page has already turned out to be a claim
+/// about a typeface, and all of them came due at once when the bundled faces landed.
+/// Each figure is the chart's axis furniture plus the rows of labels it must fit:
+/// the cumulative chart reserves 8pt above and 20pt below its plot and wants room for
+/// a couple of y ticks; the latency strip reserves 13pt for its header and 2pt below,
+/// and labels its fastest and slowest rate; the advantage chart reserves 14pt and 4pt
+/// and carries a zero line with a tick either side.
+fn minimum_chart_heights(row_height: f32) -> (f32, f32, f32) {
+    (
+        28.0 + 3.2 * row_height,
+        15.0 + 1.8 * row_height,
+        18.0 + 2.2 * row_height,
+    )
+}
+
+/// Splits the card's height between the three charts, dropping the least load-bearing
+/// ones rather than letting every chart starve together.
+///
+/// **This replaces a fixed 52/22/26 percentage split**, which is where the lane's
+/// "two lower charts collapse to almost nothing at 1080x720 with the rail open" came
+/// from. A percentage of a starved budget is still starved: measured at that size the
+/// three charts were handed 63pt, 27pt and 24pt of a 122pt budget, and since each
+/// chart's own draw call returns early below a minimum plot height, the latency and
+/// advantage charts drew *nothing whatsoever*. Silence is the worst available failure
+/// here, because an absent chart looks like a design with two charts in it.
+///
+/// The order things are given up in is a judgement and is recorded as one. The
+/// cumulative chart is never dropped: it is the page's whole argument. The advantage
+/// chart goes first, because it restates a crossing the main chart already marks with
+/// a diamond and labels. The latency strip survives longer because it is the only view
+/// that shows the planner's commit as a step rather than as a change of slope, and the
+/// only one where the measured step-to-step spread appears at its true amplitude.
+///
+/// Surplus above the minimums is shared in the proportions the full-size card uses, so
+/// a roomy window looks exactly as it did before this function existed.
+fn apportion_chart_heights(budget: f32, row_height: f32) -> ChartHeights {
+    let (min_main, min_latency, min_advantage) = minimum_chart_heights(row_height);
+
+    let all_three = min_main + min_latency + min_advantage + CHART_GAP * 2.0;
+    let two = min_main + min_latency + CHART_GAP;
+
+    if budget >= all_three {
+        let surplus = budget - all_three;
+        ChartHeights {
+            main: min_main + surplus * 0.52,
+            latency: Some(min_latency + surplus * 0.22),
+            advantage: Some(min_advantage + surplus * 0.26),
+        }
+    } else if budget >= two {
+        let surplus = budget - two;
+        ChartHeights {
+            main: min_main + surplus * 0.7,
+            latency: Some(min_latency + surplus * 0.3),
+            advantage: None,
+        }
+    } else {
+        // Everything that is left, to the one chart that must survive. It may still be
+        // below its own legible minimum on a pathologically small window, and that is
+        // honest: there is nothing left to give it.
+        ChartHeights { main: budget.max(0.0), latency: None, advantage: None }
+    }
+}
+
 /// Height reserved for the three arm columns. Fixed rather than derived, because the
 /// log pane inside them has a fixed height and the rest of the column is a known
 /// stack: deriving it would make the charts below jitter as the text changed.
@@ -175,6 +269,9 @@ const CARD_PADDING: f32 = 32.0 + FRAME_STROKE;
 /// Left and right inner margin of the log pane plus its stroke, from
 /// `design_tokens::log_pane` (`Margin::symmetric(11, 8)` and a 1pt stroke).
 const LOG_PANE_PADDING: f32 = 22.0 + FRAME_STROKE;
+
+/// Top and bottom inner margin of a card plus its stroke.
+const CARD_VERTICAL_PADDING: f32 = 28.0 + FRAME_STROKE;
 
 pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
     let dt = ui.input(|i| i.stable_dt).min(0.25) as f64;
@@ -214,7 +311,14 @@ pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
     // to 366pt on content alone - pushing the transport row off the bottom of a
     // 1080x720 window with the rail open, which is the one size this lane has never
     // had slack at.
-    let log_height = (content_height - 560.0).clamp(96.0, 140.0);
+    // The subtrahend is what the rest of the page costs before the log pane gets a
+    // say, and it is deliberately larger than the height of everything above the
+    // charts: the charts have a legibility floor of their own (see
+    // `apportion_chart_heights`) and the log is the row that must yield to it. The old
+    // 560/96 pair had the priority the other way round, so at 1080x720 with the rail
+    // open the log kept 116pt while the two lower charts were starved past their own
+    // early-return thresholds and drew nothing at all.
+    let log_height = (content_height - 600.0).clamp(64.0, 140.0);
 
     ui.vertical(|ui| {
         ui.set_width(content_width);
@@ -631,16 +735,27 @@ fn draw_charts_and_controls(
         // with the rail open. Re-apportioning a height that already exists costs
         // nothing and keeps all three on one x-domain, so a viewer can drop a vertical
         // line through the settle step and see it in every view at once.
-        let charts_height = (card_height - 28.0 - 22.0).max(120.0);
-        let main_height = charts_height * 0.52;
-        let latency_height = charts_height * 0.22;
-        let advantage_height = charts_height - main_height - latency_height - 8.0;
+        // The card places its own vertical gaps, for the same reason the column row
+        // does: egui inserts `item_spacing.y` between every pair of items, so a budget
+        // computed as if the charts sit flush would be overspent by however many gaps
+        // the layout silently added, and the overspend lands as an overflowing card
+        // rather than as a visible error.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let charts_height =
+            (card_height - CARD_VERTICAL_PADDING - header_row_height - CHART_GAP).max(0.0);
+        // The charts' minimums are set by the font *they* label their axes in, which is
+        // `mono(9.5)`, not by the `mono(11.0)` the card header uses. Passing the header
+        // row here inflated every minimum by nearly half and dropped a chart the card
+        // had ample room for.
+        let chart_label_row = ui.painter().fonts_mut(|f| f.row_height(&mono(9.5)));
+        let heights = apportion_chart_heights(charts_height, chart_label_row);
+        ui.add_space(CHART_GAP);
 
         // Explicit sizes throughout: the allocated rect is the chart's area, and both
         // dimensions come from numbers computed above rather than from whatever space
         // a surrounding layout happens to report.
         let (main_response, main_painter) =
-            ui.allocate_painter(Vec2::new(inner, main_height), Sense::hover());
+            ui.allocate_painter(Vec2::new(inner, heights.main), Sense::hover());
         draw_cumulative_race_chart::draw(
             &main_painter,
             main_response.rect,
@@ -650,25 +765,31 @@ fn draw_charts_and_controls(
 
         let horizon = forecast_horizon(&state.model, state.step);
 
-        let (latency_response, latency_painter) =
-            ui.allocate_painter(Vec2::new(inner, latency_height), Sense::hover());
-        draw_step_latency_chart::draw(
-            &latency_painter,
-            latency_response.rect,
-            &state.model,
-            state.step,
-            horizon,
-        );
+        if let Some(latency_height) = heights.latency {
+            ui.add_space(CHART_GAP);
+            let (latency_response, latency_painter) =
+                ui.allocate_painter(Vec2::new(inner, latency_height), Sense::hover());
+            draw_step_latency_chart::draw(
+                &latency_painter,
+                latency_response.rect,
+                &state.model,
+                state.step,
+                horizon,
+            );
+        }
 
-        let (adv_response, adv_painter) =
-            ui.allocate_painter(Vec2::new(inner, advantage_height), Sense::hover());
-        draw_advantage_over_best_stock_chart::draw(
-            &adv_painter,
-            adv_response.rect,
-            &state.model,
-            state.step,
-            horizon,
-        );
+        if let Some(advantage_height) = heights.advantage {
+            ui.add_space(CHART_GAP);
+            let (adv_response, adv_painter) =
+                ui.allocate_painter(Vec2::new(inner, advantage_height), Sense::hover());
+            draw_advantage_over_best_stock_chart::draw(
+                &adv_painter,
+                adv_response.rect,
+                &state.model,
+                state.step,
+                horizon,
+            );
+        }
     });
 
     ui.add_space(8.0);
@@ -755,6 +876,82 @@ mod tests {
             RaceModel::new(r.architecture(key).unwrap().clone()),
             r.provenance.measured.clone(),
         )
+    }
+
+    /// The min-height law. A chart is either drawn at a size it can be read at, or
+    /// deliberately not drawn: what must never happen again is the third state the lane
+    /// actually shipped, where a chart is allocated 24pt, returns early from its own
+    /// draw call, and leaves a silent gap that reads as a design with fewer charts in
+    /// it.
+    #[test]
+    fn a_chart_is_either_legible_or_deliberately_absent_at_every_possible_budget() {
+        for row_tenths in 80..200 {
+            let row = row_tenths as f32 / 10.0;
+            let (min_main, min_latency, min_advantage) = minimum_chart_heights(row);
+            for budget_pt in 0..900 {
+                let budget = budget_pt as f32;
+                let h = apportion_chart_heights(budget, row);
+
+                if let Some(latency) = h.latency {
+                    assert!(
+                        latency >= min_latency,
+                        "budget {budget} row {row}: latency drawn at {latency}, below its \
+                         {min_latency} minimum - this is the starvation the law exists to stop"
+                    );
+                    assert!(
+                        h.main >= min_main,
+                        "budget {budget} row {row}: latency kept while the main chart was \
+                         starved to {}, so the priority order inverted",
+                        h.main
+                    );
+                }
+                if let Some(advantage) = h.advantage {
+                    assert!(
+                        advantage >= min_advantage,
+                        "budget {budget} row {row}: advantage drawn at {advantage}, below its \
+                         {min_advantage} minimum"
+                    );
+                    assert!(
+                        h.latency.is_some(),
+                        "budget {budget} row {row}: advantage kept while latency was dropped, \
+                         which is not the recorded priority order"
+                    );
+                }
+                // Never overspend the card it was given.
+                assert!(
+                    h.total() <= budget + 1e-3,
+                    "budget {budget} row {row}: apportioned {} across {} charts, overspending \
+                     the card",
+                    h.total(),
+                    h.drawn()
+                );
+            }
+        }
+    }
+
+    /// The two sizes the app actually supports, pinned with the budgets measured on
+    /// them, because the sweep above proves the law and says nothing about whether the
+    /// real windows land on the right side of it.
+    #[test]
+    fn the_default_window_draws_all_three_charts_and_the_floor_size_drops_exactly_one() {
+        // Both budgets measured by instrumenting the real card: 316pt at 1440x920, and
+        // 156pt at 1080x720 with the rail open after the log pane was made to yield to
+        // the charts rather than the other way round. The row height is `mono(9.5)`'s,
+        // the font the charts label their own axes in.
+        let row = 12.53;
+
+        let roomy = apportion_chart_heights(316.0, row);
+        assert_eq!(roomy.drawn(), 3, "the default window lost a chart: {roomy:?}");
+
+        // Three charts genuinely do not fit the floor size: their minimums plus gaps
+        // come to about 167pt against a 156pt budget. Dropping one on purpose is the
+        // designed outcome, and it is a different thing from the two silent
+        // early-returns this replaced.
+        let tight = apportion_chart_heights(156.0, row);
+        assert_eq!(tight.drawn(), 2, "the floor size did not collapse as designed: {tight:?}");
+        assert!(tight.advantage.is_none(), "the wrong chart was dropped: {tight:?}");
+        let (min_main, min_latency, _) = minimum_chart_heights(row);
+        assert!(tight.main >= min_main && tight.latency.unwrap() >= min_latency);
     }
 
     #[test]
