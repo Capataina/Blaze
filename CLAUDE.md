@@ -87,6 +87,9 @@ Blaze/
 │                 `cd vendor/burn-stock && git diff > ../../patches/burn.patch`.
 │                 Since vendor/ is gitignored and Blaze has no repo yet, this file is
 │                 currently the ONLY durable copy of the Burn-side work
+├─ research/      Dated external-evidence packets (literature surveys, candidate
+│                 lists) — see research/CLAUDE.md. First packet: the 4/4/4
+│                 fusion-policy candidates, 2026-08-24
 ├─ crates/        Blaze's own code — see crates/CLAUDE.md
 │  └─ blaze-bench/   The v1 feasibility rig — see its own CLAUDE.md
 └─ vendor/           GITIGNORED ENTIRELY
@@ -412,6 +415,101 @@ Solved from two measured points on the same binary, attention:
 Projected: ~8.2 s saved at 10,000 steps, ~84 s at 100,000, ~9.1 minutes on an eight-hour run. This is how long-training claims should be made — from measured per-step rates and a measured selection cost, with the arithmetic shown — rather than by running an eight-hour job twice.
 
 **Honest limits.** The direct N=400 comparison is 0.7% against a run-to-run spread of about 0.8%, so it is suggestive rather than established; the two-point fit is the stronger signal. And the 1.9% here is well below the 4.22% the bench resolves on the same workload, which is the runtime path's known sensitivity gap rather than a disagreement about the underlying effect.
+
+### 2026-08-24 — successive halving landed, and the fee collapsed where predicted
+
+Selection cost is a property of the worst candidate, so the fix is not to sample the worst candidate for the same window as everything else. A pilot rotation (~5 steps each, 3 usable samples) now runs first; anything more than 50% behind the running best is dropped before the full 10-step × 3-pass windows begin. The 50% threshold is deliberately enormous — three ~1.5% "wins" in this project's history evaporated on reproduction, so a drop rule near single digits risks culling a real winner on three noisy samples.
+
+Branch 2 rerun with halving as the only change (N=400, 3 repeats, same protocol as 2026-08-24's first table):
+
+```
+vs stock's lucky guess     before      after     mechanism
+attention                   -0.7%      -0.6%     unchanged — win holds
+mlp1025                     +1.8%      +0.8%     nothing culled (duds ~22% behind,
+                                                 under the cutoff — correctly kept)
+cnn                         +8.8%      +2.1%     2.3×-slow unfused culled at 5 steps
+chain                      +95.2%     +27.9%     12×-slow unfused culled at 5 steps
+```
+
+Every loss is now a sub-half-second one-off fee (chain 0.38 s, cnn 0.12 s, mlp 0.33 s). The vs-A/B column improved everywhere (chain −85% → −90%). The chain's percentage stays visually large only because 400 chain steps total 1.3 s — the fee is fixed while the denominator is tiny.
+
+### 2026-08-24 — the runtime sensitivity gap was four defects, and the live path now finds the intermediate
+
+The biggest correction of the session. The runtime path's failure to see attention's 4.22% was recorded as an inherent sensitivity limitation ("it rides on executions it does not control"). Wrong — it was four specific, fixable defects in the adapter, each found by refusing to accept a plausible-looking result:
+
+1. **Discovery armed after the evidence was gone.** The merge recorder started on the first hook firing — at sync, *after* step 1 — while Burn's main exploration, where nearly every merge is accepted, happens during step 1. Proven with `BLAZE_LOG_MERGES`: the old 4-step window caught boundaries {2,3} of 8, so the planner enumerated a 2-candidate space that never contained the winner and "kept the framework's plan" was the only reachable verdict. The recorder is now armed at `install()`, before any execution, and records through the whole warm-up.
+2. **The pilot compared cold candidates to warm ones.** Sampling began at step ~3, charging kernel compilation and autotune to whichever candidates rotated first; the halving cull read the inflation as hopelessness and killed most of a 33-candidate space including the known winner (settled at step 73 where the pilot alone needed 165). A `Warming` state now blocks all comparison until two consecutive 8-step windows agree within 10% (cap 300 steps).
+3. **The gate judged means by the wrong yardstick.** The decision compares means of ~30 step intervals; a mean's uncertainty is its standard error — √n ≈ 5× tighter than the raw per-step p5–p95 band the old gate used. A 4.2% difference could never clear the raw band, yet the mean it moved was resolvable all along. New gate: 3× the standard error of the mean difference (3σ because up to 2ⁿ candidates are tested per selection — multiple comparisons make phantom winners a guarantee at looser thresholds), plus a majority-of-rotated-passes check that cancels shared thermal drift, plus a "finalist round" that continues sampling only the top two when a result lands between 1σ and 3σ.
+4. **Exhaustive enumeration is exponential and a live run cannot pay it.** Full-window discovery found 8 boundaries on attention → 2⁸ candidates → selection still running at step 3,000. Above 5 discovered cuts the planner now runs greedy forward selection: round 1 tries the reference, each single cut, and unfused; the round's winner seeds the next round; selection ends when the reference holds. Linear per round. Known limitation, stated in the code: an interaction where only a *pair* of cuts wins while each single does nothing would be missed — the exhaustive bench remains the instrument for that, and on everything measured so far winning sets are built from individually-winning cuts.
+
+**Result, reproduced twice:** the live path chose an intermediate partition (`[0 1 2 3][4 5 6 7 8]`, settled ~step 646) and beat stock-full 76.33/76.68 s vs 78.15/78.51 s at N=1800 — ~2.3% with the full selection fee included, on the path that had never beaten anything.
+
+Two follow-on defects surfaced the same day by re-running the other workloads against the fixed discovery, and both were fixed on their measurements:
+
+- **Selection waited for evidence it already had.** The wider space pushed mlp1025's selection past a 400-step run's end — it never got to lock in its 19% unfused win, running at stock-full pace instead. Sequential testing fixed it: a decision check now runs at every pass boundary, with the classic early-look guard (5σ and unanimity across completed passes, against the final look's 3σ and majority). A 19% effect proves itself in one pass; a 4% effect fails the early bar and correctly continues. Measured: mlp settling moved from step 511 to step 121, same winner.
+- **Exhaustive enumeration was then retired from the runtime entirely.** At five boundaries the exhaustive space is 33 candidates where greedy rounds need seven, and for zero or one boundary the two construct identical sets — so the exhaustive path bought nothing at any size the runtime meets. Always-greedy now; the bench keeps the exhaustive space as ground truth.
+
+Final verified state, all four workloads through the final binary: attention picks the intermediate (settle ~446, 75.80 s vs stock-full 78.51 at N=1800, −3.5% fee included); mlp1025 picks no fusion (settle 121; at N=1200: 120.67 s vs stock-full 141.61 (−14.8%) and lucky-guess 117.26 (+2.9%, a ~3.4 s one-off fee)); chain and CNN keep Burn's plan with sub-second fees. One anomaly parked, not claimed: blaze's settled unfused rate on mlp (85 ms/step marginal) appears faster than stock's `max_explorations = 0` path (97.7 flat) — possibly the hard-disable avoiding config-path overhead; needs alternating runs before it is anything.
+
+Blaze-core was explicitly exonerated: the bench drives core's own protocol to the 4.22%/5.3× result, core's 23 unit tests pass, and all four defects lived in the adapter's observation of Burn. Open gap recorded as a task: the runtime path still selects on speed alone and never fingerprints its winner — the bench fingerprints every candidate; the live path needs its equivalence gate before the claim is complete.
+
+### 2026-08-24 — what a Blaze "loss" actually is, decomposed
+
+Raised by Caner against the branch 2 table's "1 win, 3 losses" framing, and the framing was the sloppy part. Blaze's total cost is exactly two terms with opposite characters:
+
+```
+blaze total = selection fee (one-off) + settled rate × steps
+
+settled rate   can never lose: Burn's own pick is always in the candidate
+               set, so refusing to beat Burn means choosing Burn. Worst
+               case is a tie on rate.
+selection fee  the only thing Blaze can ever lose, and it is bounded.
+```
+
+So the genuinely-bad cases are exactly the ones where the fee never gets repaid: training shorter than the crossover (~11 s of training on attention), and — until successive halving landed — a catastrophic candidate bloating the fee (the chain). There is no case where Blaze settles on a worse plan than stock. Downside bounded at the fee, upside grows with every step.
+
+The raw-time "losses" in the branch 2 table are all the fee measured against a user who was gifted the correct setting for free.
+
+### 2026-08-24 — the GUI is an interactive research platform, not a dashboard
+
+Caner's vision, dictated 2026-08-24 in two passes and recorded here at full depth so none of the direction is lost (task #24). These are stated as initial thoughts, open to expansion — but the framing, the tab structure, the chart list, the opening-page content, the warm-up trick and the lightweight constraint are all explicit direction, not inferences.
+
+**The framing, in his words rephrased minimally:** the entire app *is* the interactive research. Instead of a reader having to write code or run our scripts to test Blaze, they launch the app and everything is there — they interact with the research itself, watch Blaze win *and lose* against different options in real time, and read explanations of why it is winning or losing as it happens. The audience reaction it is built for: "oh yeah, you can really *see* this."
+
+**The opening page is a readable abstract, not a menu.** First thing shown: a summary of the research — classical Burn does this; our solution does this instead; the expected result is this; the cases where you would want Blaze; the cases where Blaze does not make much sense. The honesty is deliberate and load-bearing: the app documents where Blaze loses with the same prominence as where it wins, exactly like the branch 2 table does.
+
+**The opening animation is also the thermal warm-up.** The machine must be warmed before any comparison lane starts, or the first lane measured pays the cold-start penalty and the comparison lies. Caner's move: make the warm-up *be* the opening animation, so presentation time and thermal control are the same seconds. No lane ever starts cold.
+
+**Three lanes, and the app opens on the best one — not lane order as narrated.** Numbering below is narrative order; the app's default tab is lane 3, because an app must open on its strongest material, not its worst:
+
+```
+lane 1  user guessed RIGHT   stock on the correct setting vs Blaze adaptive.
+                             Blaze loses by the selection fee and the lane
+                             shows it honestly — this is the anti-hype lane
+                             that makes the other two credible
+lane 2  user guessed WRONG   stock on the incorrect setting vs Blaze adaptive.
+                             Blaze blows past it and the gap widens without
+                             limit for as long as the run continues
+lane 3  user CANNOT be right stock full ‖ stock none ‖ Blaze adaptive, three
+        (the DEFAULT tab)    columns, on a workload where an INTERMEDIATE
+                             partition wins. Both stock columns lose because
+                             stock cannot express the winner at any setting.
+                             Blaze finds it and overtakes both
+```
+
+**Layout: the columns do not take the whole app.** The live columns sit above; the lower portion of the window is charts, graphs and infographics describing what is going on as it goes on:
+
+- **Cumulative training time, live.** Blaze's line starts flat (it has done no training while stock is already stepping) then behind, then visibly steeper — the viewer watches the slope difference before the lines cross.
+- **The crossover prediction, drawn before it happens.** Total time is linear in steps (`total = fee + rate × N`, the measure-crossover.sh arithmetic), so from the first ~tens of steps the app fits each lane's line, extends all of them forward, and marks the intersection. At step 40 the viewer already sees the step at which Blaze will overtake — then watches the real lines reach it. Prediction first, confirmation live: the project's whole "derive it, then verify it" method as an animation.
+- **Latency per step**, where the plan switch effects and the settled rates are visible directly.
+- **Accuracy**, standing evidence that the faster plan computes the same answer — the equivalence claim rendered rather than asserted.
+- **Explanations beside the numbers**: why the current lane is winning or losing, in plain words, drawn from the same category logic the planner already reports.
+
+**Lightweight is a hard constraint.** No heavy engine in the background. The GUI is a pretty front-end over what the code already does — every number it displays already exists in the planner's and bench's output. It renders; it does not measure.
+
+**The app stays agent-pilotable.** Explicit direction, 2026-08-24: having a GUI must not make the app something only a human at a screen can drive. Everything a viewer sees in a lane — the run, the columns, the chart data, the crossover fit — is also reachable through CLI flags (or similar), the way blaze-bench already is, so the agent can run and verify the exact scenario a human watches. Practically this is the lightweight constraint restated: if the GUI is a renderer over data the code already emits, then a headless mode is just printing that same data — and it doubles as the test surface, because a lane that cannot run headless cannot be verified by anything but eyeballs.
+
+Open questions he explicitly left open: exact tab count (more lanes may earn a place), which workloads each lane runs, and how far the platform expands. Build order unchanged: after the runtime sensitivity gap closes (#26), because the default lane's adaptive column currently cannot find the intermediate on the live path.
 
 ## Rejected, with revival conditions
 

@@ -209,6 +209,61 @@ pub fn was_exhaustive(cut_points: &[CutPoint]) -> bool {
     cut_points.len() <= EXHAUSTIVE_LIMIT
 }
 
+/// One round of greedy forward selection over cut points.
+///
+/// Exhaustive enumeration is exponential in cut points, and a live training
+/// run cannot pay it: seven discovered boundaries is 128 candidates and
+/// several thousand steps of selection. The forward shape is linear per round:
+/// the current best cut set is the round's reference (always index 0), each
+/// remaining cut is tried added to it, and the winner of a round seeds the
+/// next. Rounds continue until the reference wins one, so the total cost is
+/// `O(n · rounds)` candidates, with rounds bounded by `n` and in practice
+/// ending after two or three.
+///
+/// What it can miss, stated honestly: an interaction where only a *pair* of
+/// cuts wins while each single cut does nothing. The exhaustive bench remains
+/// the instrument that would catch such a workload; on everything measured so
+/// far the winning sets are built from individually-winning cuts (attention:
+/// every mask containing cut b4 wins by ~4.2%).
+///
+/// `include_unfused` belongs to the first round only — the unfused endpoint is
+/// not a cut set and cannot be refined, so later rounds have no use for it.
+pub fn enumerate_forward_round(
+    round_base: &[CutPoint],
+    all_cuts: &[CutPoint],
+    include_unfused: bool,
+) -> Vec<Candidate> {
+    let mut candidates = Vec::new();
+    let mut push = |kind, control| {
+        let id = candidates.len();
+        candidates.push(Candidate { id, kind, control });
+    };
+
+    // The round's reference first, so it is always id 0 — the settle logic
+    // compares everything against index 0 when no empty-cut baseline exists.
+    let base_kind = if round_base.is_empty() {
+        CandidateKind::FullFusion
+    } else {
+        CandidateKind::Intermediate
+    };
+    push(base_kind, PlanControl::VetoMerges(round_base.to_vec()));
+
+    for cut in all_cuts {
+        if round_base.contains(cut) {
+            continue;
+        }
+        let mut cuts = round_base.to_vec();
+        cuts.push(*cut);
+        cuts.sort_unstable();
+        push(CandidateKind::Intermediate, PlanControl::VetoMerges(cuts));
+    }
+
+    if include_unfused {
+        push(CandidateKind::NoFusion, PlanControl::DisableFusion);
+    }
+    candidates
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +276,32 @@ mod tests {
         assert_eq!(c.len(), 32 + 1);
         assert!(c[0].is_baseline());
         assert_eq!(c.last().unwrap().kind, CandidateKind::NoFusion);
+    }
+
+    #[test]
+    fn forward_round_is_linear_and_reference_first() {
+        let all = vec![1, 2, 4, 5, 6, 8, 9];
+        let first = enumerate_forward_round(&[], &all, true);
+        // reference + one per cut + unfused
+        assert_eq!(first.len(), 1 + 7 + 1);
+        assert!(first[0].is_baseline());
+        assert_eq!(first.last().unwrap().kind, CandidateKind::NoFusion);
+
+        let second = enumerate_forward_round(&[4], &all, false);
+        // reference (cuts {4}) + one per remaining cut, no unfused
+        assert_eq!(second.len(), 1 + 6);
+        assert_eq!(second[0].cuts(), vec![4]);
+        assert!(second.iter().skip(1).all(|c| c.cuts().contains(&4)));
+        assert!(second.iter().all(|c| c.kind != CandidateKind::NoFusion));
+    }
+
+    #[test]
+    fn forward_round_keeps_cuts_sorted_so_identical_sets_compare_equal() {
+        let all = vec![1, 2, 4];
+        let round = enumerate_forward_round(&[4], &all, false);
+        // Adding cut 1 to base {4} must yield {1, 4}, not {4, 1} — an
+        // unsorted set would make the same plan look like two different ones.
+        assert!(round.iter().any(|c| c.cuts() == vec![1, 4]));
     }
 
     #[test]
