@@ -453,6 +453,20 @@ Final verified state, all four workloads through the final binary: attention pic
 
 Blaze-core was explicitly exonerated: the bench drives core's own protocol to the 4.22%/5.3× result, core's 23 unit tests pass, and all four defects lived in the adapter's observation of Burn. Open gap recorded as a task: the runtime path still selects on speed alone and never fingerprints its winner — the bench fingerprints every candidate; the live path needs its equivalence gate before the claim is complete.
 
+### 2026-08-24 — the definitive branch 2 table, N=1200, final binary: attention beats even the lucky guess
+
+Run after all six planner fixes landed, at the length where selection amortises (N=400 sat below the new crossover and under-sold every scenario). Two repeats, medians, no warm-up for either arm, Blaze charged its full fee:
+
+```
+scenario     stock full   stock none      blaze    vs best    vs A/B
+attention      52.510 s     54.296 s    51.730 s    -1.5%     -51.6%   BLAZE WINS
+mlp1025       145.070 s    116.744 s   120.861 s    +3.5%     -53.8%
+chain           3.764 s     54.132 s     4.574 s   +21.5%     -92.1%
+cnn            18.375 s     43.315 s    19.021 s    +3.5%     -69.2%
+```
+
+The headline moved: **attention now beats stock's best setting outright with the whole selection fee included**, and that gap widens every step past 1200 — the first time the live path has beaten a lucky guess rather than merely the A/B cost. The three losses are one-off fees in absolute terms: cnn 0.65 s, chain 0.81 s, mlp 4.1 s. Chain's percentage stays large only because 1200 chain steps total 3.8 s. Against the A/B a real user runs to learn the right setting, Blaze wins every scenario by 52–92%. These rates are the provenance data the GUI simulator bundles.
+
 ### 2026-08-24 — what a Blaze "loss" actually is, decomposed
 
 Raised by Caner against the branch 2 table's "1 win, 3 losses" framing, and the framing was the sloppy part. Blaze's total cost is exactly two terms with opposite characters:
@@ -510,6 +524,16 @@ lane 3  user CANNOT be right stock full ‖ stock none ‖ Blaze adaptive, three
 **The app stays agent-pilotable.** Explicit direction, 2026-08-24: having a GUI must not make the app something only a human at a screen can drive. Everything a viewer sees in a lane — the run, the columns, the chart data, the crossover fit — is also reachable through CLI flags (or similar), the way blaze-bench already is, so the agent can run and verify the exact scenario a human watches. Practically this is the lightweight constraint restated: if the GUI is a renderer over data the code already emits, then a headless mode is just printing that same data — and it doubles as the test surface, because a lane that cannot run headless cannot be verified by anything but eyeballs.
 
 Open questions he explicitly left open: exact tab count (more lanes may earn a place), which workloads each lane runs, and how far the platform expands. Build order unchanged: after the runtime sensitivity gap closes (#26), because the default lane's adaptive column currently cannot find the intermediate on the live path.
+
+**Pivot, 2026-08-24 (same day, settled in the design conversation): the GUI is an arithmetic simulator, not a runner.** The lanes never execute training. Every column is computed from the project's measured numbers — per-architecture, per-shape settled rates, selection fees, planner-state timelines — and drawn as if running. His reasoning, which is correct: the app exists to showcase a proven result, not to re-prove it; simulation makes three columns "run" simultaneously with zero GPU cost, allows 1×–25× speed control, pausing, and reconfiguring shapes on the fly — none of which a real run could offer. What this buys and binds:
+
+- **Provenance is the honesty contract.** The simulator reads a bundled measurements file generated from real bench runs (rates, fees, decisions, stamped with machine + Burn revision). Measured shapes are labelled measured; custom shapes interpolate and are labelled as estimates. The chrome says "simulated from measured rates". The full evidence lives in the paper (planned for the personal website's paper section — tracked on Linear; LinkedIn posts to follow), not in the app.
+- **Page 6 becomes the Experiment Designer**: choose an architecture (or compose ops), set width/depth/batch/seq, then watch full vs none vs adaptive race under the model. The interactive-research-platform promise, deliverable only because nothing real runs.
+- **The stack choice survives**: egui confirmed (Bevy was only ever an example; Tauri declined). Launch via `cargo run -p blaze-gui`.
+- **The three v1 lanes stay** as hard-set configurations; the Matrix page grows with the 4/4/4.
+- **Fusion itself gets animated**: looping op-block animations showing what no fusion / full fusion / an intermediate partition *is* — with the intermediate reshuffling into a different legal partition on each loop, so the space's variety is visible without words.
+- **The landing page is long, skimmable, animation-first**: one continuous prose arc (abstract → story → conclusion, no hard sections), carried by infographics so the gist lands by looking, not reading.
+- Ignition/warm-up survives as the brand moment, shortened — with no real training behind the lanes, its thermal function is gone and it no longer gates anything.
 
 ## Rejected, with revival conditions
 
