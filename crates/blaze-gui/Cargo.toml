@@ -1,6 +1,6 @@
 [package]
 name = "blaze-gui"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "The interactive research platform: an arithmetic simulator that replays Blaze's measured rates as a live race."
 
