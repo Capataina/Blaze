@@ -41,7 +41,7 @@ use crate::draw_speed_selector::draw_speed_selector;
 use crate::load_measured_rates::MeasuredRates;
 use crate::place_row_with_left_and_right::{place_row, text_width};
 use crate::render_lane_cockpit::LaneCockpitState;
-use crate::simulate_race_from_measured_rates::{Arm, RaceModel};
+use crate::simulate_race_from_measured_rates::{Arm, PlannerPhase, RaceModel};
 use egui::{
     Align, Align2, Color32, CornerRadius, Layout, Painter, Pos2, Rect, Sense, Stroke, StrokeKind,
     Ui, Vec2,
@@ -539,7 +539,6 @@ fn arm_badge(state: &GuessedLaneState, arm: Arm) -> &'static str {
 }
 
 fn rate_caption(model: &RaceModel, arm: Arm, step: f64) -> String {
-    use crate::simulate_race_from_measured_rates::PlannerPhase;
     if arm == Arm::Blaze {
         match model.planner_phase(step) {
             PlannerPhase::Warming => "warming".to_string(),
@@ -555,8 +554,7 @@ fn arm_description(state: &GuessedLaneState, arm: Arm) -> String {
     let model = state.model();
     let arch = model.architecture();
     if arm == Arm::Blaze {
-        use crate::simulate_race_from_measured_rates::PlannerPhase;
-        return match model.planner_phase(state.race.step) {
+            return match model.planner_phase(state.race.step) {
             PlannerPhase::Warming => {
                 "Running the framework's own plan while the silicon warms. Nothing is judged cold."
                     .to_string()
@@ -592,8 +590,7 @@ fn draw_plan_strip(ui: &mut Ui, state: &GuessedLaneState, arm: Arm, inner: f32) 
         Arm::StockFull => Vec::new(),
         Arm::StockNone => (1..ops).collect(),
         Arm::Blaze => {
-            use crate::simulate_race_from_measured_rates::PlannerPhase;
-            match model.planner_phase(state.race.step) {
+                    match model.planner_phase(state.race.step) {
                 PlannerPhase::Settled => arch.blaze.winning_cuts.clone(),
                 // Before it commits the strip shows the candidate currently under the
                 // clock, cycling, so the column is visibly searching rather than
@@ -902,6 +899,14 @@ fn gap_projection_caption(state: &GuessedLaneState, horizon: f64) -> String {
     let arm = state.stock_arm();
     match state.lane {
         GuessedLane::Right => match guessed_right_outcome(model) {
+            // Same phase gate as the footer. Before the planner commits, the dashed
+            // line is not flat yet and "flat from here" would be describing a
+            // different part of the curve than the one it is drawn over.
+            GuessedRightOutcome::FeeForever { fee_seconds }
+                if model.planner_phase(state.race.step) != PlannerPhase::Settled =>
+            {
+                format!("settles flat at {fee_seconds:.2} s, and stays there")
+            }
             GuessedRightOutcome::FeeForever { fee_seconds } => {
                 format!("flat at {fee_seconds:.2} s from here, forever")
             }
@@ -1278,6 +1283,20 @@ fn lane_verdict(state: &GuessedLaneState) -> String {
             guessed_wrong_outcome(model).gap_gain_ms_per_step
         ),
         GuessedLane::Right => match guessed_right_outcome(model) {
+            // **Phase-gated, because the settled sentence is false while the planner
+            // is still working.** "This gap has stopped moving" printed during the
+            // warm-up and the sampling rotation, when the drawn gap is visibly still
+            // opening - roughly nineteen seconds of wall clock after every restart at
+            // 1x, on a page whose entire job is not overstating what Blaze does.
+            GuessedRightOutcome::FeeForever { fee_seconds }
+                if model.planner_phase(step) != PlannerPhase::Settled =>
+            {
+                format!(
+                    "still measuring. Behind {} by {:.2} s so far, of an expected {fee_seconds:.2} s once the planner commits.",
+                    setting_name(arm),
+                    -gap
+                )
+            }
             GuessedRightOutcome::FeeForever { fee_seconds } => format!(
                 "behind {} by {fee_seconds:.2} s, which is the selection fee and nothing else. The settled rate matches yours exactly, so this gap has stopped moving.",
                 setting_name(arm)
@@ -1307,7 +1326,12 @@ fn draw_across_workloads(
     /// are comparable with the record rather than with a length chosen for this page.
     const QUOTED_STEPS: f64 = 1200.0;
 
-    crate::draw_letter_spaced_label::draw_letter_spaced_label(
+    // Bounded, not free-running. A letter-spaced run cannot wrap, so the wrong-hand
+    // lane's longer heading would paint straight over the card's edge in a narrow
+    // column. The height gate above happens to keep this block off screen at the floor
+    // size today, which is a coincidence of two independent numbers rather than a
+    // guarantee, and is not what should be holding a label inside its card.
+    draw_letter_spaced_label_bounded(
         ui,
         match state.lane {
             GuessedLane::Right => "THE SAME FEE, EVERY WORKLOAD",
@@ -1316,6 +1340,7 @@ fn draw_across_workloads(
         mono_bold(SIZE_MONO_TINY),
         DIM,
         em_spacing(SIZE_MONO_TINY, 0.14),
+        inner,
     );
     ui.add_space(5.0);
     let row_h = ui.painter().fonts_mut(|f| f.row_height(&mono(SIZE_MONO_TINY))).max(11.0) + 2.0;

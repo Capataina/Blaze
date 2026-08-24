@@ -117,7 +117,12 @@ pub fn snapshot(page: &str, size: Vec2, frames: usize, rail_hovered: bool) -> La
         collect(&clipped.shape, clipped.clip_rect, &mut texts, &mut rects);
     }
     merge_letter_spaced_runs(&mut texts);
-    let scrolls = !matches!(page, "lane" | "headline");
+    // The two guessed lanes are fixed-height cockpits like the headline lane, not
+    // scrolling documents. This flag is what gates the BOTTOM-edge law, so getting it
+    // wrong here does not produce a wrong answer - it silently produces no answer, and
+    // the exact page whose content is pinned to a vertical budget goes unchecked
+    // against the edge it is most likely to run past.
+    let scrolls = !matches!(page, "lane" | "headline" | "guessed-right" | "guessed-wrong");
     LayoutSnapshot { page: page.to_string(), viewport, texts, rects, scrolls, repaint_delay }
 }
 
@@ -788,6 +793,55 @@ fn short(text: &str) -> String {
 pub fn click_and_report_transport(at: Pos2, size: Vec2) -> (bool, f64) {
     let (_, transport) = click_and_report(("lane", at, size));
     transport
+}
+
+/// A snapshot taken with the pointer held at `at` for the whole run.
+///
+/// [`snapshot`] feeds no input events at all, so anything a page draws only under a
+/// pointer is invisible to it - which for the guessed lanes is the entire hover
+/// readout, the one part of those charts a viewer interacts with. The click helper
+/// below already proved synthetic pointer events reach the real widget tree; this is
+/// the same machinery held still instead of pressed.
+#[cfg(test)]
+pub fn snapshot_hovering(page: &str, size: Vec2, frames: usize, at: Pos2) -> LayoutSnapshot {
+    let ctx = Context::default();
+    design_tokens::install(&ctx);
+    let mut app = BlazeApp::new(&ctx, true);
+    assert!(app.show_page(page), "unknown page {page:?}");
+    let viewport = Rect::from_min_size(Pos2::ZERO, size);
+    let mut output: Option<egui::FullOutput> = None;
+    for _ in 0..frames.max(2) {
+        app.set_rail_hovered(false);
+        if let Some(mut previous) = output.take() {
+            previous.textures_delta.clear();
+        }
+        output = Some(ctx.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                // Re-sent every frame: egui tracks the pointer's latest position, and a
+                // single move on frame one is stale by the frame the readout is drawn.
+                events: vec![egui::Event::PointerMoved(at)],
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        ));
+    }
+    let mut texts = Vec::new();
+    let mut rects = Vec::new();
+    let mut output = output.expect("at least one frame ran");
+    output.textures_delta.clear();
+    for clipped in output.shapes {
+        collect(&clipped.shape, clipped.clip_rect, &mut texts, &mut rects);
+    }
+    merge_letter_spaced_runs(&mut texts);
+    LayoutSnapshot {
+        page: page.to_string(),
+        viewport,
+        texts,
+        rects,
+        scrolls: false,
+        repaint_delay: std::time::Duration::MAX,
+    }
 }
 
 #[cfg(test)]
@@ -1494,6 +1548,37 @@ mod tests {
             right.find("selection fee and nothing else").is_some(),
             "the guessed-right footer should name the fee as the whole of the loss"
         );
+    }
+
+    /// The hover readout exists only while a pointer is over a chart, so no ordinary
+    /// snapshot can see it and it was the one interactive part of these pages with no
+    /// verification at all. Held over the middle of the cumulative chart, it must name
+    /// the step, both arms, and the gap between them.
+    #[test]
+    fn hovering_a_guessed_lanes_chart_reveals_the_values_under_the_pointer() {
+        for page in ["guessed-right", "guessed-wrong"] {
+            let plain = snapshot(page, Vec2::new(1440.0, 920.0), 4, false);
+            assert!(
+                plain.find("gap  ").is_none(),
+                "{page} draws its hover readout with no pointer over it"
+            );
+            let hovered =
+                snapshot_hovering(page, Vec2::new(1440.0, 920.0), 4, Pos2::new(560.0, 520.0));
+            for required in ["step ", "gap  ", "blaze  "] {
+                assert!(
+                    hovered.find(required).is_some(),
+                    "{page} revealed no {required:?} under the pointer; the readout \
+                     strings present were {:?}",
+                    hovered
+                        .texts
+                        .iter()
+                        .map(|t| t.text.as_str())
+                        .filter(|t| t.contains("s") && t.len() < 24)
+                        .take(8)
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
     }
 
     /// The two lanes must be visibly opposite. The right-hand lane's badge says the
