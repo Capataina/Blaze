@@ -434,7 +434,7 @@ fn verdict_column(
             ui.label(egui::RichText::new(title).font(display_medium(15.0)).color(colour));
             ui.add_space(10.0);
             for (i, case) in cases.iter().enumerate() {
-                let reveal = reveal_at(time, i);
+                let reveal = badge_opacity_at(time, i);
                 // The stagger is an opacity ramp rather than a layout change: every row
                 // occupies its final height from the first frame, so nothing below moves
                 // as the entries arrive and the card never resizes mid-animation. The
@@ -455,23 +455,45 @@ fn verdict_column(
     });
 }
 
-/// How far one staggered entry has arrived, in `0..=1`.
+/// How visible one badge entry is right now, in `0..=1`.
 ///
-/// A pure function of the clock, like everything else that moves on this page, so a
-/// frozen frame under reduced motion is a finished column rather than a half-faded one:
-/// at `t = 0` every entry is already fully arrived, and the reveal only plays forward
-/// from a clock that is actually running.
-fn reveal_at(time: f64, index: usize) -> f32 {
+/// **Two motions, and the second is the one anybody actually sees.** The first is a
+/// staggered reveal: each entry rises in shortly after the one above it. On its own
+/// that was a defect dressed as an animation, because `time` here is the app's absolute
+/// clock rather than a per-page one, so the reveal runs once in the first half second
+/// of the process and never again. The ignition overlay covers the whole window for
+/// 3.4 seconds. The reveal had therefore finished, in full, behind a curtain, every
+/// time.
+///
+/// So the entries also breathe: a slow opacity cycle, phase-staggered down the column,
+/// which is visible whenever the page is. It is deliberately shallow. These badges sit
+/// beside a paragraph each and are read, not watched, and anything deeper than this
+/// reads as a fault rather than as life.
+///
+/// A pure function of the clock like everything else that moves on this page, and
+/// exactly `1.0` at `t = 0`, so a frozen frame under reduced motion is a finished
+/// column at full strength rather than a half-faded one caught mid-cycle.
+fn badge_opacity_at(time: f64, index: usize) -> f32 {
     if time <= 0.0 {
         return 1.0;
     }
     const STAGGER: f64 = 0.12;
     const RISE: f64 = 0.45;
+    const BREATHE_SECONDS: f64 = 3.6;
+    const BREATHE_PHASE: f64 = 0.22;
+    const BREATHE_DEPTH: f32 = 0.12;
+
     let since = time - index as f64 * STAGGER;
     if since <= 0.0 {
         return 0.0;
     }
-    ease(REVEAL_EASING, (since / RISE).min(1.0) as f32)
+    let revealed = ease(REVEAL_EASING, (since / RISE).min(1.0) as f32);
+
+    let turns = time / BREATHE_SECONDS - index as f64 * BREATHE_PHASE;
+    // Starts at the top of the cycle, so the badge is at full strength the moment it
+    // has finished arriving rather than dipping immediately.
+    let breathe = 1.0 - BREATHE_DEPTH * (0.5 - 0.5 * (turns * std::f64::consts::TAU).cos() as f32);
+    revealed * breathe
 }
 
 const REVEAL_EASING: (f32, f32, f32, f32) = (0.2, 0.0, 0.2, 1.0);
@@ -818,13 +840,48 @@ mod tests {
         // trap this crate has already walked into once: still the decoration, never the
         // content.
         for index in 0..3 {
-            assert_eq!(reveal_at(0.0, index), 1.0, "entry {index} is invisible when frozen");
+            assert_eq!(
+                badge_opacity_at(0.0, index),
+                1.0,
+                "entry {index} is invisible when frozen"
+            );
         }
-        // From a running clock it genuinely staggers, and every entry finishes.
-        assert!(reveal_at(0.05, 0) > reveal_at(0.05, 2), "the entries are not staggered");
+        // From a running clock it genuinely staggers.
+        assert!(
+            badge_opacity_at(0.05, 0) > badge_opacity_at(0.05, 2),
+            "the entries are not staggered"
+        );
+        // And every entry stays legible for ever after, never fading toward invisible.
         for index in 0..3 {
-            assert_eq!(reveal_at(5.0, index), 1.0, "entry {index} never finished arriving");
+            for i in 0..400 {
+                let o = badge_opacity_at(5.0 + f64::from(i) * 0.05, index);
+                assert!(
+                    (0.85..=1.0).contains(&o),
+                    "entry {index} reached opacity {o}, which is either invisible or over full"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn the_badges_keep_moving_after_the_ignition_overlay_has_cleared() {
+        // The defect this pins was in the first version of this animation and was
+        // invisible in exactly the way that matters: the staggered reveal keys off the
+        // app's absolute clock, so it ran once, in the first half second of the process,
+        // underneath an ignition overlay that covers the whole window for 3.4 seconds.
+        // The reveal was real, correct, tested, and had never once been seen. Anything
+        // that only moves before the curtain lifts is decoration nobody is shown.
+        let ignition_clears = 3.4;
+        let samples: Vec<f32> = (0..200)
+            .map(|i| badge_opacity_at(ignition_clears + f64::from(i) * 0.05, 0))
+            .collect();
+        let low = samples.iter().cloned().fold(f32::MAX, f32::min);
+        let high = samples.iter().cloned().fold(f32::MIN, f32::max);
+        assert!(
+            high - low > 0.05,
+            "the badges are static once the page is actually visible: opacity stayed \
+             between {low} and {high}"
+        );
     }
 
     #[test]
