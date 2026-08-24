@@ -170,7 +170,7 @@ chain          b512 w4096 d48          +1525.69%  full fusion         —   14.3
 cnn            b64 w64 c32 d3             +141%   full fusion         —        —      —   FULL (cited)
 se             32×32×32×32 d4            +6.95%   full fusion         —    0.67%    10×   FULL  both axes
 gn             32×32×64×64 d4 g8         +6.54%   full fusion         —    0.84%   7.8×   FULL  both axes
-dws            32×64×64×64 c64 d6       +10.23%   full fusion         —    3.93%   2.6×   FULL
+dws            32×64×64×64 c64 d6       +10.58%   full fusion         —    0.31%    34×   FULL  confirmed
 dws            32×64×64×64 c65 d6        +7.75%   full fusion         —    2.10%   3.7×   FULL
 mlp    w1024   b256 d8 e4                 +5.83%  full fusion         —    1.05%   5.6×   FULL
 mlp    w1025   b256 d8 e4                −16.94%  no fusion     −16.94%    1.21%  14.1×   NONE
@@ -201,7 +201,17 @@ Neither has an interior optimum on either axis, which is what licenses calling t
 
 **The band is a function of workload size, and that governs which shapes can decide anything.** Per-sample dispersion is roughly fixed while the quantity being measured is not, so the same GroupNorm tower measured ±3.04% at 15.8 ms and ±0.84% at 166.6 ms. A workload under ~50 ms cannot resolve the 4% effects this project exists to find. Size the shape up before concluding a null.
 
-**Contention is part of provenance.** The chain row's ±14.33% band was taken while another agent was compiling on the same machine; it is quoted anyway because its effect is +1525%, which no plausible contention touches. Every row whose decision turns on a margin under about 5% was taken with the machine otherwise idle.
+**Contention is part of provenance, and it moves the band rather than the medians.** The `dws` row was measured twice, identically, once while another agent was compiling on the same machine and once with the machine idle:
+
+```
+              median (full)   median (unfused)   band     fusion worth   SNR
+contended        253.462 ms         279.385 ms   3.93%         +10.23%   2.6×
+idle             252.698 ms         279.441 ms   0.31%         +10.58%    34×
+```
+
+The medians agree to within 0.3%. The **band collapsed by 13×**, which is the whole effect — and it is why the same verdict was a marginal call in one run and decisive in the other. A contended run does not produce wrong numbers, it produces numbers that cannot decide anything at the scale this project works at, and the failure is silent because the medians look perfectly reasonable.
+
+The chain row's ±14.33% band is contended and is quoted anyway, because its effect is +1525% and no plausible contention reaches that. Every row whose decision turns on a margin under about 5% was taken with the machine otherwise idle, and `dws` is marked *confirmed* because it was taken both ways and agreed.
 
 ## Planned work
 

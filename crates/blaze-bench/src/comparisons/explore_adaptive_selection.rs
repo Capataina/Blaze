@@ -11,7 +11,7 @@
 //!   CNN                           fully fused, unfused +141%
 //!   squeeze-excitation            fully fused, unfused +6.95%
 //!   group-norm tower              fully fused, unfused +6.54%
-//!   depthwise-separable           fully fused, unfused +10.23%
+//!   depthwise-separable           fully fused, unfused +10.58%
 //! ```
 //!
 //! The first four are v1's hand measurements. The last three arrived with the
@@ -43,7 +43,7 @@ pub struct ExpectedOutcome {
     pub note: &'static str,
 }
 
-/// The four conclusions, with the shapes they were measured at.
+/// Every classified conclusion, with the shape it was measured at.
 pub fn known_conclusions() -> Vec<ExpectedOutcome> {
     vec![
         ExpectedOutcome {
@@ -136,7 +136,7 @@ pub fn known_conclusions() -> Vec<ExpectedOutcome> {
                 ..Default::default()
             },
             expected_kind: "full fusion",
-            note: "fusion worth 10.23% (band 3.93%); the one candidate that \
+            note: "fusion worth 10.58% (band 0.31%); the one candidate that \
                    landed where the research packet predicted",
         },
     ]
