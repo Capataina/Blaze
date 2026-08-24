@@ -1,15 +1,27 @@
 //! Branch 3 — Blaze alone.
 //!
 //! No stock Burn here. This branch runs the planner across architectures and
-//! reports what it chose and why. It is where the four hand-measured
-//! conclusions have to reproduce:
+//! reports what it chose and why. It is where every classified conclusion has
+//! to reproduce:
 //!
 //! ```text
 //!   attention (b8 s256 d256 ×4)   intermediate, veto b4+b5, −4.2% vs Burn
 //!   residual MLP @ width 1025     unfused, −19% vs Burn
 //!   elementwise chain             fully fused, unfused +1411%
 //!   CNN                           fully fused, unfused +141%
+//!   squeeze-excitation            fully fused, unfused +6.95%
+//!   group-norm tower              fully fused, unfused +6.54%
+//!   depthwise-separable           fully fused, unfused +10.23%
 //! ```
+//!
+//! The first four are v1's hand measurements. The last three arrived with the
+//! 2026-08-24 classification sweep and were taken through this branch, so a
+//! disagreement on one of those cannot be a hand-run error — it is drift in
+//! the rig or in Burn, which is a narrower and more alarming diagnosis.
+//!
+//! `gemm_epilogue` is deliberately absent. It was measured twice and neither
+//! shape produced a settled category, and an entry here is a verdict this
+//! branch will fail somebody over.
 //!
 //! A mismatch means either the hand-run results were wrong or the planner has a
 //! bug, and both are worth knowing. This branch therefore states the expected
@@ -80,6 +92,52 @@ pub fn known_conclusions() -> Vec<ExpectedOutcome> {
             },
             expected_kind: "full fusion",
             note: "hand-measured: fusion worth 141%; Burn accepts ZERO merges here",
+        },
+        // The three added by the 2026-08-24 classification sweep. Unlike the
+        // four above these were never measured by hand — they were measured
+        // through this very branch, so a disagreement here means drift in the
+        // rig rather than a hand run being wrong.
+        //
+        // All three were built as candidates for OTHER categories and landed
+        // in full fusion, which is why their notes record the prediction that
+        // failed alongside the verdict: an expectation with no memory of what
+        // it replaced invites the same candidate being proposed again.
+        ExpectedOutcome {
+            architecture: Architecture::SqueezeExcitation,
+            config: WorkloadConfig {
+                width: 32,
+                depth: 4,
+                channels: 32,
+                ..Default::default()
+            },
+            expected_kind: "full fusion",
+            note: "fusion worth 6.95% (band 0.67%); built as an INTERMEDIATE \
+                   candidate and falsified on both axes",
+        },
+        ExpectedOutcome {
+            architecture: Architecture::GroupNormTower,
+            config: WorkloadConfig {
+                width: 64,
+                depth: 4,
+                channels: 32,
+                groups: 8,
+                ..Default::default()
+            },
+            expected_kind: "full fusion",
+            note: "fusion worth 6.54% (band 0.84%); the losing intermediate sat \
+                   at +0.04%, which is flat rather than merely unproven",
+        },
+        ExpectedOutcome {
+            architecture: Architecture::DepthwiseSeparable,
+            config: WorkloadConfig {
+                width: 64,
+                depth: 6,
+                channels: 64,
+                ..Default::default()
+            },
+            expected_kind: "full fusion",
+            note: "fusion worth 10.23% (band 3.93%); the one candidate that \
+                   landed where the research packet predicted",
         },
     ]
 }

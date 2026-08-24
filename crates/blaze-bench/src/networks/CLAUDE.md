@@ -55,43 +55,58 @@ networks/
 │  └─ define_convolutional_network.rs         conv3×3 → relu → pool2, ×depth. The
 │                                             family carrying Burn's literal
 │                                             `TODO: proper score calculation`
-├─ squeeze_excitation/  BUILT, NOT CLASSIFIED — reduce-then-broadcast with no
-│  │                    matmul anywhere in it
+├─ squeeze_excitation/  CLASSIFIED FULL FUSION — reduce-then-broadcast with no
+│  │                    matmul anywhere in it. Built as an INTERMEDIATE
+│  │                    candidate; measurement said otherwise, on both axes
 │  ├─ mod.rs                                  family doc + re-exports
 │  └─ define_squeeze_excitation_block.rs      MBConv: expand 1×1 → depthwise 3×3 →
 │                                             global avg pool → FC → sigmoid →
 │                                             channel scale → project 1×1 +
 │                                             residual, ×depth
-├─ group_norm/      BUILT, NOT CLASSIFIED — two chained reductions per block
+├─ group_norm/      CLASSIFIED FULL FUSION — two chained reductions per block.
+│  │                Also built as an INTERMEDIATE candidate, and also not one
 │  ├─ mod.rs                                  family doc + re-exports
 │  └─ define_group_norm_tower.rs              conv3×3 → hand-rolled group
 │                                             statistics (mean, then variance of
 │                                             the centred tensor) → broadcast
 │                                             normalise → scale/shift → relu +
 │                                             residual, ×depth
-├─ gemm_epilogue/   BUILT, NOT CLASSIFIED — matmul-dominated, almost no legal
-│  │                partition space
+├─ gemm_epilogue/   UNCLASSIFIABLE so far — matmul-dominated, almost no legal
+│  │                partition space. It reproduced the original workload's
+│  │                DEFECT rather than its result: fusion is worth less than
+│  │                the noise band, so nothing measured through it settles
 │  ├─ mod.rs                                  family doc + re-exports
 │  └─ define_gemm_epilogue_stack.rs           matmul → relu ×depth → matmul, a
 │                                             reconstruction of the ORIGINAL
 │                                             five-op MLP this project started
 │                                             with, at the shape that produced
 │                                             the reproduced 21.5% unfused win
-└─ depthwise_separable/  BUILT, NOT CLASSIFIED — two memory-bound conv stages,
-   │                     nothing compute-bound between them
+└─ depthwise_separable/  CLASSIFIED FULL FUSION — two memory-bound conv stages,
+   │                     nothing compute-bound between them. The one candidate
+   │                     that landed exactly where the packet predicted
    ├─ mod.rs                                  family doc + re-exports
    └─ define_depthwise_separable_stack.rs     MobileNet-style: depthwise 3×3
                                               (groups = channels) → pointwise
                                               1×1 → relu, ×depth, no residual
 ```
 
-**The last four are candidates, not members of the result matrix.** `squeeze_excitation/` and `group_norm/` were built on 2026-08-24 from the research packet's two strongest *intermediate wins* leads. `gemm_epilogue/` and `depthwise_separable/` were built the same day from the packet's top *no fusion wins* and *full fusion wins* leads respectively, to bring those two rows of the 4/4/4 matrix from one member each to two. All four have been smoke-tested only: they run on both arms and produce finite outputs. No fusion measurement has been taken on any of them, so none has a category. Nothing about them belongs in the root `CLAUDE.md`'s result matrix until it does.
+**The last four were built as candidates on 2026-08-24 and classified the same day.** `squeeze_excitation/` and `group_norm/` came from the research packet's two strongest *intermediate wins* leads; `gemm_epilogue/` and `depthwise_separable/` from its top *no fusion wins* and *full fusion wins* leads. Three now carry a measured category and one does not, and the split between those two groups is the interesting part rather than a bookkeeping detail — see *what the four candidates actually posed* below. The numbers behind every verdict live in `../../CLAUDE.md`'s classification table, which owns them.
 
 **`define_multi_layer_perceptron.rs` no longer exists.** It was renamed to `mlp/define_residual_feedforward_stack.rs` when the flat file list became one subfolder per family; anything still pointing at the old name is stale.
 
 ## Current state — 2026-08-24
 
-**Eight architectures exist; four are classified.** The four originals below have a measured fusion category each. `squeeze_excitation/` and `group_norm/` were added on 2026-08-24 as candidates for the *intermediate wins* row; `gemm_epilogue/` and `depthwise_separable/` were added the same day as the second members of the *no fusion wins* and *full fusion wins* rows. All four additions are built and smoke-tested only — they run on both arms with finite outputs, and nothing further is known about any of them.
+**Eight architectures exist; seven are classified.** The four originals each carry a measured fusion category. Of the four added on 2026-08-24, three were classified the same day — `squeeze_excitation/`, `group_norm/` and `depthwise_separable/` all land in **full fusion** — and `gemm_epilogue/` remains unclassifiable at both shapes tried, for a reason that is itself a result rather than an absence of one.
+
+The classification sweep is what turned candidates into members, and it moved the 4/4/4 matrix unevenly:
+
+```
+full fusion    chain · cnn · se · gn · dws · mlp@1024        6 members — OVER-FULL
+no fusion      mlp@1025 · mlp@2049                           1 architecture, 2 shapes
+intermediate   attention  (gemm_epilogue provisional only)   1 architecture
+```
+
+**The two thin columns did not fill, and the reason is the same one in both.** Every architecture that produced a settled non-full-fusion verdict did so through an *alignment* mechanism (the MLP's odd width) or a *reduction-boundary* mechanism (attention's softmax). Nothing added on 2026-08-24 posed either. Three of the four posed a reduce-then-broadcast boundary that Burn simply does not offer a merge decision at — see below — and the fourth posed a fusion envelope too small to measure inside.
 
 The four classified ones run on Metal, and all eight are driven by both arms — `blaze-bench` (patched Burn) and `blaze-baseline` (pristine Burn), which shares this folder **by source** via `#[path]` rather than as a crate dependency. A network is selected at runtime with `BLAZE_NETWORK`, verified against `mod.rs`'s `Architecture::parse` and `main.rs:106`:
 
@@ -121,8 +136,8 @@ The operator-fusion literature names mechanisms by which *partial* fusion can be
 | **Register pressure** — each fused op extends the lifetime of inputs, temporaries and partial sums until values spill to local memory | fusing more helps until it suddenly doesn't | `elementwise/` | Mechanism confirmed on this hardware — Apple Tech Talk 111373, quoted in the packet: "The GPU lowers occupancy to keep registers on chip… excessive eviction and data thrashing" |
 | **Reduce-then-broadcast** — a reduction cannot emit its first output until it has consumed its last input, so fusing across it forces the whole intermediate to stay live | the hardest legal fusion boundary is exactly where the cost turns over | `attention/` | Medium — AStitch (ASPLOS '22) names this as one of two patterns compilers mishandle. See the caveat below |
 | **Layout and data movement** — relayout cost depends on size and alignment, which a constant score cannot see | Burn scores this path as a literal `100` | `convolutional/` | Medium — the `TODO: proper score calculation` is in Burn's own tree; TensorRT#4677 reports the forced-transpose cost externally |
-| **Reduce-then-broadcast, without a matmul** — a global spatial pool collapses `[b,c,h,w]` to `[b,c,1,1]`, and the excite multiplies it straight back out | tests whether attention's interior optimum is a property of *attention* or of the *boundary*; if the mechanism is real it must reproduce in a graph made of convolutions | `squeeze_excitation/` | **Speculative, mechanistically strong** — the packet's own grade. Inference from this project's attention result plus AStitch's taxonomy; no paper measuring SE fusion partitions was found either way, so measuring it here would itself be a small novel result |
-| **Two chained reductions** — normalisation statistics reduce, broadcast, then reduce again over the broadcast output | AStitch says compilers fail this in *both* directions — redundant recompute or refusal to fuse — which is a claim that neither endpoint is right | `group_norm/` | Medium — AStitch (ASPLOS '22) names the pattern. Inherits the caveat below: it is evidence the diagnosed problem is real, not that measurement is the fix |
+| **Reduce-then-broadcast, without a matmul** — a global spatial pool collapses `[b,c,h,w]` to `[b,c,1,1]`, and the excite multiplies it straight back out | tests whether attention's interior optimum is a property of *attention* or of the *boundary*; if the mechanism is real it must reproduce in a graph made of convolutions | `squeeze_excitation/` | **MEASURED AND FALSIFIED, 2026-08-24.** The packet graded it speculative-but-mechanistically-strong and predicted an interior optimum. Full fusion won, on both axes. The prediction was the reasonable one and it was wrong, which is the small novel result the packet said measuring it would produce — just with the opposite sign |
+| **Two chained reductions** — normalisation statistics reduce, broadcast, then reduce again over the broadcast output | AStitch says compilers fail this in *both* directions — redundant recompute or refusal to fuse — which is a claim that neither endpoint is right | `group_norm/` | **MEASURED AND FALSIFIED, 2026-08-24.** AStitch (ASPLOS '22) names the pattern and the packet graded it Medium. Full fusion won, on both axes, at a well-resolved shape — the losing intermediate sat at +0.04% against a ±0.84% band, which is flat rather than merely unproven. AStitch's caveat now bites harder than it read on paper: it is evidence the *diagnosed problem* is real, and this measurement is evidence the problem does not surface as a partition choice **in Burn**, whatever it does in the compiler AStitch studied |
 
 ### The mechanism claim that was killed, and why it is recorded rather than deleted
 
@@ -158,6 +173,29 @@ The mechanisms table above is about the *intermediate wins* row and the reduce-t
 
 Both are smoke-tested only, exactly like `squeeze_excitation/` and `group_norm/`: they build in both arms, produce finite output on a repeated forward pass, and nothing about them belongs in the result matrix until a fusion measurement is taken.
 
+## What the four candidates actually posed, once measured
+
+The classification sweep of 2026-08-24 is the first time this folder's *predictions* were graded rather than its networks merely run, and three of the four predictions were wrong. The pattern in how they were wrong is worth more than any single verdict.
+
+**Burn does not offer a merge decision at a reduce-then-broadcast boundary in a convolutional graph.** This is the finding that explains both falsifications at once, and it is a fact about the framework rather than about the hardware. Discovered cut points, from the planner's own instrumented runs:
+
+```
+attention              5-8 cut points    the interior optimum lives here
+residual MLP           2 cut points      the alignment cliff lives here
+squeeze-excitation     1 cut point       at depths 2, 4 AND 6 — it does not grow
+group-norm tower       1 cut point
+depthwise-separable    1 cut point
+CNN                    0 cut points      recorded earlier; the original instance
+```
+
+A merge-axis sweep on a one-cut graph compares two plans. It is not a search that came back empty, it is a search with almost nowhere to go — and it will report "the framework's own plan held" in exactly the tone it would use after exhausting a large space. So the reduce-then-broadcast mechanism was never really put to the question on the merge axis: attention's softmax sits between two matmuls and Burn forms separable blocks around it, while SE's global pool sits inside a run of convolutions that Burn fuses into essentially one block regardless.
+
+That is why both were re-run on the **ops-per-kernel axis**, where the register-pressure mechanism actually lives and where a one-cut graph still has a real space. Both were monotonic: uncapped fastest, every cap slower, no interior optimum. Only after both axes agreed was either called full fusion. `../../../../scripts/sweep-ops-per-kernel.sh` is the driver, and its commit body carries why that axis needs a script rather than a branch.
+
+**`gemm_epilogue/` reproduced the original workload's defect rather than its result, and that is the honest reading.** It was built to recover this project's 21.5% unfused win by reconstructing the deleted five-operation MLP at the shape that produced it. At that shape the whole workload runs in 3.5 ms and the per-sample band is ±10%, so fusion's own worth (+9.62%) sits inside the noise — the workload cannot answer any question, which is precisely the diagnosis that got the original retired as a calibration instrument in the first place. Scaled up to `b1024 × w2048 × d8` it produced an apparent 5.46% intermediate win, reproduced at 7.56% with the same winning cut, and **it is recorded as provisional rather than as a member** because the fusion envelope is still inside the band at that shape and the signal-to-noise never exceeded 1.1×. Three wins at 1.2–1.8% have already evaporated on reproduction in this project; a 1.1× result is not evidence, however tidily it prints.
+
+**The width-parity finding does not generalise to convolutions.** The MLP flips category on one unit of width, so the obvious question was whether any architecture does. Depthwise-separable at 65 channels behaves like 64 — full fusion wins either way, +7.75% against +10.23%. So the effect is not a universal alignment law and must not be written up as one; what survives is the narrower and still-novel claim, that a matmul-dominated residual stack does it on the matmul's inner dimension.
+
 ## The trap that produced this folder's design
 
 **The first MLP was too small to answer the question, and it took a measurement to notice.**
@@ -192,10 +230,11 @@ Consumed by `blaze-bench` (the measurement rig, patched Burn) and by `blaze-base
 
 ## Planned work
 
-- **✓ BUILT — the two intermediate-category candidates from the 2026-08-24 packet.** `squeeze_excitation/` and `group_norm/` exist, compile in both arms, and pass the smoke gate. **What remains is the classification run**: neither has been measured, so neither has a fusion category, and the 4/4/4 matrix's *intermediate* row still has exactly one member (attention). The measurement is deliberately scheduled separately, to keep GPU timings clean of a build session.
-- **✓ BUILT — the two endpoint-category candidates from the 2026-08-24 packet.** `gemm_epilogue/` and `depthwise_separable/` exist, compile in both arms, and pass the smoke gate (`SMOKE arch=gemm passes=20 values=4096 finite=true min=-0.309688 max=0.290293`, `SMOKE arch=dws passes=20 values=1048576 finite=true min=0.000000 max=0.340140`). **What remains is the classification run**: neither has been measured through this file's definition, so neither has a fusion category yet, and the 4/4/4 matrix's *no fusion wins* and *full fusion wins* rows still have exactly one measured member each (the elementwise chain and the CNN respectively) despite now having two candidates each. `gemm_epilogue/`'s default shape reproduces the original 21.5% experiment's exact dimensions, so its classification run is a re-measurement against a stable definition rather than a first look.
-- **Shape the classification runs explicitly; do not accept the defaults.** The shared `WorkloadConfig` defaults are sized for the MLP's 2-D tensors, so the clamped 4-D shape a bare run produces is `[32×32×64×64] ×6` — around 380 ms per SE forward pass against attention's ~8.6 ms, which makes a selection sweep roughly forty times more expensive than it needs to be. Passing `BLAZE_WIDTH=32 BLAZE_DEPTH=4` brings SE to ~190 ms and the GroupNorm tower to ~31 ms. Those figures are wall-clock observations from an unwarmed smoke run, not measurements, and must not be quoted as timings.
-- **SE is the expensive one, and the depthwise convolution is the suspect.** At an identical shape the GroupNorm tower runs roughly 6× faster than the SE stack, whose only structurally unusual operation is a `groups = channels` convolution. Whether Metal has a slow path for grouped convolution is unverified and worth one measurement before the shape is tuned around it — the alternative reading is simply that the inverted bottleneck does more arithmetic.
+- **✓ CLASSIFIED — all four 2026-08-24 candidates were measured the same day.** `squeeze_excitation/`, `group_norm/` and `depthwise_separable/` are **full fusion**, the first two confirmed on both axes; `gemm_epilogue/` is **unclassifiable** at both shapes tried. The verdicts and what they cost the packet's predictions are in *what the four candidates actually posed* above; the numbers are in `../../CLAUDE.md`'s classification table.
+- **The two thin columns are still thin, and no candidate in the packet obviously fills them.** *No fusion wins* holds one architecture measured at two odd widths, and *intermediate wins* holds one. What the sweep established is that the packet's reduce-then-broadcast leads are spent: three of them are now measured full-fusion, so a fourth graph built on the same mechanism is predicted to land the same way and is not worth the build. The mechanisms with a demonstrated flip in this repository are **alignment** (the MLP's odd width) and **a reduction between two matmuls** (attention's softmax), and the next candidates should pose one of those in a graph that is not an MLP and not attention — not another convolutional pool-and-scale.
+- **A shape whose fusion envelope is inside its own noise band is unclassifiable, and must be reported that way rather than as full fusion.** `gemm_epilogue/` at `b1024 × w512 × d2` produced exactly this: fusion worth +9.62% against a ±10.25% band. The report renders a no-winner outcome as "the framework's own plan held", which reads identically to a settled full-fusion verdict, so the distinction has to be drawn by whoever reads it. Check the unfused row against the band **before** reading the verdict line.
+- **Shape the classification runs explicitly; do not accept the defaults.** The shared `WorkloadConfig` defaults are sized for the MLP's 2-D tensors, so the clamped 4-D shape a bare run produces is `[32×32×64×64] ×6`. There is a second reason beyond cost, learned on the GroupNorm tower: **band quality tracks workload size**, because per-sample dispersion is roughly fixed while the measured quantity is not. The same tower measured ±3.04% at `[32×32×32×32] ×2` (15.8 ms) and ±0.84% at `[32×32×64×64] ×4` (166.6 ms). A shape under ~50 ms cannot resolve the 4% effects this project exists to find, so sizing up is a correctness requirement rather than a nicety.
+- **SE is the expensive one, and the depthwise convolution is the suspect.** At an identical shape the GroupNorm tower runs roughly 6× faster than the SE stack, whose only structurally unusual operation is a `groups = channels` convolution. Whether Metal has a slow path for grouped convolution is unverified and worth one measurement before the shape is tuned around it — the alternative reading is simply that the inverted bottleneck does more arithmetic. **A partial answer arrived with `depthwise_separable/`**, which is also `groups = channels` and runs 253 ms at `[32×64×64×64] ×6`, so grouped convolution is not obviously pathological; the inverted bottleneck reading gained ground without being settled.
 - **Three source-file doc comments still carry the killed GNN claim, and this folder cannot fix them** — they are code, and a documentation sweep does not edit code. Recorded here at execution granularity for whoever owns that change:
   - `attention/define_attention_block.rs:1-10` — opens "the architecture the literature names as degrading under *full* fusion" and then states the GCN/GraphSAGE claim outright as its "Why this specific shape" justification.
   - `attention/mod.rs:3-5` — repeats "the architecture the operator-fusion literature names as degrading under full fusion".

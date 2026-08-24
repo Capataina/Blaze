@@ -58,7 +58,7 @@ smoke       does this architecture run, and are its outputs numbers? No planner,
 
 **`smoke` exists because timing does not check correctness.** A forward pass returning nothing but NaN produces a respectable median and a tight band, and every other branch here would report it as healthy. The smoke branch reads the output back to the host, inspects every value, and exits non-zero naming the first offender — which is the only cheap way to tell a new network apart from a broken one. Its wall-clock numbers are not measurements and must never be quoted as such.
 
-`selection` deliberately covers four architectures rather than six: it reproduces conclusions v1 measured by hand, and only four have been measured. An unclassified architecture appearing there would assert a result nobody has taken.
+`selection` covered four architectures for as long as only four had been measured — an unclassified architecture appearing there would assert a result nobody had taken. The 2026-08-24 classification sweep measured four more, and `known_conclusions()` grew to match: `se`, `gn` and `dws` joined as full-fusion members, each with the shape it was measured at. `gemm` did **not** join, because it has no settled category and the branch's whole contract is that every entry carries a verdict someone can be held to.
 
 `adaptive` only engages the planner if `burn.toml` carries `planner = "adaptive"` under `[fusion]`; without it the loop still runs, on Burn's own plan, and the binary says so rather than silently reporting a static run as an adaptive one.
 
@@ -152,11 +152,61 @@ Version 0.2.1. Builds and runs on Apple M5 / Metal against `vendor/burn-blaze` (
 
 All five branches run. Branch 3 is the rig-local validation that matters: driving `blaze-core` across the four architectures, **all four of v1's hand-measured conclusions reproduce through the planner** (`979e021`) — which is simultaneously evidence the planner works and evidence the hand runs were right, since a disagreement would have implicated one of them.
 
-**The result numbers themselves live in the root `CLAUDE.md`'s decision record, which owns them.** They are not restated here: a second copy is a liability, because the next correction lands in one and silently falsifies the other. What is local to this rig is the above — how it runs, what it measures, and what it enforces.
+**The headline result numbers live in the root `CLAUDE.md`'s decision record, which owns them.** They are not restated here: a second copy is a liability, because the next correction lands in one and silently falsifies the other. What is local to this rig is the above — how it runs, what it measures, and what it enforces.
+
+**The one exception is the per-architecture classification table below**, which this file owns because it is a property of the rig's workload set rather than a project result: it says what each architecture *is* once measured, and it is what tells the next person which shape to run and which not to bother with. The root file's result matrix owns the founding four-architecture argument and points here for the extension.
+
+## The classification table — every architecture, every measured shape
+
+Taken 2026-08-24 in one sweep, so the cells are comparable with each other rather than assembled from sessions months apart.
+
+**Provenance, common to every row.** Apple M5, macOS 26.5.2, rustc 1.96.0. Burn `0.22.0-pre.2` @ `2c06be35` + `patches/burn.patch`. `CUBECL_AUTOTUNE_LEVEL` unset (default bucketing). Instrument `BLAZE_BRANCH=single` — blaze-core's protocol in-process: cut points discovered by instrumenting a real run, the confirm gate proving each candidate genuinely differs before anything is timed, an equivalence fingerprint on every candidate, then 3 interleaved rounds with warm-up and sample counts derived per workload from a pilot. Band is **half the p5–p95 spread**, never min/max. *Fusion worth* is the unfused endpoint against Burn's own pick, so a positive number means refusing to fuse costs that much.
+
+```
+architecture   shape                     fusion    best plan      margin    band     SNR   verdict
+                                          worth                 vs Burn
+─────────────────────────────────────────────────────────────────────────────────────────────────
+chain          b512 w4096 d48          +1525.69%  full fusion         —   14.33%   106×   FULL
+cnn            b64 w64 c32 d3             +141%   full fusion         —        —      —   FULL (cited)
+se             32×32×32×32 d4            +6.95%   full fusion         —    0.67%    10×   FULL  both axes
+gn             32×32×64×64 d4 g8         +6.54%   full fusion         —    0.84%   7.8×   FULL  both axes
+dws            32×64×64×64 c64 d6       +10.23%   full fusion         —    3.93%   2.6×   FULL
+dws            32×64×64×64 c65 d6        +7.75%   full fusion         —    2.10%   3.7×   FULL
+mlp    w1024   b256 d8 e4                 +5.83%  full fusion         —    1.05%   5.6×   FULL
+mlp    w1025   b256 d8 e4                −16.94%  no fusion     −16.94%    1.21%  14.1×   NONE
+mlp    w2049   b256 d8 e4                 −5.19%  no fusion      −5.19%    1.17%   4.4×   NONE
+attention      b8 s256 d256 d4            +3.53%  intermediate   −4.22%    0.56%  7–17×   INTERMEDIATE (cited)
+gemm   small   b1024 w512 d2              +9.62%  none resolved       —   10.25%   0.9×   UNCLASSIFIABLE
+gemm   big     b1024 w2048 d8             +1.95%  [0 1][2]       −5.46%    4.91%   1.1×   PROVISIONAL
+gemm   big r2  same, 6 rounds             −0.25%  [0 1][2]       −7.56%    7.22%   1.0×   PROVISIONAL
+```
+
+Two rows are **cited rather than re-measured**, and are marked so: the CNN and attention cells come from the v1 gate work (`070744d` and the root record), which took them under this same protocol at greater length than a classification pass would. Re-running settled cells to refresh a timestamp would spend GPU time to learn nothing.
+
+**The ops-per-kernel axis, for the two architectures whose merge axis was too small to conclude from.** Cross-process, caps alternated round-robin with the order reversed on alternate rounds, median across 3 rounds, driven by `../../scripts/sweep-ops-per-kernel.sh`:
+
+```
+                uncapped      cap 2      cap 4      cap 8
+se  w32 d4 c32  100.432 ms    +2.73%     +2.06%     +2.51%     uncapped wins — monotonic
+gn  w64 d4 c32  167.111 ms    +3.27%     +2.60%     +4.33%     uncapped wins — monotonic
+```
+
+Neither has an interior optimum on either axis, which is what licenses calling them full fusion outright rather than "full fusion on the axis we searched".
+
+### How to read the three verdicts that are not a category
+
+- **UNCLASSIFIABLE** — fusion's own worth is inside the noise band, so no plan comparison on that shape means anything. `gemm` at `b1024 × w512 × d2` runs in 3.5 ms with a ±10.25% band; its +9.62% fusion worth is *smaller than its own measurement error*. The renderer reports the no-winner outcome as "the framework's own plan held", which is indistinguishable from a settled full-fusion verdict at a glance, so this distinction is drawn by the reader and by this table — never by the tool.
+- **PROVISIONAL** — a winner appeared but did not clear the bar. `gemm` at the larger shape produced 5.46% and then 7.56% on re-run, picking the *same* cut both times, which is genuinely suggestive; but the signal-to-noise never exceeded 1.1× and the fusion envelope is still inside the band. This project has already had three "wins" at 1.2–1.8% evaporate on reproduction, and a reproduced direction at 1.0× SNR is not a fourth data point, it is the same class of claim.
+- **both axes** — the merge axis alone was searched on a graph exposing one cut point, which is a comparison of two plans rather than a search. The verdict was only taken after the ops axis agreed.
+
+**The band is a function of workload size, and that governs which shapes can decide anything.** Per-sample dispersion is roughly fixed while the quantity being measured is not, so the same GroupNorm tower measured ±3.04% at 15.8 ms and ±0.84% at 166.6 ms. A workload under ~50 ms cannot resolve the 4% effects this project exists to find. Size the shape up before concluding a null.
+
+**Contention is part of provenance.** The chain row's ±14.33% band was taken while another agent was compiling on the same machine; it is quoted anyway because its effect is +1525%, which no plausible contention touches. Every row whose decision turns on a margin under about 5% was taken with the machine otherwise idle.
 
 ## Planned work
 
-- **Classify `se` and `gn`.** Both were built and smoke-tested on 2026-08-24 and neither has been measured, so the 4/4/4 matrix's *intermediate* row still has one member. The runs were deliberately not taken in the build session, to keep GPU timings clean. Pass explicit shapes rather than accepting the defaults — `networks/CLAUDE.md` carries the reason and the numbers — and add each to `known_conclusions()` only *after* it has a measured category, never before.
+- **✓ CLASSIFIED — `se`, `gn`, `dws` and `gemm` were all measured on 2026-08-24**, and three of the four now sit in `known_conclusions()`. The classification table above owns the numbers; `networks/CLAUDE.md` owns what the verdicts cost the research packet's predictions. What did **not** happen is the thing that motivated the sweep: the *intermediate* row still has one member, because all three reduce-then-broadcast candidates landed in full fusion.
+- **The `gemm` shape hunt, if the intermediate row is ever worth another attempt through it.** Two shapes were tried and neither classified: `b1024 w512 d2` has a fusion envelope inside its own band, and `b1024 w2048 d8` produced a reproducible winning cut at an irreducible ~1.0× signal-to-noise. The open question is whether a shape exists where this graph is matmul-dominated enough to keep its 21.5% mechanism and large enough to resolve it — those two pull in opposite directions, which is why it is recorded as an open question rather than as a run to schedule. Anyone picking it up should read the fusion-worth row first and stop if it is inside the band.
 - **The mlp unfused-rate anomaly, parked rather than claimed.** Blaze's settled unfused rate on mlp1025 (~85 ms/step marginal) looks *faster* than stock's `max_explorations=0` path (97.7 ms flat), possibly the hard-disable avoiding config-path overhead. Needs alternating runs before it is anything. Reopens the moment a branch-2 mlp number is quoted anywhere, because the arms may not be measuring the same thing.
 - **Structured per-iteration records.** Still not shipped, and now partly superseded: `forced` emits one `RESULT` line and `adaptive` one `TOTAL` line, which is all the driver scripts consume. What is missing is per-iteration output for distribution analysis after the fact — worth doing only when a claim needs the shape of a distribution rather than its median.
 

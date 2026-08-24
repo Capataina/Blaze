@@ -10,8 +10,12 @@ comparisons/
 ├─ mod.rs                        the branch taxonomy and the fairness argument, as a module
 │                                doc. CANONICAL for why the comparisons are shaped this way
 ├─ explore_adaptive_selection.rs BRANCH 3 — the planner alone. Holds `known_conclusions()`,
-│                                the four hand-measured v1 results with the exact shapes they
-│                                were taken at, and checks the planner reproduces each
+│                                SEVEN classified results with the exact shapes they were
+│                                taken at, and checks the planner reproduces each. Four are
+│                                v1's hand measurements; three (se, gn, dws) came from the
+│                                2026-08-24 classification sweep and were measured through
+│                                this branch rather than by hand — so a disagreement on
+│                                those means the rig drifted, not that a hand run was wrong
 └─ observe_adaptive_runtime.rs   the live-loop observer. Turns the planner on, runs an
                                  ordinary loop it does not control, and watches what the
                                  planner decides. Emits the `TOTAL` line branch 2 consumes
@@ -52,7 +56,8 @@ The second is deliberately the weaker instrument and is the honest one for the p
 ## Invariants
 
 - **`observe_adaptive_runtime::PASSES_PER_STEP` must equal `run_workload_through_burn::PASSES_PER_ITERATION` and `blaze-baseline`'s constant (verified 2026-08-24: all three are 5, the last at `crates/blaze-baseline/src/main.rs:44`).** They cannot share a constant: the baseline is a crate outside the workspace compiled against a different Burn. See the traps in `../../CLAUDE.md` for what a divergence costs — it does not look like an error, it looks like a spectacular result.
-- **Branch 3 states its expected outcome alongside the measured one.** `known_conclusions()` carries the v1 hand-measured verdict *and* its shape, and a disagreement is reported as a disagreement rather than smoothed. A validation that does not say what it expected is not a validation.
+- **Branch 3 states its expected outcome alongside the measured one.** `known_conclusions()` carries each verdict *and* its shape, and a disagreement is reported as a disagreement rather than smoothed. A validation that does not say what it expected is not a validation.
+- **An architecture joins `known_conclusions()` only once it has a settled category, never on the strength of a prediction.** `gemm_epilogue` is the standing example of the exclusion working: it was built with a specific expected result, was measured twice, and is still absent because both shapes came back unclassifiable or provisional. Adding it would make this branch assert a verdict nobody can be held to, which is the precise failure the branch exists to catch elsewhere.
 - **A no-winner report means the framework's own plan held**, and is rendered as "full fusion" — an outcome expressed as an absence, not a failure to decide.
 
 ## Place in the whole
