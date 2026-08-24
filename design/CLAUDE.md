@@ -9,6 +9,8 @@ The working method this folder exists to support, learned the expensive way: **i
 ```
 design/
 ├─ CLAUDE.md   this file
+├─ gui-mock/   the approved GUI design reference: the browser mock the whole
+│              app is being redesigned against — see its own CLAUDE.md
 └─ flame/      the ignition flame: four reference gifs, the 149-frame ASCII
                corpus, the approved v11 engine (flame-lab.html), and the
                eleven-version iteration record — see its own CLAUDE.md
