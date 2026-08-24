@@ -24,14 +24,15 @@
 //! to keep in agreement with the first.
 
 use crate::theme::design_tokens::{
-    BLAZE, CARD_RADIUS, DIM, GLYPH_SEP, HAIRLINE, HAIRLINE_BRIGHT, MUTED, PANEL2, TEXT, body, card,
-    display, display_medium, mono, mono_bold,
+    BLAZE, CARD_RADIUS, DIM, GLYPH_SEP, HAIRLINE, HAIRLINE_BRIGHT, MUTED, PAGE_MAX_WIDTH, PANEL2,
+    TEXT, body, card, display, display_medium, mono, mono_bold,
 };
 use crate::components::draw_badge::{BadgeTone, draw_badge};
 use crate::components::draw_button::{ButtonKind, draw_button};
 use crate::charts::draw_cumulative_race_chart::{self, arm_colour, forecast_horizon};
 use crate::components::draw_letter_spaced_label::{draw_letter_spaced_label, em_spacing};
-use crate::components::draw_speed_selector::draw_speed_selector;
+use crate::components::layout_prose::{column, paragraph, wrapped};
+use crate::components::draw_transport::draw_transport;
 use crate::charts::draw_step_latency_chart;
 use crate::model::format_measurements::{clock_seconds, milliseconds_per_step};
 use crate::model::load_measured_rates::MeasuredRates;
@@ -39,9 +40,8 @@ use crate::model::model_designer_shape::{
     ChosenShape, DesignedExperiment, ParameterSpec, Provenance, design, parameters, trim_number,
 };
 use crate::model::simulate_race_from_measured_rates::{Arm, RaceModel};
-use egui::{Align, Color32, CornerRadius, Layout, Sense, Stroke, Ui, Vec2};
+use egui::{CornerRadius, Sense, Stroke, Ui, Vec2};
 
-const CONTENT_MAX: f32 = 1120.0;
 const COLUMN_GAP: f32 = 18.0;
 
 /// Below this content width the controls and the race stack instead of sitting side by
@@ -52,7 +52,6 @@ const STACK_BELOW: f32 = 860.0;
 /// The space a chart's own title needs above its plot area.
 const TITLE_HEADROOM: f32 = 14.0;
 
-const SPEEDS: [(f64, &str); 4] = [(1.0, "1x"), (5.0, "5x"), (12.0, "12x"), (25.0, "25x")];
 
 /// Everything the designer keeps between frames.
 pub struct DesignerState {
@@ -153,7 +152,7 @@ pub fn render(ui: &mut Ui, state: &mut DesignerState, rates: &MeasuredRates, red
         .id_salt("experiment-designer-page")
         .show(ui, |ui| {
             let available = ui.available_width();
-            let width = CONTENT_MAX.min(available - 12.0).max(320.0);
+            let width = PAGE_MAX_WIDTH.min(available - 12.0).max(320.0);
             let side_margin = ((available - width) * 0.5).max(6.0);
 
             ui.add_space(34.0);
@@ -265,15 +264,13 @@ fn draw_controls(ui: &mut Ui, state: &mut DesignerState, rates: &MeasuredRates, 
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-            let label = if state.playing { "Pause" } else { "Play" };
-            if draw_button(ui, label, ButtonKind::Compact).clicked() {
-                state.playing = !state.playing;
-            }
-            if draw_button(ui, "Restart", ButtonKind::Compact).clicked() {
+            // This page kept the app's full four speeds and drew restart *between* play
+            // and the speed selector, which put the destructive control between the two
+            // that get adjusted constantly. The shared transport carries this page's
+            // speed list to every other page and takes this page's control order from
+            // the two lanes.
+            if draw_transport(ui, &mut state.playing, &mut state.speed) {
                 state.restart();
-            }
-            if let Some(speed) = draw_speed_selector(ui, &SPEEDS, state.speed) {
-                state.speed = speed;
             }
         });
 
@@ -687,26 +684,8 @@ fn plot_area(rect: egui::Rect) -> egui::Rect {
     )
 }
 
-fn column(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui)) {
-    ui.allocate_ui_with_layout(
-        Vec2::new(width, 0.0),
-        Layout::top_down(Align::LEFT),
-        |ui: &mut Ui| {
-            ui.set_width(width);
-            contents(ui);
-        },
-    );
-}
 
-fn paragraph(ui: &mut Ui, width: f32, text: impl Into<String>, font: egui::FontId, colour: Color32) {
-    column(ui, width, |ui| {
-        ui.add(egui::Label::new(egui::RichText::new(text.into()).font(font).color(colour)).wrap());
-    });
-}
 
-fn wrapped(ui: &mut Ui, width: f32, text: &str, font: egui::FontId, colour: Color32) {
-    paragraph(ui, width, text, font, colour);
-}
 
 #[cfg(test)]
 mod tests {
@@ -816,6 +795,11 @@ mod tests {
     /// is one of them. A default outside the list draws a selector with nothing lit.
     #[test]
     fn the_default_speed_is_one_of_the_offered_speeds() {
+        // Reads the shared list now rather than this page's own copy, which is what
+        // makes it a real check: the page kept the only four-speed list in the app, so
+        // asserting against a local constant could only ever confirm the page agreed
+        // with itself.
+        use crate::components::draw_transport::SPEEDS;
         let state = DesignerState::new(&rates());
         assert!(SPEEDS.iter().any(|(value, _)| *value == state.speed));
     }

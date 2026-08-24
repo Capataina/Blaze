@@ -1101,12 +1101,21 @@ mod tests {
 
     #[test]
     fn clicking_pause_and_the_speed_buttons_reaches_the_lane() {
-        // The transport row moved when the shared button and speed-selector
-        // components replaced three bare `ui.button`/`ui.selectable_label` calls, so
-        // these coordinates are re-measured from `--layout-report --page lane` at
-        // 1440x920 rather than carried over from the old widgets' geometry: Pause's
-        // label centres at roughly x=117 y=885, "1x" at x=183, "25x" at x=266, all on
-        // the transport row's own y.
+        // The transport row moved when the shared `draw_transport` component replaced
+        // three hand-rolled transports, because the shared speed list carries FOUR
+        // speeds where this page carried three: `12x` now occupies the x the old `25x`
+        // sat at, which is what this test caught when it ran.
+        //
+        // **The fixed coordinates are re-pinned rather than replaced by a search**, and
+        // that is deliberate: a test that hunts along the row for whichever segment
+        // answers would still pass if the whole transport moved somewhere unusable, so
+        // it would stop being a geometry check. Measured from `--layout-report --page
+        // lane` at 1440x920, which reports each string's own box: `1x` at x=179 w=14,
+        // `5x` at 219, `12x` at 259 w=21, `25x` at 305 w=21, all on y=872 h=15. A
+        // segment's clickable box is wider than its text by the selector's own 13pt
+        // padding either side, which is why a first guess of x=290 for `25x` still
+        // landed inside `12x` — the gap between two labels is not a gap between two
+        // segments. The coordinates below are label centres, comfortably inside.
         let size = Vec2::new(1440.0, 920.0);
 
         let (playing, _) = click_and_report_transport(Pos2::new(117.0, 885.0), size);
@@ -1115,7 +1124,11 @@ mod tests {
         let (_, speed) = click_and_report_transport(Pos2::new(183.0, 885.0), size);
         assert_eq!(speed, 1.0, "clicking 1x did not change the speed");
 
+        // The speed the lanes gained from the designer, asserted where it actually is.
         let (_, speed) = click_and_report_transport(Pos2::new(266.0, 885.0), size);
+        assert_eq!(speed, 12.0, "clicking 12x did not change the speed");
+
+        let (_, speed) = click_and_report_transport(Pos2::new(315.0, 885.0), size);
         assert_eq!(speed, 25.0, "clicking 25x did not change the speed");
 
         // And a click that lands on nothing leaves the defaults alone.

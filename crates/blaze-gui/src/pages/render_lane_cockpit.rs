@@ -15,12 +15,12 @@ use crate::theme::design_tokens::{
     card, card_warm, display, log_pane, mono,
 };
 use crate::charts::draw_advantage_over_best_stock_chart;
+use crate::components::draw_transport::{draw_transport, transport_height};
 use crate::model::format_measurements::{clock_seconds, milliseconds_per_step};
 use crate::components::draw_badge::{BadgeTone, badge_size, draw_badge};
-use crate::components::draw_button::{self, ButtonKind, draw_button};
+use crate::components::draw_button::{self, ButtonKind};
 use crate::charts::draw_cumulative_race_chart::{self, arm_colour, forecast_horizon};
 use crate::components::draw_letter_spaced_label::{draw_letter_spaced_label, draw_letter_spaced_label_bounded, em_spacing};
-use crate::components::draw_speed_selector::draw_speed_selector;
 use crate::charts::draw_step_latency_chart;
 use crate::components::place_row_with_left_and_right::{place_row, text_width};
 use crate::model::simulate_race_from_measured_rates::{
@@ -369,8 +369,21 @@ pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
 /// are for the paper. One lead sentence, then a row of equal-height cards each
 /// carrying one claim as a drawing with a one-line caption. Every figure derived.
 fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32) {
-    use crate::theme::design_tokens::{FLAME_2, PANEL2, STOCK_A, TEXT, body, display_medium};
-    use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Vec2 as EVec2};
+    use crate::components::draw_operation_row::{OperationRowStyle, RowAlign, draw_operation_row};
+    use crate::theme::design_tokens::{
+        FLAME_2, PANEL2, TEXT, body, display_medium, with_opacity,
+    };
+    use egui::{CornerRadius, Pos2, Rect, Sense, Vec2 as EVec2};
+
+    /// How many operations the explanation's pictogram rows draw. The same nine every
+    /// other op-block picture in the app draws, so the pages are talking about one
+    /// diagram rather than three that happen to look similar.
+    const PICTOGRAM_OPS: usize = 9;
+    /// Block size and cut gap at this page's pictogram scale. Smaller than the mock's
+    /// own 20x18 because four of these cards share one row; the shared primitive scales
+    /// the corner radius from the height so the seams still read.
+    const PICTOGRAM_BLOCK: EVec2 = EVec2::new(14.0, 12.0);
+    const PICTOGRAM_CUT_GAP: f32 = 6.0;
 
     let model = &state.model;
     let arch = model.architecture();
@@ -402,48 +415,54 @@ fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32) {
             );
             ui.add_space(14.0);
 
-            // One row of nine blocks grouped by cuts, centred; `hot` warms one group
+            // One row of nine blocks grouped by cuts, centred; `hot_cut` marks one group
             // boundary so a card can point at its own argument.
-            let block_row = |ui: &mut Ui, w: f32, cuts: &[usize], all: Color32, hot_cut: Option<usize>| {
+            //
+            // **This was the second page-local reimplementation of the hero's op-block
+            // picture**, and it dropped exactly what the landing page's copy dropped:
+            // every block rounded on all four corners, so a welded run read as separate
+            // chips rather than as one kernel with seams, and every block took a flat
+            // fill where the hero interpolates cold to hot behind a warming border. Both
+            // now come from the shared primitive. `heat` replaces the flat `all` colour,
+            // which is what puts these rows in the same dialect as the landing page's.
+            //
+            // The breathing cut marker stays here rather than moving into the primitive:
+            // it is this page's own argument about one specific boundary, not part of
+            // the shared vocabulary. It is drawn after the row so it sits over the gap.
+            let block_row = |ui: &mut Ui, w: f32, cuts: &[usize], heat: f32, hot_cut: Option<usize>| {
                 let (response, painter) =
                     ui.allocate_painter(EVec2::new(w, 20.0), Sense::hover());
                 let rect = response.rect;
-                let n = 9usize;
-                let gaps: Vec<f32> = (1..n)
-                    .map(|i| if cuts.contains(&i) { 6.0 } else { 1.0 })
+                let gaps: Vec<f32> = (1..PICTOGRAM_OPS)
+                    .map(|i| if cuts.contains(&i) { PICTOGRAM_CUT_GAP } else { 1.0 })
                     .collect();
-                let gap_total: f32 = gaps.iter().sum();
-                let bw = ((rect.width() - gap_total) / n as f32).clamp(5.0, 15.0);
-                let total = bw * n as f32 + gap_total;
-                let mut x = rect.left() + (rect.width() - total) / 2.0;
-                for i in 0..n {
-                    let r = Rect::from_min_size(
-                        Pos2::new(x, rect.center().y - 6.0),
-                        EVec2::new(bw, 12.0),
+                let span = draw_operation_row(
+                    &painter,
+                    rect,
+                    &gaps,
+                    &OperationRowStyle {
+                        block: EVec2::new(PICTOGRAM_BLOCK.x, PICTOGRAM_BLOCK.y),
+                        seam_gap: (1.0 + PICTOGRAM_CUT_GAP) * 0.5,
+                        align: RowAlign::Centre,
+                    },
+                    |_| heat,
+                );
+
+                // The cut this card is about, marked warm and breathing. Its position is
+                // derived from the same span the row was drawn at, so the marker cannot
+                // drift away from the gap it names.
+                if let Some(cut) = hot_cut {
+                    let gap_total: f32 = gaps.iter().sum();
+                    let block_w = (span - gap_total) / PICTOGRAM_OPS as f32;
+                    let left = rect.left() + (rect.width() - span) * 0.5;
+                    let before: f32 = gaps.iter().take(cut - 1).sum();
+                    let cx = left + block_w * cut as f32 + before + gaps[cut - 1] * 0.5;
+                    let pulse = (0.55 + 0.45 * (time * 2.6).sin()) as f32;
+                    let y0 = rect.center().y - 8.0;
+                    painter.line_segment(
+                        [Pos2::new(cx, y0), Pos2::new(cx, y0 + 16.0)],
+                        egui::Stroke::new(1.5, with_opacity(FLAME_2, pulse)),
                     );
-                    painter.rect_filled(r, CornerRadius::same(2), all);
-                    x += bw;
-                    if i < n - 1 {
-                        if Some(i + 1) == hot_cut {
-                            // The cut this card is about, marked warm and breathing.
-                            let pulse = (0.55 + 0.45 * (time * 2.6).sin()) as f32;
-                            let y0 = rect.center().y - 8.0;
-                            let cx = x + gaps[i] / 2.0;
-                            painter.line_segment(
-                                [Pos2::new(cx, y0), Pos2::new(cx, y0 + 16.0)],
-                                egui::Stroke::new(
-                                    1.5,
-                                    Color32::from_rgba_unmultiplied(
-                                        FLAME_2.r(),
-                                        FLAME_2.g(),
-                                        FLAME_2.b(),
-                                        (255.0 * pulse) as u8,
-                                    ),
-                                ),
-                            );
-                        }
-                        x += gaps[i];
-                    }
                 }
             };
 
@@ -455,13 +474,13 @@ fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32) {
             let fee_line = format!("{fee:.2} s of measuring, paid once, on live steps");
             type CardBody<'a> = &'a dyn Fn(&mut Ui, f32);
             let split_body = |ui: &mut Ui, w: f32| {
-                block_row(ui, w, &[], STOCK_A, None);
+                block_row(ui, w, &[], 0.0, None);
                 ui.add_space(4.0);
-                block_row(ui, w, &(1..9).collect::<Vec<_>>(), STOCK_A, None);
+                block_row(ui, w, &(1..PICTOGRAM_OPS).collect::<Vec<_>>(), 0.0, None);
             };
             let winner_body = |ui: &mut Ui, w: f32| {
                 ui.add_space(6.0);
-                block_row(ui, w, &winning, FLAME_1, hot);
+                block_row(ui, w, &winning, 1.0, hot);
                 ui.add_space(6.0);
             };
             let fee_body = |ui: &mut Ui, w: f32| {
@@ -487,7 +506,7 @@ fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32) {
                 ui.add_space(6.0);
             };
             let identical_body = |ui: &mut Ui, w: f32| {
-                block_row(ui, w, &winning, STOCK_A, None);
+                block_row(ui, w, &winning, 0.0, None);
                 ui.add_space(2.0);
                 ui.vertical_centered(|ui| {
                     ui.label(egui::RichText::new("=").font(mono(11.0)).color(FLAME_1));
@@ -1263,7 +1282,7 @@ fn draw_controls(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f32) 
     // Read before the closures, because the left side takes `state` mutably.
     let (readout, readout_colour) = forecast_readout(&state.model, state.step);
     let readout_width = text_width(ui, &readout, mono(11.5));
-    let row_height = draw_button::button_height(ui, ButtonKind::Compact).max(24.0);
+    let row_height = transport_height(ui);
     place_row(
         ui,
         // 12pt short of the content edge: the page scrolls, and the right-pinned
@@ -1273,20 +1292,11 @@ fn draw_controls(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f32) 
         row_height,
         readout_width,
         |ui: &mut Ui| {
-            // `.controls .btn` for Pause/Restart, and `.speed` — one bordered
-            // container holding borderless segments — for the rate. Three separate
-            // `ui.button`/`ui.selectable_label` calls previously shared no border at
-            // all, which is not what the mock draws.
-            let label = if state.playing { "Pause" } else { "Play" };
-            if draw_button(ui, label, ButtonKind::Compact).clicked() {
-                state.playing = !state.playing;
-            }
-            ui.add_space(8.0);
-            if let Some(speed) = draw_speed_selector(ui, &[(1.0, "1x"), (5.0, "5x"), (25.0, "25x")], state.speed) {
-                state.speed = speed;
-            }
-            ui.add_space(8.0);
-            if draw_button(ui, "Restart", ButtonKind::Compact).clicked() {
+            // The shared transport, which is also where this page gains `12x`: it
+            // offered 1x/5x/25x while the experiment designer offered four speeds, so
+            // the same control gave a different set of choices depending which page a
+            // viewer was on.
+            if draw_transport(ui, &mut state.playing, &mut state.speed) {
                 state.restart();
             }
         },

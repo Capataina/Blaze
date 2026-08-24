@@ -36,21 +36,20 @@
 //! cell presented as settled.
 
 use crate::theme::design_tokens::{
-    BLAZE, CARD_RADIUS, DIM, FLAME_1, FLAME_3, GLYPH_SEP, GROUND, HAIRLINE_BRIGHT, MUTED,
-    PANEL2, STOCK_A, TEXT, body, card, display, display_medium, mono, mono_bold,
+    BLAZE, CARD_GUTTER, CARD_RADIUS, DIM, FLAME_1, FLAME_3, GLYPH_SEP, GROUND, HAIRLINE_BRIGHT,
+    MUTED, PAGE_MAX_WIDTH, PANEL2, STOCK_A, TEXT, body, card, display, display_medium, mono,
+    mono_bold,
 };
 use crate::components::draw_badge::{BadgeTone, draw_badge};
 use crate::charts::draw_diverging_bars::{self, BarScale, DivergingRow};
 use crate::components::draw_letter_spaced_label::{draw_letter_spaced_label, em_spacing};
+use crate::components::layout_prose::{column, draw_section_kicker, paragraph, wrapped};
 use crate::model::load_classification_matrix::{
     CategoryCount, ClassificationMatrix, Flipper, Instrument, MatrixRow, Verdict,
 };
-use egui::{Align, Color32, CornerRadius, Layout, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, Vec2};
 
-/// Matches the landing page's reading column, so the two pages feel like one document.
-const CONTENT_MAX: f32 = 1120.0;
 const COLUMN_GAP: f32 = 18.0;
-const CARD_GAP: f32 = 13.0;
 
 /// Below this content width the three category columns become one stacked column.
 ///
@@ -80,7 +79,7 @@ pub fn render(ui: &mut Ui, matrix: &ClassificationMatrix) {
         .id_salt("evidence-matrix-page")
         .show(ui, |ui| {
             let available = ui.available_width();
-            let width = CONTENT_MAX.min(available - 12.0).max(320.0);
+            let width = PAGE_MAX_WIDTH.min(available - 12.0).max(320.0);
             let side_margin = ((available - width) * 0.5).max(6.0);
 
             ui.add_space(34.0);
@@ -111,13 +110,7 @@ pub fn render(ui: &mut Ui, matrix: &ClassificationMatrix) {
 // ── the header ───────────────────────────────────────────────────────────────────
 
 fn draw_header(ui: &mut Ui, matrix: &ClassificationMatrix, width: f32) {
-    draw_letter_spaced_label(
-        ui,
-        "THE EVIDENCE MATRIX",
-        mono(11.5),
-        BLAZE,
-        em_spacing(11.5, 0.22),
-    );
+    draw_section_kicker(ui, "THE EVIDENCE MATRIX");
     ui.add_space(12.0);
     ui.label(
         egui::RichText::new("Every architecture measured, and the category it landed in")
@@ -245,7 +238,7 @@ fn draw_category_standing(ui: &mut Ui, matrix: &ClassificationMatrix, width: f32
     if width < STACK_BELOW {
         for count in &counts {
             category_card(ui, width, count);
-            ui.add_space(CARD_GAP);
+            ui.add_space(CARD_GUTTER);
         }
         return;
     }
@@ -494,7 +487,7 @@ fn category_column(ui: &mut Ui, matrix: &ClassificationMatrix, width: f32, verdi
     ui.add_space(10.0);
     for row in matrix.rows_in(verdict) {
         cell_card(ui, width, row, colour);
-        ui.add_space(CARD_GAP);
+        ui.add_space(CARD_GUTTER);
     }
 }
 
@@ -644,7 +637,7 @@ fn draw_flippers(ui: &mut Ui, matrix: &ClassificationMatrix, width: f32) {
     ui.add_space(16.0);
     for (index, flipper) in matrix.flippers.iter().enumerate() {
         if index > 0 {
-            ui.add_space(CARD_GAP);
+            ui.add_space(CARD_GUTTER);
         }
         flipper_card(ui, matrix, width, flipper);
     }
@@ -975,31 +968,16 @@ fn draw_unresolved(ui: &mut Ui, matrix: &ClassificationMatrix, width: f32) {
 // ── shared drawing ───────────────────────────────────────────────────────────────
 
 fn section_heading(ui: &mut Ui, width: f32, kicker: &str, lede: &str) {
-    draw_letter_spaced_label(ui, kicker, mono(11.0), BLAZE, em_spacing(11.0, 0.22));
+    // Was `mono(11.0)` here and `mono(11.5)` on the landing page — a half-point nobody
+    // can see on one page and everybody feels moving between two. Both now draw through
+    // the shared kicker at the type scale's own `SIZE_MONO_LABEL`.
+    draw_section_kicker(ui, kicker);
     ui.add_space(10.0);
     paragraph(ui, width.min(820.0), lede, body(13.5), MUTED);
 }
 
-fn column(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui)) {
-    ui.allocate_ui_with_layout(
-        Vec2::new(width, 0.0),
-        Layout::top_down(Align::LEFT),
-        |ui: &mut Ui| {
-            ui.set_width(width);
-            contents(ui);
-        },
-    );
-}
 
-fn paragraph(ui: &mut Ui, width: f32, text: impl Into<String>, font: egui::FontId, colour: Color32) {
-    column(ui, width, |ui| {
-        ui.add(egui::Label::new(egui::RichText::new(text.into()).font(font).color(colour)).wrap());
-    });
-}
 
-fn wrapped(ui: &mut Ui, width: f32, text: &str, font: egui::FontId, colour: Color32) {
-    paragraph(ui, width, text, font, colour);
-}
 
 /// Diagonal hatching, which is how a provisional cell says it is unfinished without
 /// needing to be read.

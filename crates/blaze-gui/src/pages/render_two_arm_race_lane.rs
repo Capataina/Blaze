@@ -32,9 +32,10 @@ use crate::theme::design_tokens::{
     body, card, display, lerp_colour, mono, mono_bold,
 };
 use crate::components::ease_hover::hover_t;
+use crate::components::layout_prose::wrapped;
+use crate::components::draw_transport::draw_transport;
 use crate::model::format_measurements::{clock_seconds, milliseconds_per_step, seconds, signed_seconds};
 use crate::components::draw_badge::{BadgeTone, badge_size, draw_badge};
-use crate::components::draw_button::{ButtonKind, draw_button};
 use crate::charts::draw_chart_primitives::{
     dashed_polyline, draw_axis_frame, draw_x_tick, draw_y_tick, map_range, nice_tick_step,
 };
@@ -1559,16 +1560,6 @@ fn live_readout(model: &RaceModel, arm: Arm, step: f64) -> String {
     )
 }
 
-fn wrapped(ui: &mut Ui, width: f32, text: &str, font: egui::FontId, colour: Color32) {
-    ui.allocate_ui_with_layout(
-        Vec2::new(width, 0.0),
-        Layout::top_down(Align::LEFT),
-        |ui: &mut Ui| {
-            ui.set_width(width);
-            ui.add(egui::Label::new(egui::RichText::new(text).font(font).color(colour)).wrap());
-        },
-    );
-}
 
 // ── transport ───────────────────────────────────────────────────────────────────
 
@@ -1577,23 +1568,9 @@ fn draw_controls(ui: &mut Ui, state: &mut GuessedLaneState, width: f32) {
         Vec2::new(width, CONTROLS_HEIGHT),
         Layout::left_to_right(Align::Center),
         |ui: &mut Ui| {
-            if draw_button(
-                ui,
-                if state.race.playing { "Pause" } else { "Play" },
-                ButtonKind::Compact,
-            )
-            .clicked()
-            {
-                state.race.playing = !state.race.playing;
-            }
-            ui.add_space(8.0);
-            if let Some(speed) =
-                draw_speed_selector(ui, &[(1.0, "1x"), (5.0, "5x"), (25.0, "25x")], state.race.speed)
-            {
-                state.race.speed = speed;
-            }
-            ui.add_space(8.0);
-            if draw_button(ui, "Restart", ButtonKind::Compact).clicked() {
+            // The shared transport. Both guessed lanes gain `12x` with it, which the
+            // experiment designer already had and these three pages did not.
+            if draw_transport(ui, &mut state.race.playing, &mut state.race.speed) {
                 state.race.restart();
             }
             ui.add_space(12.0);

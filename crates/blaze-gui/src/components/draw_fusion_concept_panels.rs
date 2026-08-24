@@ -29,12 +29,13 @@
 // the theme's version does now, so the copy was a shadow with no remaining reason —
 // and one that had a latent double-premultiply in it, harmless only because every
 // colour it was ever called with was opaque.
+use crate::components::draw_operation_row::{OperationRowStyle, RowAlign, draw_operation_row};
 use crate::components::ease_hover::hover_t;
 use crate::theme::design_tokens::{
-    BLAZE, DIM, FLAME_1, HAIRLINE, HAIRLINE_BRIGHT, MUTED, PANEL2, STOCK_A, TEXT, card, ease,
-    lerp_colour, mono,
+    BLAZE, DIM, FLAME_1, HAIRLINE, HAIRLINE_BRIGHT, MUTED, STOCK_A, TEXT, card, ease, lerp_colour,
+    mono,
 };
-use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align2, Pos2, Sense, Stroke, Ui, Vec2};
 
 /// How many operation blocks each panel draws. Nine matches every architecture's
 /// `op_count` in the bundled data, and the lane's plan strip draws the same nine, so
@@ -199,7 +200,7 @@ pub fn draw_with_min_height(
             );
 
             ui.add_space(8.0);
-            draw_operation_row(ui, inner, panel.style, time);
+            draw_panel_operation_row(ui, inner, panel.style, time);
             ui.add_space(7.0);
 
             ui.label(
@@ -308,56 +309,42 @@ pub fn gaps_at(style: PanelStyle, time: f64) -> Vec<f32> {
 /// ever jump. Drawing every operation separately and animating the gap *between* them
 /// means the same nine squares slide into a new grouping, which is what a reshuffle
 /// actually looks like.
-fn draw_operation_row(ui: &mut Ui, width: f32, style: PanelStyle, time: f64) {
+fn draw_panel_operation_row(ui: &mut Ui, width: f32, style: PanelStyle, time: f64) {
     let gaps = gaps_at(style, time);
-    let widest_gaps: f32 = gaps.iter().sum();
-
-    // The blocks are fixed-size in the mock (`flex:none`), and shrinking is a fallback
-    // for a panel too narrow to hold them rather than the normal case. Deriving the
-    // floor from the space actually available, rather than asserting a constant, is the
-    // recorded clamp trap: a hardcoded lower bound panics the moment a caller is
-    // narrower than the constant claimed it could ever be.
-    let available = (width - widest_gaps).max(0.0);
-    let block_w = BLOCK_W.min((available / BLOCKS as f32).max(1.0));
 
     let (response, painter) = ui.allocate_painter(Vec2::new(width, BLOCK_H), Sense::hover());
     let rect = response.rect;
 
-    let mut x = rect.left();
-    for block in 0..BLOCKS {
-        let heat = heat_at(style, block, time);
-        let square = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(block_w, BLOCK_H));
-
-        // A cold block is the panel's own fill with a hairline; a lit one is the tinted
-        // orange with a Blaze border. Everything between the two is a real interpolation
-        // rather than a choice between them, which is what a CSS transition would give.
-        let fill = lerp_colour(PANEL2, Color32::from_rgb(0x4A, 0x2E, 0x14), heat);
-        let stroke = lerp_colour(HAIRLINE, BLAZE, heat);
-
-        // The mock rounds only the corners on the outside of a kernel, so a welded run
-        // reads as one rounded shape with seams rather than as a row of separate pills.
-        let opens_left = block == 0 || gaps.get(block - 1).is_some_and(|g| *g > SEAM_GAP);
-        let opens_right = block == BLOCKS - 1 || gaps.get(block).is_some_and(|g| *g > SEAM_GAP);
-        painter.rect(
-            square,
-            CornerRadius {
-                nw: if opens_left { 4 } else { 0 },
-                sw: if opens_left { 4 } else { 0 },
-                ne: if opens_right { 4 } else { 0 },
-                se: if opens_right { 4 } else { 0 },
-            },
-            fill,
-            Stroke::new(1.0, stroke),
-            StrokeKind::Inside,
-        );
-
-        x += block_w + gaps.get(block).copied().unwrap_or(0.0);
-    }
+    // **This panel is the authority for the app's op-block dialect, and it now shares
+    // it rather than owning it privately.** The block sizing, the outside-only corner
+    // rounding and the cold-to-hot fill interpolation moved into
+    // `components::draw_operation_row` unchanged, so the two page-local reimplementations
+    // that had each dropped all three could adopt them. Nothing about what this panel
+    // draws changed in the move; what changed is that it is no longer the only place
+    // that draws it correctly.
+    let span = draw_operation_row(
+        &painter,
+        rect,
+        &gaps,
+        &OperationRowStyle {
+            block: Vec2::new(BLOCK_W, BLOCK_H),
+            seam_gap: SEAM_GAP,
+            align: RowAlign::Left,
+        },
+        |block| heat_at(style, block, time),
+    );
 
     // The travelling line, for full fusion only: one kernel is one pass over the data.
     if style == PanelStyle::FullFusion {
-        let span = x - rect.left() - gaps.last().copied().unwrap_or(0.0);
-        let at = rect.left() + sweep_at(time) * span;
+        // The trailing subtraction is preserved exactly as it was rather than tidied.
+        // It looks like an off-by-one — `gaps` is `BLOCKS - 1` long, so it has no
+        // trailing entry and this removes a genuine *interior* gap, leaving the sweep
+        // one welded gap (1pt) short of the row's right edge. It is kept because this
+        // change is a refactor and a 1pt correction to the sweep's travel is a separate
+        // decision from where the drawing code lives; recorded here so the next reader
+        // finds a note rather than rediscovering it.
+        let travel = span - gaps.last().copied().unwrap_or(0.0);
+        let at = rect.left() + sweep_at(time) * travel;
         painter.line_segment(
             [Pos2::new(at, rect.top() + 1.0), Pos2::new(at, rect.bottom() - 1.0)],
             Stroke::new(1.5, FLAME_1),

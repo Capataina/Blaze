@@ -27,8 +27,8 @@
 //! drift apart.
 
 use crate::theme::design_tokens::{
-    BLAZE, DIM, FLAME_1, FLAME_2, GLYPH_SEP, MUTED, STOCK_A, TEXT, body, card, card_warm,
-    display, display_medium, ease, mono,
+    BLAZE, CARD_GUTTER, DIM, FLAME_1, FLAME_2, GLYPH_SEP, MUTED, PAGE_MAX_WIDTH, STOCK_A, TEXT,
+    body, card, card_warm, display, display_medium, ease, mono,
 };
 use crate::components::draw_badge::BadgeTone;
 use crate::components::ease_hover::hover_t;
@@ -36,27 +36,33 @@ use crate::components::draw_button::{ButtonKind, draw_button};
 use crate::charts::draw_diverging_bars::{BarScale, DivergingRow};
 use crate::components::draw_fusion_concept_panels::{self, PANELS};
 use crate::components::draw_letter_spaced_label::{draw_letter_spaced_label, em_spacing};
+use crate::components::layout_prose::{column, draw_section_kicker, paragraph};
 use crate::model::format_measurements::{seconds, signed_percent};
 use crate::model::load_measured_rates::MeasuredRates;
 use crate::model::simulate_race_from_measured_rates::{Arm, RaceModel};
-use egui::{Align, Layout, Ui, Vec2};
+use egui::{Ui, Vec2};
 
-/// The widest the reading column is allowed to get.
-///
-/// Prose stops being readable somewhere past about ninety characters a line, so the
-/// column is bounded and centred rather than stretched to the window. Centring is the
-/// part that matters for the complaint this page was rewritten over: the previous
-/// version pinned a 940pt column to the left edge of a 1326pt space and left the
-/// remaining third of the window empty, which reads as the page having run out of
-/// things to say rather than as margin.
-const CONTENT_MAX: f32 = 1120.0;
-
-/// Gap between the two halves of a two-column block.
+/// Gap between the two halves of a two-column block. Wider than [`CARD_GUTTER`] on
+/// purpose: this separates two halves of an argument, where the gutter separates two
+/// cards in one row.
 const COLUMN_GAP: f32 = 40.0;
-const CARD_GAP: f32 = 13.0;
 
 /// How far a hovered card rises, from the mock's `translateY(-2px)`.
 const CARD_LIFT: f32 = 2.0;
+
+/// The method strip's operation blocks, at pictogram scale.
+///
+/// Smaller than the mock's own `.op` (20x18) because three of these rows sit inside a
+/// third-width card rather than across a hero panel. The shared primitive scales its
+/// corner radius from the height, so a smaller block stays a block rather than becoming
+/// a pill.
+const PICTOGRAM_BLOCK: Vec2 = Vec2::new(16.0, 14.0);
+
+/// The cut gap at pictogram scale. The mock opens 11pt at a kernel boundary, which a
+/// row a third of the width cannot spare and still show nine blocks; 6pt is the widest
+/// gap that leaves the blocks legible, and it is still six times the welded seam, so a
+/// boundary reads unambiguously.
+const PICTOGRAM_CUT_GAP: f32 = 6.0;
 
 /// Below this content width the two-column blocks stack instead.
 ///
@@ -109,41 +115,6 @@ fn two_columns(
 /// every step, so any single figure is a snapshot of a line, not a constant.
 const HEADLINE_STEPS: f64 = 1200.0;
 
-/// A column that stacks its contents, of exactly `width`.
-///
-/// `ui.scope` inherits the surrounding layout, so a scope inside a horizontal row
-/// lays its children out side by side rather than stacked, and reports an unbounded
-/// width to anything inside it. That single mistake stretched this page's four result
-/// cards past the right edge of the window.
-fn column(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui)) {
-    ui.allocate_ui_with_layout(
-        Vec2::new(width, 0.0),
-        Layout::top_down(Align::LEFT),
-        |ui: &mut Ui| {
-            ui.set_width(width);
-            contents(ui);
-        },
-    );
-}
-
-/// A paragraph that wraps inside an explicitly bounded column.
-fn paragraph(
-    ui: &mut Ui,
-    width: f32,
-    text: impl Into<String>,
-    font: egui::FontId,
-    colour: egui::Color32,
-) {
-    column(ui, width, |ui| {
-        ui.add(egui::Label::new(egui::RichText::new(text.into()).font(font).color(colour)).wrap());
-    });
-}
-
-/// A kicker line: uppercase mono at the mock's `.kick{letter-spacing:.22em}`.
-fn draw_kicker(ui: &mut Ui, text: &str) {
-    draw_letter_spaced_label(ui, text, mono(11.5), BLAZE, em_spacing(11.5, 0.22));
-}
-
 /// Draws the page. Returns the page a call-to-action asked to navigate to, if one was
 /// pressed: the shell owns routing, and a page that could set `self.page` directly
 /// would need a mutable borrow of the whole app while it is being drawn.
@@ -173,7 +144,7 @@ pub fn render(ui: &mut Ui, rates: &MeasuredRates, reduced_motion: bool) -> Optio
         .id_salt("research-page")
         .show(ui, |ui| {
             let available = ui.available_width();
-            let width = CONTENT_MAX.min(available - 12.0).max(320.0);
+            let width = PAGE_MAX_WIDTH.min(available - 12.0).max(320.0);
             let side_margin = ((available - width) * 0.5).max(6.0);
 
             ui.add_space(34.0);
@@ -210,33 +181,46 @@ pub fn render(ui: &mut Ui, rates: &MeasuredRates, reduced_motion: bool) -> Optio
 /// missing middle: guess, measure, commit.
 fn draw_method_strip(ui: &mut Ui, width: f32, time: f64) {
     use crate::components::draw_fusion_concept_panels::{PanelStyle, gaps_at};
-    use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Vec2 as EVec2};
+    use crate::components::draw_operation_row::{OperationRowStyle, RowAlign, draw_operation_row};
+    use egui::{Sense, Vec2 as EVec2};
 
     let stacked = width < STACK_BELOW;
-    let gap = CARD_GAP;
+    let gap = CARD_GUTTER;
     let card_w = if stacked { width } else { (width - gap * 2.0) / 3.0 };
 
-    // One row of nine operation blocks, grouped by the given gaps, centred in the
-    // strip. The same visual language as the hero's panels, at pictogram size.
-    let draw_blocks = |ui: &mut Ui, w: f32, gaps: &[f32], lit: &dyn Fn(usize) -> Color32| {
+    // One row of nine operation blocks, grouped by the given gaps, centred in the strip.
+    //
+    // **This used to claim "the same visual language as the hero's panels" and was a
+    // page-local reimplementation that differed from them in three ways**: it rounded
+    // all four corners of every block, so a welded run read as a row of separate chips
+    // rather than as one kernel with seams; it filled each block with a flat colour
+    // where the hero interpolates cold-to-hot and carries a warming border; and it sized
+    // its blocks on its own clamp. It now calls the shared primitive, which is the
+    // hero's own code, so the claim is true.
+    //
+    // Two things stay local and both are deliberate. The gaps are still clamped to 6pt
+    // here, because a pictogram at a third of the hero's size cannot spare the mock's
+    // 11pt cut gap and still show nine blocks. And `gaps_at()` keeps flowing straight
+    // through from the caller, so the measuring card's partitions go on sliding between
+    // legal groupings — freezing them into the primitive would have turned this strip's
+    // real animation into a still picture.
+    let draw_blocks = |ui: &mut Ui, w: f32, gaps: &[f32], heat: &dyn Fn(usize) -> f32| {
         let (response, painter) = ui.allocate_painter(EVec2::new(w, 22.0), Sense::hover());
-        let rect = response.rect;
-        let n = 9usize;
-        let gap_total: f32 = gaps.iter().map(|g| g.min(6.0)).sum();
-        let block_w = ((rect.width() - 8.0 - gap_total) / n as f32).clamp(6.0, 18.0);
-        let total = block_w * n as f32 + gap_total;
-        let mut x = rect.left() + (rect.width() - total) / 2.0;
-        for i in 0..n {
-            let r = Rect::from_min_size(
-                Pos2::new(x, rect.center().y - 7.0),
-                EVec2::new(block_w, 14.0),
-            );
-            painter.rect_filled(r, CornerRadius::same(2), lit(i));
-            x += block_w;
-            if i < n - 1 {
-                x += gaps[i].min(6.0);
-            }
-        }
+        let tightened: Vec<f32> = gaps.iter().map(|g| g.min(PICTOGRAM_CUT_GAP)).collect();
+        draw_operation_row(
+            &painter,
+            response.rect,
+            &tightened,
+            &OperationRowStyle {
+                block: EVec2::new(PICTOGRAM_BLOCK.x, PICTOGRAM_BLOCK.y),
+                // Halfway between a welded 1pt seam and the tightened cut gap, so the
+                // corner rounding flips at the midpoint of a slide exactly as the hero's
+                // does rather than at either end of it.
+                seam_gap: (1.0 + PICTOGRAM_CUT_GAP) * 0.5,
+                align: RowAlign::Centre,
+            },
+            heat,
+        );
     };
 
     let step = |ui: &mut Ui, w: f32, number: &str, title: &str, caption: &str, body_fn: &dyn Fn(&mut Ui, f32)| {
@@ -261,30 +245,30 @@ fn draw_method_strip(ui: &mut Ui, width: f32, time: f64) {
         });
     };
 
+    // The three bodies say what they mean in HEAT now rather than in flat colours: the
+    // primitive owns cold and hot, so a card chooses how lit a block is rather than
+    // which colour to paint it. That is what puts these three rows in the same dialect
+    // as the hero's, and it is why the flat `STOCK_A` / `FLAME_2` / `FLAME_1` fills are
+    // gone rather than translated.
     let welded = vec![1.0f32; 8];
     let guess_body = |ui: &mut Ui, w: f32| {
-        draw_blocks(ui, w, &welded, &|_| STOCK_A);
+        // Cold, welded: the framework's one rule, applied without looking.
+        draw_blocks(ui, w, &welded, &|_| 0.0);
     };
     // The measuring card cycles partitions at double clock, with a rotating "under
-    // test" block highlighted - the search made visible at pictogram scale.
+    // test" block lit - the search made visible at pictogram scale.
     let measure_body = |ui: &mut Ui, w: f32| {
         let gaps = gaps_at(PanelStyle::Intermediate, time * 2.0);
         let hot = ((time * 3.0) as usize) % 9;
-        draw_blocks(ui, w, &gaps, &|i| if i == hot { FLAME_2 } else { STOCK_A });
+        draw_blocks(ui, w, &gaps, &|i| if i == hot { 1.0 } else { 0.0 });
     };
     // The committed card holds one partition and breathes warm: settled.
     let commit_body = |ui: &mut Ui, w: f32| {
         let gaps: Vec<f32> = (0..8)
-            .map(|i| if i == 3 { 6.0 } else { 1.0 })
+            .map(|i| if i == 3 { PICTOGRAM_CUT_GAP } else { 1.0 })
             .collect();
         let breathe = (0.75 + 0.25 * (time * 2.2).sin()) as f32;
-        let warm = Color32::from_rgba_unmultiplied(
-            FLAME_1.r(),
-            FLAME_1.g(),
-            FLAME_1.b(),
-            (255.0 * breathe) as u8,
-        );
-        draw_blocks(ui, w, &gaps, &|_| warm);
+        draw_blocks(ui, w, &gaps, &|_| breathe);
     };
 
     let steps: [(&str, &str, &str, &dyn Fn(&mut Ui, f32)); 3] = [
@@ -330,7 +314,7 @@ fn draw_hero(
         |ui: &mut Ui, left: f32| {
             // `.kick{letter-spacing:.22em}`. A bare `ui.label` cannot express that, so
             // the kicker is measured and painted glyph by glyph.
-            draw_kicker(ui, "A RESEARCH DEMO · SIMULATED FROM MEASURED RATES");
+            draw_section_kicker(ui, "A RESEARCH DEMO · SIMULATED FROM MEASURED RATES");
             ui.add_space(14.0);
             ui.label(
                 egui::RichText::new("The compiler guesses.")
@@ -497,9 +481,9 @@ fn card_entries(rates: &MeasuredRates) -> Vec<CardEntry> {
 fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
     let entries = card_entries(rates);
     let count = entries.len().max(1);
-    let width = (content - CARD_GAP * (count as f32 - 1.0)) / count as f32;
+    let width = (content - CARD_GUTTER * (count as f32 - 1.0)) / count as f32;
     ui.horizontal_top(|ui| {
-        // The reserved arithmetic above accounts for `CARD_GAP` and nothing else, so
+        // The reserved arithmetic above accounts for `CARD_GUTTER` and nothing else, so
         // egui's own inter-widget spacing has to be off for it to hold. With it on,
         // four cards and three explicit gaps accumulated roughly 30pt of unreserved
         // width, the row grew past the content column rather than clipping, and the
@@ -555,7 +539,7 @@ fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
                 ui.interact(response.rect, id, egui::Sense::hover());
             });
             if i < count - 1 {
-                ui.add_space(CARD_GAP);
+                ui.add_space(CARD_GUTTER);
             }
         }
     });
