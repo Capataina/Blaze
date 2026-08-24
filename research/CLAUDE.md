@@ -36,7 +36,7 @@ research/
                                                    new no-fusion mechanism: threadgroup/
                                                    shared-memory occupancy, distinct from
                                                    register pressure and alignment
-└─ Fusion Policy Candidates, Wave 3 — Academic Partition-Search Evaluations.md
+├─ Fusion Policy Candidates, Wave 3 — Academic Partition-Search Evaluations.md
                                                    2026-08-24 packet, wave 3: reads the
                                                    EVALUATION SECTIONS of systems that
                                                    searched over fusion/partition decisions
@@ -64,7 +64,7 @@ research/
                                                    prediction rather than confirming it, and
                                                    recommending an isolated LayerNorm test
                                                    before the full transformer block
-└─ Fusion Policy Candidates, Wave 4 — Practitioner Regression Reports.md
+├─ Fusion Policy Candidates, Wave 4 — Practitioner Regression Reports.md
                                                    2026-08-24 packet, wave 4 (renamed from an
                                                    initial "wave 3" that collided with the
                                                    academic-evaluations packet above, gathered
@@ -102,6 +102,55 @@ research/
                                                    the framework's own per-kernel tax (~6.5µs),
                                                    corroborating the root CLAUDE.md's selection-
                                                    cost arithmetic from outside the project
+└─ Fusion Policy Candidates, Wave 5 — Production Compiler Source.md
+                                                   2026-08-24 packet, wave 5 (renamed from an
+                                                   initial "wave 4" that collided with the
+                                                   practitioner-regression packet above, gathered
+                                                   independently the same session). Reads FUSION-
+                                                   DECISION SOURCE CODE from three shipped
+                                                   compilers — PyTorch Inductor, XLA (GPU
+                                                   backend), TVM's Relay FuseOps pass (v0.17.0
+                                                   tag; main no longer carries Relay) — eight rules
+                                                   quoted verbatim with permalinks. Central
+                                                   finding: TVM's OpPatternKind algebra makes
+                                                   matmul→softmax→matmul structurally unfusable
+                                                   into one group (kOutEWiseFusable cannot chain
+                                                   to another kOutEWiseFusable, not a threshold —
+                                                   a hard rule), independently confirming wave 2's
+                                                   matmul-sandwiched-reduction hypothesis by a
+                                                   totally different mechanism than register
+                                                   pressure. A second TVM finding complicates wave
+                                                   2/3 instead of confirming them: LayerNorm/
+                                                   GroupNorm/BatchNorm carry NO declared fusion
+                                                   pattern at all and default to opaque, offering a
+                                                   structural reason wave 3's Apollo/FusionStitching
+                                                   full-fusion-on-LayerNorm results might reflect
+                                                   "never offered a partial-fusion candidate" rather
+                                                   than "search resolved toward more fusion" — and
+                                                   sharpens wave 3's isolated-LayerNorm build with a
+                                                   checkable prediction (near-zero cuts at the norm
+                                                   seams specifically). Corrects wave 1's XLA
+                                                   "never-fuse expensive-op list" claim against XLA's
+                                                   own source: IsExpensive only gates duplication
+                                                   under fan-out, not fusion outright. Cross-vendor-
+                                                   corroborates wave 2's threadgroup-occupancy
+                                                   candidate with two more production compilers'
+                                                   hard-coded, differently-numbered thresholds
+                                                   (XLA's per-device shared_memory_per_block
+                                                   budget; Inductor's persistent-reduction threshold,
+                                                   64/1024 by access-pattern hint). Independently
+                                                   converges with wave 4's #191469 candidate
+                                                   (shared-trunk fan-out) via Inductor's
+                                                   realize_reads_threshold=4 and XLA's expensive-op
+                                                   duplication gate — two disjoint corpora, one
+                                                   mechanism, the same day. Two genuinely new build
+                                                   candidates: a long-skip/DenseNet-style topology
+                                                   testing graph-DISTANCE as an independent variable
+                                                   (Inductor's are_long_distant_nodes, proximity >
+                                                   64 nodes — liveness extension, not register
+                                                   pressure), and an auxiliary-head architecture with
+                                                   two differently-shaped simultaneous reductions
+                                                   (XLA's AreReductionsMultiOutputFusionCompatible)
 ```
 
 ## Conventions
