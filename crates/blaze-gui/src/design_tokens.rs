@@ -26,12 +26,16 @@ pub const TEXT: Color32 = Color32::from_rgb(0xE8, 0xE6, 0xE3);
 pub const MUTED: Color32 = Color32::from_rgb(0x9B, 0xA0, 0xA8);
 pub const DIM: Color32 = Color32::from_rgb(0x5C, 0x64, 0x70);
 
-/// The flame ramp, coolest last. Index 0 is the pale core.
-pub const FLAME_0: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+/// The warm accent scale, hottest first: anything in the interface that means Blaze
+/// is one of these three. The numbering starts at 1 because this used to be a
+/// five-step flame ramp; the flame now carries its own gradient, in
+/// [`FLAME_DEPTH_STOPS`] below, and the two ends of the old scale were left with no
+/// caller. Adding a `FLAME_0` back to close the gap would put a second, subtly
+/// different white beside the flame's core colour, which is the confusion the split
+/// exists to prevent.
 pub const FLAME_1: Color32 = Color32::from_rgb(0xFF, 0xD9, 0xA0);
 pub const FLAME_2: Color32 = Color32::from_rgb(0xF6, 0x82, 0x1F);
 pub const FLAME_3: Color32 = Color32::from_rgb(0xD9, 0x48, 0x1C);
-pub const FLAME_4: Color32 = Color32::from_rgb(0x7A, 0x1F, 0x13);
 
 /// Stock arms. Deliberately colourless: only Blaze gets warmth.
 pub const STOCK_A: Color32 = Color32::from_rgb(0x8A, 0x93, 0xA6);
@@ -64,9 +68,17 @@ pub fn mono(size: f32) -> FontId {
 
 // ── glyphs, each one checked against the bundled Hack font ──────────────────────
 
-/// Ramp used by the ASCII flame, coldest first. Every one of these is in Hack.
-#[allow(dead_code, reason = "the flame indexes it; the inspector and tests scan it")]
-pub const FLAME_GLYPHS: [char; 7] = [' ', '˙', ':', '^', '▒', '▓', '█'];
+/// Ramp used by the ASCII flame, shallowest first: the flame indexes it by how deep
+/// a cell sits inside the silhouette. Every one of these is in Hack.
+///
+/// **No block glyphs, ever.** An earlier ramp ended `▒ ▓ █`, and the block stacked
+/// into solid bars that read as a chart rather than a flame. It was banned outright
+/// during the design session recorded in `design/flame/CLAUDE.md`, and the flame's
+/// own tests assert the ban on every cell they paint. The middle dot is the one
+/// non-ASCII member and is already verified against the bundled font, since the
+/// interface draws it as a separator.
+pub const FLAME_GLYPHS: [char; 12] =
+    ['·', ':', ';', '!', '*', 'c', 'o', 'x', '%', '&', '#', '@'];
 
 /// The planner has committed to a plan. Replaces the mockup's `★`, which is absent
 /// from the bundled fonts and renders as an empty box.
@@ -145,15 +157,33 @@ pub fn lerp_colour(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-/// Samples the flame ramp. `heat` runs 0 (coolest, deep red) to 1 (pale core).
-pub fn flame_ramp(heat: f32) -> Color32 {
-    let stops = [FLAME_4, FLAME_3, FLAME_2, FLAME_1, FLAME_0];
-    let h = heat.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
-    let i = h.floor() as usize;
-    if i >= stops.len() - 1 {
-        return stops[stops.len() - 1];
+/// The flame's depth gradient, as position and colour pairs running from the rim of
+/// the silhouette to its core.
+///
+/// **The positions are the design, not the colours.** They are spaced 20/20/20/40, so
+/// the near-white core owns the top 40% of the depth range while the three reds and
+/// oranges share the bottom 60%. Even spacing was what the flame had at v10, and it
+/// was rejected as "colour bands not smooth": a flame's interior is mostly bright,
+/// and giving the bright end a single fifth of the range compresses it into a line.
+pub const FLAME_DEPTH_STOPS: [(f32, Color32); 5] = [
+    (0.0, Color32::from_rgb(0x6E, 0x1A, 0x10)),
+    (0.2, Color32::from_rgb(0xC4, 0x3A, 0x18)),
+    (0.4, Color32::from_rgb(0xF6, 0x82, 0x1F)),
+    (0.6, Color32::from_rgb(0xFF, 0xC9, 0x6B)),
+    (1.0, Color32::from_rgb(0xFF, 0xF8, 0xE1)),
+];
+
+/// Samples the flame's depth gradient. `depth` runs 0 at the silhouette's rim to 1 at
+/// the cell furthest inside it.
+pub fn flame_depth_colour(depth: f32) -> Color32 {
+    let d = depth.clamp(0.0, 0.999);
+    let mut i = 0;
+    while i < FLAME_DEPTH_STOPS.len() - 2 && d > FLAME_DEPTH_STOPS[i + 1].0 {
+        i += 1;
     }
-    lerp_colour(stops[i], stops[i + 1], h - i as f32)
+    let (from, a) = FLAME_DEPTH_STOPS[i];
+    let (to, b) = FLAME_DEPTH_STOPS[i + 1];
+    lerp_colour(a, b, (d - from) / (to - from))
 }
 
 /// Applies the palette to egui's own widget styling, so buttons and scrollbars
@@ -189,14 +219,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_flame_ramp_runs_from_deep_red_to_pale_core_without_escaping_its_stops() {
-        assert_eq!(flame_ramp(0.0), FLAME_4);
-        assert_eq!(flame_ramp(1.0), FLAME_0);
+    fn the_depth_gradient_runs_from_deep_red_rim_to_near_white_core() {
+        assert_eq!(flame_depth_colour(0.0), FLAME_DEPTH_STOPS[0].1);
         // Out of range must clamp rather than index past the end.
-        assert_eq!(flame_ramp(-5.0), FLAME_4);
-        assert_eq!(flame_ramp(9.0), FLAME_0);
-        // And it must actually vary in between.
-        assert_ne!(flame_ramp(0.25), flame_ramp(0.75));
+        assert_eq!(flame_depth_colour(-5.0), FLAME_DEPTH_STOPS[0].1);
+        let hottest = flame_depth_colour(9.0);
+        assert!(hottest.r() > 250 && hottest.g() > 240 && hottest.b() > 200);
+        assert_eq!(flame_depth_colour(1.0), hottest, "past the last stop must clamp");
+    }
+
+    #[test]
+    fn the_depth_gradient_gets_monotonically_brighter_with_no_visible_band_edges() {
+        // The v10 rejection was "colour bands not smooth", so this checks the two
+        // things that produce a visible band: a step at a stop boundary, and a
+        // channel that goes backwards somewhere in the middle.
+        let mut previous = flame_depth_colour(0.0);
+        for i in 1..=1000 {
+            let c = flame_depth_colour(i as f32 / 1000.0);
+            for (was, now) in [
+                (previous.r(), c.r()),
+                (previous.g(), c.g()),
+                (previous.b(), c.b()),
+            ] {
+                assert!(now >= was, "the gradient cooled at {i}/1000: {previous:?} then {c:?}");
+                assert!(now - was <= 3, "the gradient stepped at {i}/1000: {previous:?} then {c:?}");
+            }
+            previous = c;
+        }
+    }
+
+    #[test]
+    fn the_bright_end_of_the_gradient_owns_the_top_forty_percent_of_the_range() {
+        // The 20/20/20/40 positioning, as an assertion rather than a comment. Even
+        // spacing would put the fourth stop at 0.75 instead of 0.6.
+        assert_eq!(FLAME_DEPTH_STOPS[3].0, 0.6);
+        assert_eq!(FLAME_DEPTH_STOPS[4].0, 1.0);
+        for i in 0..FLAME_DEPTH_STOPS.len() - 1 {
+            assert!(
+                FLAME_DEPTH_STOPS[i].0 < FLAME_DEPTH_STOPS[i + 1].0,
+                "the stops are out of order at {i}"
+            );
+        }
     }
 
     #[test]

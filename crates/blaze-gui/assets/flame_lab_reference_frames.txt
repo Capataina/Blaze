@@ -1,0 +1,239 @@
+# Reference frames rendered by design/flame/flame-lab.html itself, driven headless
+# in node with its own hash, corpus, jump graph, eigenbasis, boil, distance
+# transform and glyph ramp. The Rust port must reproduce them glyph for glyph.
+#
+# Regenerate by extracting the lab's script into node, running the engine at
+# C=38 R=56 with combo(0.45, <seed>, 30), and printing the glyph grid after
+# <frame_index> updates. A block header is: frame <seed> <frame_index>
+#
+# The far-out frames are the point. A port can match at frame 30 and drift by
+# frame 120 if anything accumulates in the wrong precision, and it did: the
+# crossfade counter was an f32 and moved a transition by a whole frame.
+frame 1 30
+                                      
+                    ::::              
+                   :;;;:              
+                  ·:!;;·              
+                  :::::·              
+                  :·:                 
+                                      
+                                      
+                                      
+                                      
+                                      
+                                      
+                                      
+                      ··::            
+              :::::::·:;;:            
+             ::;;;;;;;::::       :::  
+            :;!!!!!!!;:          :;:  
+           ::;!*****!;;:·        :::  
+          ::;!*cccoc*!!;::            
+         ·:;!**cooc*!!;;;:            
+         :;!**coooc!!:::::::·         
+        ·:;!*coooc*!;·  :;;;::        
+        :;!*ccoccc*!;·  :;!;;;::      
+        :;!!***c***!;·   ::;!;;::     
+        ·:;!!!!!!!*!;:    ·:;*!;:     
+         ·::;;;;;!!!;:     :;!*;::    
+           :::::::!!;:     :;**!;:    
+                 ·;!;:    ·:;**!;::   
+                 :;!;;::::;!!*!;::    
+                ·;;!!!;;;;!!*!!::     
+              ·::!!***!!!!**!;::      
+            ·::;!!**cc****c*;:·       
+           ·:;;!!**ooocccc*!::        
+          ·;!!***ccoxxoooo*!::        
+          :;!*ccccoxx%xxocc!;·        
+         :;!!coooxx%%&%%xo**;::       
+         :;!*coxxx%&&#&&xoc*!;:       
+         :;!*co%%&&##@#&xxc*!!;:      
+         ·;!*cox%&#@@@#&%xoc*!;::     
+         :;;!*oxx%##@@#&%xocc*!;:     
+          ·;!*cox%&#@@@#&%xooc*;;·    
+          ·:;**ox%&#@@@##%xxc**!::    
+           :;!*cxx%&#@@@&%xoc*;;:     
+           :;!*cox%#@@@#&xxcc!;:·     
+           ·;**co%%&#@@&%xoc**;:      
+           ::!*co%%&#@#&&xoo*!;·      
+           ·;!*cox%####&&xoc*!::      
+           ·;!cco%%###&&%oo*!;··      
+           :;!*cox%%&&%%xoc*!;:       
+           :;!*ccoxx%%xxxcc*!;·       
+           ·;!!*coooxxoocc**;:·       
+            :;!**ccooccc***;;:        
+            ::!!!!*co***!!;;;:        
+             ·:;;;!*c*!;;;:::         
+              ::::;*c*!;:::           
+                 ·:;!;::              
+frame 1 120
+                                      
+                                      
+                                      
+                                      
+                                      
+                                      
+                                      
+                                      
+                                      
+                                      
+                                      
+                                      
+                                      
+                                      
+            ·::::::::   :::::···      
+             ·:;;;;;:: ·;;;;;;::      
+              ::!!!!;:· :;;!!:·       
+           ····:!***!::  ·;!!;::      
+           ···:·*coc!;:  ·:!*!!::     
+           ······!**!;:  :;!**!;:     
+ ···     ········!**!;:  ·;!**!;;:    
+ :;·         ···:!**!:::::;!*c*!;:·   
+ ::·            :;!**;!;;!!!co**!;:   
+               ::;*c**!!!***ccc*!;:   
+               :;!*ccc***cccooo*!;:   
+               ::!**ooccccoxxoo*!;:   
+                :;!*coooxoxxxo**!;:   
+                ··:::coxx%%xoc*;;::   
+           ·    ··:::;;%%%%xc*!;::    
+          ····· ·:·:::;x%%%oc*!;·     
+         ····:·· ·:::;cx%%xoc*!:·     
+         ·:!;·······:*co%xxo*!···     
+         ·;!**!;· ·::*coxxoc*:··      
+         :;!**!;: ··!**coxoc;···      
+         :;!***!:· :;!*coxo*!···      
+         :;!!**!;:::;!*cxoc*!··       
+          ·:!***!;;;!*coxoc*;··       
+           :;!*c*!!***oooo*!::·       
+           :;!*cc**ccooxoc*!;·        
+          ·:;!coocccoooxoc*!;·        
+          ·;!*coxxoox%%%oc*!;:        
+          ·;!*cox%x%%&%xoc*!;·        
+          :;!*co%%%&&#%%occ*;:·       
+          :;!*cox%&##&%xocc!;·        
+          :;!ccox&&###&%xcc*;:·       
+          :;!*cox&&###%xxc**;·        
+          :;!*cox%&##&&xxo*!;:        
+          ·;!*cco%%##&%xoc*!;:        
+          ·:;!*cxx&&&&%xoc*!;:        
+           :;!*ccxx%%%xooc!!;:        
+           ·;!!*oooxxxoocc*!::        
+            :;!**ccooccc**!;:         
+            ::!!***oo*!*!!;::         
+             ·:;!;*c**!;;;::          
+              :::;!cc!!;:::           
+                ::!**!;:              
+frame 1 600
+                                      
+                                      
+                                      
+                                      
+                                      
+                              ·:··    
+                         ·::::::::·   
+                       ··;:!;:;:::·:  
+                       :;;!!;;::::    
+                 ··:  ::!***!!:       
+                 ·;;:·:!!*cc*;;:      
+                 :;;;;!!cccc*;;:·     
+                 :;!!!**coc*!;: ·     
+                 ::!!*ccoo*!!:        
+                  :;**oxxoc*!:·       
+                  ···::*cxc*!!;::     
+                  ······:ooc*!!;:·    
+                   ···:···:·;**!::    
+                    ·:····!cooc*!;:   
+                    ·····:!coooc!;:   
+                        ·;*coooc*!;·  
+                     ·::;!!coxoc*!:·  
+       ::::·     ·::·:;;;*c*ooc**;·   
+      :;;;;::·  ·:!;;;!!;!!*c*!:···   
+       :;;!!;:  ::;!!*!:···::::····   
+       :·:;;;:   :!!c!;: ··:··:··     
+          :;;:  :;!*c*!;:···::·       
+          ····· ·;!cc**;;:····        
+         ····· ::!*cocc!;:   ::::::   
+         ···· ·:;**cooc*;::::;;;;;:·  
+              :;!*coxxc*!;;;!;!*!!;·  
+            ··:!*coo%xocc!!!!****!;·  
+           ··:;!*co%%%oooc*c*c*!;;;:  
+          ··:;***ox%&%xxoxcc**!!;::   
+         ·::!*cooox%#&%%xxxc*!!::     
+         ·:!*cooxx%&###&%xcc*!;:      
+         ·;!coo%%%&&#@#&xxc*!::       
+         ·;**ox%&&#@@@#%xoc*;::       
+        ·:!*cox%&#@@@@&%ooc!;:        
+         :!!*cx%%#@@@#&%xo*!;·        
+         ·:!*cox%&@@@@&%xo**;:        
+          ·!!*cx%&#@@#&%xc**;·        
+          ::!*co%%&@@#&%occ*::        
+           :;!*ox%&#@#&%xcc!;·        
+           :;**ox%&#@#&%xcc!;:        
+           :;!*ox%&#@@&%xoc*;·        
+          ·:!*cox&#@@#&%xoc!;·        
+          ·;!*oox&#@@#&%xc*!;·        
+          ·;!*co%%###&&%xcc!;·        
+          :;!*cox%&&%%%xxc*!;·        
+          ·:!!*ooxx%xxoooc**;:        
+           :;!*ccoo%ooccc*!;;:        
+            :;!**coxoc**!!;::         
+            ·:;!!*coc*!;;;;:          
+             ::;!*coc*!;:::           
+               :;!coc!;:              
+frame 11 300
+                                      
+                    ::::              
+                   :::;·              
+                  ·:!;;·              
+                  :::;:·              
+                  ·::··               
+                     ··               
+                    ····              
+                    ···               
+                  ····                
+                    ··                
+                                      
+                                      
+                      ··::            
+           ···:::::::·;;::            
+            ·;;;;;;;;;:;;:       ::·  
+            :;!!!!!!!!!···       ·;:  
+           ·:;********c!:··      :::  
+          ::;;*cccoococ*;:·           
+         ·:;!**coooooocc!!···         
+         ·;!**coxxxx%c*c*!;;:··       
+        ·:;!*coxx%%%%c::c*!!;;·       
+        :;!!ccxx%x%&&o::ccc!!!::      
+        :;!**ccooxx%%%:::oc**!;::     
+        ·:;!**ccccox%&::::cc**!;:     
+         ·;;!!***coo%&::::·oc**;::    
+          ·;;;!!**oxx&!;:::xoc*!;:    
+          ····:·:!cox%!:::ccc**;;:·   
+              ···*cco%&%oooc**!;::    
+               ·;!*cox%%xoo**!;:·     
+              ·:;*cox%%%xoc*!;::      
+            :::!!*cox%%%xcc*;:·       
+           ::;;!!*co%&%xoc*!;·        
+          ·:!!***oox%&%xoo*!;:        
+          :;!*ccccxx%&%xoc*!;·        
+         :;!!cccoxx%&#%xxo**;::       
+         :;!*coxxx%%&#&%xoc*!;:       
+         ·;!*co%%%&##@#%xxc*!!;:      
+         ·;!*ccx%&#@@@#&xxoc!!;::     
+         ·;;!*oox%##@@#&%xoc**!;·     
+          ·;!*cox%&#@@@#&%ooo*!;:·    
+          ·;;**ox%&#@@@##%xxc**!::    
+           :;!*cox%&#@@#&%xoc*;;:     
+           :;!*cox%&#@@#&xxcc!!:·     
+           ·;!*cox%&#@@&%xoc*!;:      
+           :;!*co%%&#@#&&xoo*!;·      
+           :;!*cox%&###&%xoc*!;:      
+           ·;!*cox%&#&&&%oo*!;:·      
+           :;!*cox%%&%%%xoc*!;:       
+           :;!*ccoxx%%xooc**!;:       
+           ·;!!*ccooxxoocc**;:·       
+            :;!**ccocccc***;;:        
+            ::!!!!*co*!*!!;;;:        
+             ·:;;;!***!;;;:::         
+              ::::;*c!!;:::           
+                 ·:;!!;:              

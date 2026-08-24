@@ -182,7 +182,12 @@ impl BlazeApp {
         let screen = ui.max_rect();
 
         self.atmosphere.advance(dt);
-        self.rail_flame.advance(dt);
+        // Reduced motion holds the mark on a static frame. Not advancing is the whole
+        // mechanism: the constructor leaves a settled flame, so a mark that is never
+        // advanced is a finished drawing rather than a half-lit one.
+        if !self.reduced_motion {
+            self.rail_flame.advance(dt);
+        }
         self.atmosphere
             .paint(&ctx.layer_painter(egui::LayerId::background()), screen, self.reduced_motion);
 

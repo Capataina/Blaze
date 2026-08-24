@@ -10,6 +10,7 @@
 //! The window and the headless pilot call the same `RaceModel`, so anything an agent
 //! can check on the command line is the same arithmetic a viewer is watching.
 
+mod build_flame_eigenbasis;
 mod design_tokens;
 mod draw_advantage_over_best_stock_chart;
 mod draw_atmosphere_layers;
@@ -17,6 +18,7 @@ mod draw_chart_primitives;
 mod draw_cumulative_race_chart;
 mod draw_organic_ascii_flame;
 mod inspect_layout_geometry;
+mod load_flame_corpus;
 mod load_measured_rates;
 mod place_row_with_left_and_right;
 mod render_lane_cockpit;
@@ -25,6 +27,7 @@ mod render_stub_page;
 mod simulate_race_from_measured_rates;
 mod run_app_shell;
 mod run_headless_pilot;
+mod sample_flame_noise;
 mod show_ignition_overlay;
 
 /// Maps a lane name to the architecture it races. Lanes are the viewer's vocabulary;
