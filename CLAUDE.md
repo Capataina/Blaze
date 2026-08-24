@@ -810,13 +810,25 @@ What genuinely remains, in dependency order:
    expose the two axes the evidence matrix already swept forward-only, so
    mlp@2049, mlp@1024, attn@257 and attn@384 run through the SAME training
    workload rather than a second one; defaults stay at the measured cells
-   (1025, 256) and a test asserts it. `--veto-mask` plus
+   (1025, 256) and a test asserts it. `--veto-boundaries` plus
    BLAZE_MAX_OPS_PER_KERNEL are the planner-blind-vs-headroom-absent
    separator, and both are VERIFIED to reach the training path structurally —
-   counts move on all three architectures with no timing involved. Caveat that
-   must travel with any forced mask: cut positions are STREAM positions and do
-   not map onto the forward-only ones under a backward pass, so a mask is an
-   exploration tool, never a replay of a forward-only winner.
+   counts move on all three architectures with no timing involved.
+   USE --veto-boundaries, NOT --veto-mask. The mask shipped first and two
+   adversarial reviews killed it as the separator: `should_veto_merge` tests
+   `boundary < 64` before consulting the bitmask, while attention under a
+   backward pass discovers 99 boundaries running out to position 197 — 57 of
+   them unreachable by ANY mask. A mask sweep finding nothing is therefore
+   indistinguishable from a winning cut out of range, which is the exact
+   question the separator exists to answer. The patch's boundary-list control
+   has no ceiling and its own doc comment already said so, having been built
+   when the stride veto failed for the same reason. Every structural run's
+   trace now carries `merge_boundaries_maskable` so the ceiling is observed
+   rather than remembered.
+   Caveat that must travel with ANY forced plan: cut positions are STREAM
+   positions and do not map onto the forward-only ones under a backward pass,
+   so a forced plan is an exploration tool, never a replay of a forward-only
+   winner.
    The 27-run protocol is built and NOT run — scripts/run-real-workloads.sh
    --full. Sizing from the smoke: a 60 s window gives every architecture at
    least 500 settled steps (cnn ~4770, attention ~1850, mlp ~555) and no run
