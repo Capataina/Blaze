@@ -38,7 +38,6 @@ mod render_guessed_wrong_page;
 mod render_experiment_designer_page;
 mod render_lane_cockpit;
 mod render_research_page;
-mod render_stub_page;
 mod render_two_arm_race_lane;
 mod simulate_race_from_measured_rates;
 mod run_app_shell;

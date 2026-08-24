@@ -427,10 +427,10 @@ fn draw_spread_and_honesty(ui: &mut Ui, rates: &MeasuredRates, content: f32, tim
         content,
         0.5,
         |ui: &mut Ui, left: f32| {
-            verdict_column(ui, left, "Blaze wins when", FLAME_1, &cases.0, time);
+            verdict_column(ui, left, "Blaze wins when", FLAME_1, BadgeTone::Blaze, &cases.0, time);
         },
         |ui: &mut Ui, right: f32| {
-            verdict_column(ui, right, "Blaze loses when", STOCK_A, &cases.1, time);
+            verdict_column(ui, right, "Blaze loses when", STOCK_A, BadgeTone::Stock, &cases.1, time);
         },
     );
 }
@@ -455,6 +455,7 @@ fn verdict_column(
     width: f32,
     title: &str,
     colour: egui::Color32,
+    tone: BadgeTone,
     cases: &[VerdictCase],
     time: f64,
 ) {
@@ -474,7 +475,7 @@ fn verdict_column(
                 // in a card is already top-down.
                 ui.scope(|ui| {
                     ui.multiply_opacity(reveal);
-                    draw_badge(ui, &case.badge, BadgeTone::Blaze);
+                    draw_badge(ui, &case.badge, tone);
                     ui.add_space(4.0);
                     paragraph(ui, inner, &case.detail, body(12.5), MUTED);
                 });

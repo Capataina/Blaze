@@ -15,6 +15,11 @@ use egui::{Align2, Color32, CornerRadius, Sense, Stroke, StrokeKind, Ui, Vec2};
 pub enum BadgeTone {
     /// `.badge`: hairline border, dim text. The default for a stock arm.
     Neutral,
+    /// The stock arms' cold steel: STOCK_A border at half alpha, STOCK_A text. The
+    /// mock has no dedicated class for this — it colours stock columns with the same
+    /// steel it uses for their titles, and a badge in a losing column reading in
+    /// victory orange was the landing page's escalated defect.
+    Stock,
     /// `.col.blazecol .who .badge`: `border-color:rgba(246,130,31,.5)`, Blaze text.
     /// Reserved for whichever badge belongs to the adaptive column.
     Blaze,
@@ -41,6 +46,10 @@ pub fn draw_badge(ui: &mut Ui, text: &str, tone: BadgeTone) -> egui::Response {
     if ui.is_rect_visible(rect) {
         let (border, text_colour) = match tone {
             BadgeTone::Neutral => (HAIRLINE, DIM),
+            BadgeTone::Stock => (
+                Color32::from_rgba_unmultiplied(0x8A, 0x93, 0xA6, 0x80),
+                crate::design_tokens::STOCK_A,
+            ),
             BadgeTone::Blaze => (Color32::from_rgba_unmultiplied(0xF6, 0x82, 0x1F, 0x80), BLAZE),
         };
         // `border-radius:20px` on a ~16pt-tall badge is a full capsule; CSS clamps a
