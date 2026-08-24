@@ -1,15 +1,23 @@
 //! The architectures under test.
 //!
 //! One subfolder per architecture family, so the repertoire grows into
-//! structure rather than into a flat list. Each family gets its own
-//! `CLAUDE.md` describing what shape of fusion problem it exists to pose.
+//! structure rather than into a flat list. Each family's `mod.rs` doc comment
+//! describes what shape of fusion problem it exists to pose; the folder's
+//! shared `CLAUDE.md` owns the argument for why these are one comparable set,
+//! which is a thing no single family can state about itself.
 //!
 //! ```text
-//!   mlp/            elementwise chains after matmuls — the common case
-//!   elementwise/    pure memory-bound chain, no matmuls at all
-//!   attention/      nested matmuls around a reduction
-//!   convolutional/  layout and spatial fusion
+//!   mlp/                  elementwise chains after matmuls — the common case
+//!   elementwise/          pure memory-bound chain, no matmuls at all
+//!   attention/            nested matmuls around a reduction
+//!   convolutional/        layout and spatial fusion
+//!   squeeze_excitation/   reduce-then-broadcast without a matmul in sight
+//!   group_norm/           live normalisation statistics — two chained reductions
 //! ```
+//!
+//! The last two are **built but not classified**: they exist, they run, and no
+//! fusion measurement has been taken on either. They are candidates for the
+//! *intermediate wins* category rather than members of it.
 //!
 //! These are chosen as **fusion topologies, not as models**. None trains to a
 //! useful accuracy and none is tuned; the only properties that matter are the
@@ -27,12 +35,16 @@
 pub mod attention;
 pub mod convolutional;
 pub mod elementwise;
+pub mod group_norm;
 pub mod mlp;
+pub mod squeeze_excitation;
 
 pub use attention::AttentionBlockShape;
 pub use convolutional::ConvolutionalNetworkShape;
 pub use elementwise::ElementwiseChainShape;
+pub use group_norm::GroupNormTowerShape;
 pub use mlp::ResidualStackShape;
+pub use squeeze_excitation::SqueezeExcitationShape;
 
 /// Which architecture a run is exercising.
 ///
@@ -46,6 +58,8 @@ pub enum Architecture {
     ElementwiseChain,
     Attention,
     Convolutional,
+    SqueezeExcitation,
+    GroupNormTower,
 }
 
 impl Architecture {
@@ -55,16 +69,26 @@ impl Architecture {
             "chain" | "elementwise" => Some(Architecture::ElementwiseChain),
             "attention" => Some(Architecture::Attention),
             "cnn" | "convolutional" => Some(Architecture::Convolutional),
+            "se" | "se_block" | "squeeze_excitation" => Some(Architecture::SqueezeExcitation),
+            "gn" | "groupnorm" | "group_norm" => Some(Architecture::GroupNormTower),
             _ => None,
         }
     }
 
-    pub fn all() -> [Architecture; 4] {
+    /// Every architecture, for anything that wants to iterate the repertoire.
+    ///
+    /// Deliberately NOT the set the `selection` branch reproduces — that branch
+    /// checks the planner against conclusions v1 measured by hand, and only
+    /// four architectures have been measured. An unclassified architecture
+    /// appearing there would assert a result nobody has taken.
+    pub fn all() -> [Architecture; 6] {
         [
             Architecture::ResidualStack,
             Architecture::ElementwiseChain,
             Architecture::Attention,
             Architecture::Convolutional,
+            Architecture::SqueezeExcitation,
+            Architecture::GroupNormTower,
         ]
     }
 
@@ -74,6 +98,8 @@ impl Architecture {
             Architecture::ElementwiseChain => "chain",
             Architecture::Attention => "attention",
             Architecture::Convolutional => "cnn",
+            Architecture::SqueezeExcitation => "se",
+            Architecture::GroupNormTower => "gn",
         }
     }
 
@@ -84,6 +110,8 @@ impl Architecture {
             Architecture::ElementwiseChain => "pure memory-bound chain, no matmuls",
             Architecture::Attention => "nested matmuls around a reduction",
             Architecture::Convolutional => "layout and spatial fusion",
+            Architecture::SqueezeExcitation => "reduce-then-broadcast, no matmul",
+            Architecture::GroupNormTower => "two chained reductions per block",
         }
     }
 }

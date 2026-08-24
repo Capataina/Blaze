@@ -126,6 +126,53 @@ fn main() {
                 }
             })
         }
+        Architecture::SqueezeExcitation => {
+            // Clamps must match blaze-bench's adapter exactly. If they drift
+            // the two arms silently measure different networks, which does not
+            // present as an error — it presents as a patch overhead figure.
+            let shape = networks::SqueezeExcitationShape {
+                batch: batch.min(32),
+                size: width.min(64),
+                channels,
+                expansion,
+                reduction: env_usize("BLAZE_SE_REDUCTION", 4),
+                depth: depth.min(6),
+            };
+            let stack = shape.init(&device);
+            let input = Tensor::<4>::random(
+                [shape.batch, shape.channels, shape.size, shape.size],
+                Distribution::Default,
+                &device,
+            );
+            let mut sink = None;
+            Box::new(move || {
+                for _ in 0..PASSES_PER_ITERATION {
+                    sink = Some(stack.forward(input.clone()));
+                }
+            })
+        }
+        Architecture::GroupNormTower => {
+            let shape = networks::GroupNormTowerShape {
+                batch: batch.min(32),
+                size: width.min(64),
+                channels,
+                groups: env_usize("BLAZE_GROUPS", 8),
+                depth: depth.min(6),
+                ..Default::default()
+            };
+            let tower = shape.init(&device);
+            let input = Tensor::<4>::random(
+                [shape.batch, shape.channels, shape.size, shape.size],
+                Distribution::Default,
+                &device,
+            );
+            let mut sink = None;
+            Box::new(move || {
+                for _ in 0..PASSES_PER_ITERATION {
+                    sink = Some(tower.forward(input.clone()));
+                }
+            })
+        }
         Architecture::Convolutional => {
             let shape = networks::ConvolutionalNetworkShape {
                 batch: batch.min(128),

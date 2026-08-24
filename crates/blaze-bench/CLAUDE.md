@@ -2,7 +2,7 @@
 
 The rig that answered the v1 gate, and then survived it. It was written as a throwaway experiment to decide whether Blaze exists; the gate passed, and the rig became the thing that drives `blaze-core` against real hardware and checks the planner still agrees with what v1 measured by hand.
 
-**It is deliberately thin.** Everything that decides anything — enumeration, the confirm gate, the measurement protocol, the equivalence check, selection — lives in `blaze-core`. This crate owns the architectures under test, the terminal presentation, and the comparison branches, so that adding a fifth architecture cannot get the measurement wrong.
+**It is deliberately thin.** Everything that decides anything — enumeration, the confirm gate, the measurement protocol, the equivalence check, selection — lives in `blaze-core`. This crate owns the architectures under test, the terminal presentation, and the comparison branches, so that adding an architecture cannot get the measurement wrong. That claim was tested on 2026-08-24: two new architectures landed as a network file, an adapter arm and an enum variant each, and touched no measurement code at all.
 
 The measurement protocol is still the one thing that must not drift, because numbers taken under a different protocol cannot be compared with numbers taken under this one. **It no longer lives here.** It is `blaze-core/src/measure_candidate_plans.rs` (how a sample is taken) and `blaze-core/src/summarise_timing_samples.rs` (what a set of samples means).
 
@@ -38,24 +38,33 @@ blaze-bench/
       ├─ attention/
       ├─ convolutional/
       ├─ elementwise/
-      └─ mlp/
+      ├─ group_norm/          built 2026-08-24, NOT yet classified
+      ├─ mlp/
+      └─ squeeze_excitation/  built 2026-08-24, NOT yet classified
 ```
 
-## Four branches, selected by `BLAZE_BRANCH`
+## Five branches, selected by `BLAZE_BRANCH`
 
 ```
-selection   default. The planner across all four architectures, checked against
-            the four conclusions v1 measured by hand
+selection   default. The planner across the four CLASSIFIED architectures,
+            checked against the four conclusions v1 measured by hand
 single      the planner on one architecture (BLAZE_NETWORK)
 forced      one fixed plan, timed, planner switched off. The arm branch 1 drives
 adaptive    the live-loop observer: planner on, ordinary loop, watch what it decides
+smoke       does this architecture run, and are its outputs numbers? No planner,
+            no timing — added 2026-08-24 as the gate a new network passes before
+            it is allowed near a measurement
 ```
+
+**`smoke` exists because timing does not check correctness.** A forward pass returning nothing but NaN produces a respectable median and a tight band, and every other branch here would report it as healthy. The smoke branch reads the output back to the host, inspects every value, and exits non-zero naming the first offender — which is the only cheap way to tell a new network apart from a broken one. Its wall-clock numbers are not measurements and must never be quoted as such.
+
+`selection` deliberately covers four architectures rather than six: it reproduces conclusions v1 measured by hand, and only four have been measured. An unclassified architecture appearing there would assert a result nobody has taken.
 
 `adaptive` only engages the planner if `burn.toml` carries `planner = "adaptive"` under `[fusion]`; without it the loop still runs, on Burn's own plan, and the binary says so rather than silently reporting a static run as an adaptive one.
 
 `comparisons/CLAUDE.md` maps these onto the three comparison branches and their driver scripts.
 
-**Known discrepancy in the source:** `main.rs`'s module doc lists a fifth branch, `probe` ("can a plan be switched inside one process?"). The match arm and the error message both say `adaptive`, and there is no `probe` arm. The doc comment is stale — the probe question was answered by `d606c7d` and the branch became `adaptive`. Recorded here rather than fixed; this file does not edit code.
+**Resolved 2026-08-24.** `main.rs`'s module doc used to list a fifth branch, `probe` ("can a plan be switched inside one process?"), that no match arm implemented — the probe question was answered by `d606c7d` and the branch became `adaptive`. The doc block was being rewritten anyway to add `smoke`, so the stale entry was corrected in the same change rather than left as a known lie in a list that was already being edited.
 
 ## What is process-global, what is not, and why comparisons still cross processes
 
@@ -88,17 +97,19 @@ Read by **this crate** (`main.rs`), defaults from `WorkloadConfig::default` and 
 
 | Variable | Default | What it moves |
 |---|---|---|
-| `BLAZE_BRANCH` | `selection` | which of the four branches runs |
-| `BLAZE_NETWORK` | `attention` | architecture for `single` / `forced` / `adaptive` — `mlp`, `chain`, `attention`, `cnn` |
+| `BLAZE_BRANCH` | `selection` | which of the five branches runs |
+| `BLAZE_NETWORK` | `attention` | architecture for `single` / `forced` / `adaptive` / `smoke` — `mlp`, `chain`, `attention`, `cnn`, `se`, `gn` (aliases in `networks/mod.rs`). The rejection message derives this list from `Architecture::all()` rather than restating it |
 | `BLAZE_PLAN` | `full` | `forced` only: `full` or `none`/`unfused` |
-| `BLAZE_STEPS` | 400 | `adaptive` only: steps in the observed loop |
+| `BLAZE_STEPS` | 400 | steps in the observed loop (`adaptive`); forward passes before readback (`smoke`, default 20) |
 | `BLAZE_QUIET` | unset | suppress the pretty output |
 | `BLAZE_BATCH` | 256 | batch size |
 | `BLAZE_WIDTH` | 1024 | model width |
 | `BLAZE_DEPTH` | 8 | depth (residual blocks / chain length / conv layers) |
 | `BLAZE_EXPANSION` | 4 | feed-forward expansion ratio |
 | `BLAZE_SEQ` | 256 | sequence length (attention) |
-| `BLAZE_CHANNELS` | 32 | channel count (CNN) |
+| `BLAZE_CHANNELS` | 32 | channel count (CNN, SE, GroupNorm) |
+| `BLAZE_SE_REDUCTION` | 4 | SE only: squeeze ratio — the bottleneck is `channels × expansion / reduction` |
+| `BLAZE_GROUPS` | 8 | GroupNorm only: normalisation groups. Must divide `BLAZE_CHANNELS` evenly or the run panics with both values named |
 | `BLAZE_WARMUP_MS` | 300 | target warm-up **duration**, converted to a count by a pilot |
 | `BLAZE_MEASURE_MS` | 400 | target measurement duration, likewise |
 | `BLAZE_MIN_WARMUP` | 3 | floor on warm-up iterations |
@@ -137,14 +148,15 @@ Everything unset must be bit-identical to stock Burn. That invariant is priced, 
 
 ## Current state — 2026-08-24
 
-Version 0.2.0. Builds and runs on Apple M5 / Metal against `vendor/burn-blaze` (Burn `0.22.0-pre.2` @ `2c06be35` + the Blaze patch).
+Version 0.2.1. Builds and runs on Apple M5 / Metal against `vendor/burn-blaze` (Burn `0.22.0-pre.2` @ `2c06be35` + the Blaze patch).
 
-All four branches run. Branch 3 is the rig-local validation that matters: driving `blaze-core` across the four architectures, **all four of v1's hand-measured conclusions reproduce through the planner** (`979e021`) — which is simultaneously evidence the planner works and evidence the hand runs were right, since a disagreement would have implicated one of them.
+All five branches run. Branch 3 is the rig-local validation that matters: driving `blaze-core` across the four architectures, **all four of v1's hand-measured conclusions reproduce through the planner** (`979e021`) — which is simultaneously evidence the planner works and evidence the hand runs were right, since a disagreement would have implicated one of them.
 
 **The result numbers themselves live in the root `CLAUDE.md`'s decision record, which owns them.** They are not restated here: a second copy is a liability, because the next correction lands in one and silently falsifies the other. What is local to this rig is the above — how it runs, what it measures, and what it enforces.
 
 ## Planned work
 
+- **Classify `se` and `gn`.** Both were built and smoke-tested on 2026-08-24 and neither has been measured, so the 4/4/4 matrix's *intermediate* row still has one member. The runs were deliberately not taken in the build session, to keep GPU timings clean. Pass explicit shapes rather than accepting the defaults — `networks/CLAUDE.md` carries the reason and the numbers — and add each to `known_conclusions()` only *after* it has a measured category, never before.
 - **The mlp unfused-rate anomaly, parked rather than claimed.** Blaze's settled unfused rate on mlp1025 (~85 ms/step marginal) looks *faster* than stock's `max_explorations=0` path (97.7 ms flat), possibly the hard-disable avoiding config-path overhead. Needs alternating runs before it is anything. Reopens the moment a branch-2 mlp number is quoted anywhere, because the arms may not be measuring the same thing.
 - **Structured per-iteration records.** Still not shipped, and now partly superseded: `forced` emits one `RESULT` line and `adaptive` one `TOTAL` line, which is all the driver scripts consume. What is missing is per-iteration output for distribution analysis after the fact — worth doing only when a claim needs the shape of a distribution rather than its median.
 

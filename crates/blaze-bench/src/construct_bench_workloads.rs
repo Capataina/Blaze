@@ -1,6 +1,6 @@
 //! Turning an architecture choice into something blaze-core can drive.
 //!
-//! One adapter per architecture, all behind [`BenchWorkload`]. Adding a fifth
+//! One adapter per architecture, all behind [`BenchWorkload`]. Adding an
 //! architecture is a network file, an arm here, and a variant on
 //! [`Architecture`] — the measurement protocol, the confirm gate, the
 //! equivalence check and the reproduction pass all live in blaze-core and
@@ -12,7 +12,7 @@
 
 use crate::networks::{
     Architecture, AttentionBlockShape, ConvolutionalNetworkShape, ElementwiseChainShape,
-    ResidualStackShape,
+    GroupNormTowerShape, ResidualStackShape, SqueezeExcitationShape,
 };
 use crate::run_workload_through_burn::BenchWorkload;
 use burn::prelude::*;
@@ -29,6 +29,10 @@ pub struct WorkloadConfig {
     pub expansion: usize,
     pub seq: usize,
     pub channels: usize,
+    /// Squeeze ratio for the SE branch's bottleneck.
+    pub se_reduction: usize,
+    /// Normalisation groups for the GroupNorm tower.
+    pub groups: usize,
 }
 
 impl Default for WorkloadConfig {
@@ -40,6 +44,8 @@ impl Default for WorkloadConfig {
             expansion: 4,
             seq: 256,
             channels: 32,
+            se_reduction: 4,
+            groups: 8,
         }
     }
 }
@@ -62,6 +68,8 @@ pub fn build(
         Architecture::ElementwiseChain => Box::new(ElementwiseChainWorkload::new(config, device)),
         Architecture::Attention => Box::new(AttentionWorkload::new(config, device)),
         Architecture::Convolutional => Box::new(ConvolutionalWorkload::new(config, device)),
+        Architecture::SqueezeExcitation => Box::new(SqueezeExcitationWorkload::new(config, device)),
+        Architecture::GroupNormTower => Box::new(GroupNormWorkload::new(config, device)),
     }
 }
 
@@ -245,5 +253,107 @@ impl BenchWorkload for ConvolutionalWorkload {
     }
     fn describe(&self) -> String {
         format!("convolutional · {}", self.shape.describe())
+    }
+}
+
+// ------------------------------------------------------- squeeze-and-excitation
+
+struct SqueezeExcitationWorkload {
+    stack: crate::networks::squeeze_excitation::SqueezeExcitationStack,
+    input: Tensor<4>,
+    shape: SqueezeExcitationShape,
+    sink: Option<Tensor<4>>,
+}
+
+impl SqueezeExcitationWorkload {
+    fn new(config: &WorkloadConfig, device: &Device) -> Self {
+        // Clamped like the convolutional workload, and for the same reason: the
+        // shared config's defaults are sized for the MLP's 2-D tensors, and
+        // applying width 1024 as a spatial side length would allocate a
+        // four-dimensional tensor a thousand times larger than intended. The
+        // clamped values are what `describe` reports, so the shape actually
+        // measured is always visible in the output rather than assumed.
+        let shape = SqueezeExcitationShape {
+            batch: config.batch.min(32),
+            size: config.width.min(64),
+            channels: config.channels,
+            expansion: config.expansion,
+            reduction: config.se_reduction,
+            depth: config.depth.min(6),
+        };
+        let stack = shape.init(device);
+        let input = Tensor::<4>::random(
+            [shape.batch, shape.channels, shape.size, shape.size],
+            Distribution::Default,
+            device,
+        );
+        Self {
+            stack,
+            input,
+            shape,
+            sink: None,
+        }
+    }
+}
+
+impl BenchWorkload for SqueezeExcitationWorkload {
+    fn forward(&mut self) {
+        self.sink = Some(self.stack.forward(self.input.clone()));
+    }
+    fn snapshot(&mut self) -> (Vec<f32>, usize) {
+        let out = self.stack.forward(self.input.clone());
+        let row = self.shape.size;
+        (out.into_data().iter::<f32>().collect(), row)
+    }
+    fn describe(&self) -> String {
+        format!("squeeze-excitation · {}", self.shape.describe())
+    }
+}
+
+// --------------------------------------------------------------- group norm
+
+struct GroupNormWorkload {
+    tower: crate::networks::group_norm::GroupNormTower,
+    input: Tensor<4>,
+    shape: GroupNormTowerShape,
+    sink: Option<Tensor<4>>,
+}
+
+impl GroupNormWorkload {
+    fn new(config: &WorkloadConfig, device: &Device) -> Self {
+        let shape = GroupNormTowerShape {
+            batch: config.batch.min(32),
+            size: config.width.min(64),
+            channels: config.channels,
+            groups: config.groups,
+            depth: config.depth.min(6),
+            ..Default::default()
+        };
+        let tower = shape.init(device);
+        let input = Tensor::<4>::random(
+            [shape.batch, shape.channels, shape.size, shape.size],
+            Distribution::Default,
+            device,
+        );
+        Self {
+            tower,
+            input,
+            shape,
+            sink: None,
+        }
+    }
+}
+
+impl BenchWorkload for GroupNormWorkload {
+    fn forward(&mut self) {
+        self.sink = Some(self.tower.forward(self.input.clone()));
+    }
+    fn snapshot(&mut self) -> (Vec<f32>, usize) {
+        let out = self.tower.forward(self.input.clone());
+        let row = self.shape.size;
+        (out.into_data().iter::<f32>().collect(), row)
+    }
+    fn describe(&self) -> String {
+        format!("group-norm tower · {}", self.shape.describe())
     }
 }

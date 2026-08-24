@@ -2,7 +2,9 @@
 
 Each subfolder here defines one network whose only job is to present Burn's fusion engine with a particular **shape of fusion problem**. These are not models anybody would deploy, and their accuracy is irrelevant except as a control variable.
 
-## Why four architectures, and why these four
+## Why a set of architectures rather than one, and why these
+
+The four below are the founding set, each classified by measurement. Two more were added on 2026-08-24 and are not yet classified; the reasoning in this section is what they were chosen against.
 
 Testing one architecture risks a false negative that would kill the project wrongly. If an MLP shows no exploitable gap, that could mean the cost model is fine — or it could mean an MLP is simply not the kind of graph that exposes a bad fusion decision. You cannot tell those apart from one workload, and a false negative is the expensive failure here because it ends the project.
 
@@ -48,25 +50,47 @@ networks/
 │  ├─ mod.rs                                  family doc + re-exports
 │  └─ define_attention_block.rs               QK^T → scale → softmax → @V → proj.
 │                                             Matmuls around a REDUCTION
-└─ convolutional/   layout and spatial fusion
+├─ convolutional/   layout and spatial fusion
+│  ├─ mod.rs                                  family doc + re-exports
+│  └─ define_convolutional_network.rs         conv3×3 → relu → pool2, ×depth. The
+│                                             family carrying Burn's literal
+│                                             `TODO: proper score calculation`
+├─ squeeze_excitation/  BUILT, NOT CLASSIFIED — reduce-then-broadcast with no
+│  │                    matmul anywhere in it
+│  ├─ mod.rs                                  family doc + re-exports
+│  └─ define_squeeze_excitation_block.rs      MBConv: expand 1×1 → depthwise 3×3 →
+│                                             global avg pool → FC → sigmoid →
+│                                             channel scale → project 1×1 +
+│                                             residual, ×depth
+└─ group_norm/      BUILT, NOT CLASSIFIED — two chained reductions per block
    ├─ mod.rs                                  family doc + re-exports
-   └─ define_convolutional_network.rs         conv3×3 → relu → pool2, ×depth. The
-                                              family carrying Burn's literal
-                                              `TODO: proper score calculation`
+   └─ define_group_norm_tower.rs              conv3×3 → hand-rolled group
+                                              statistics (mean, then variance of
+                                              the centred tensor) → broadcast
+                                              normalise → scale/shift → relu +
+                                              residual, ×depth
 ```
+
+**The last two are candidates, not members of the result matrix.** They were built on 2026-08-24 from the research packet's two strongest *intermediate wins* leads, and they have been smoke-tested only: they run on both arms and produce finite outputs. No fusion measurement has been taken on either, so neither has a category. Nothing about them belongs in the root `CLAUDE.md`'s result matrix until it does.
 
 **`define_multi_layer_perceptron.rs` no longer exists.** It was renamed to `mlp/define_residual_feedforward_stack.rs` when the flat file list became one subfolder per family; anything still pointing at the old name is stale.
 
 ## Current state — 2026-08-24
 
-All four exist, run on Metal, and are driven by both arms — `blaze-bench` (patched Burn) and `blaze-baseline` (pristine Burn), which shares this folder **by source** via `#[path]` rather than as a crate dependency. A network is selected at runtime with `BLAZE_NETWORK`, verified against `mod.rs`'s `Architecture::parse` and `main.rs:106`:
+**Six architectures exist; four are classified.** The four originals below have a measured fusion category each. `squeeze_excitation/` and `group_norm/` were added on 2026-08-24 as candidates for the *intermediate wins* row and are built and smoke-tested only — they run on both arms with finite outputs, and nothing further is known about them.
+
+The four classified ones run on Metal, and all six are driven by both arms — `blaze-bench` (patched Burn) and `blaze-baseline` (pristine Burn), which shares this folder **by source** via `#[path]` rather than as a crate dependency. A network is selected at runtime with `BLAZE_NETWORK`, verified against `mod.rs`'s `Architecture::parse` and `main.rs:106`:
 
 ```
 BLAZE_NETWORK=mlp        or  residual        default when unset: attention
               chain      or  elementwise
               attention
               cnn        or  convolutional
+              se         or  se_block, squeeze_excitation
+              gn         or  groupnorm, group_norm
 ```
+
+The accepted list in the binary's own error message is derived from `Architecture::all()` rather than retyped, so it cannot drift from this enum the way the two hard-coded literals it replaced did.
 
 An unrecognised name is an error rather than a silent fallback — that is the whole reason `Architecture` is a closed enum.
 
@@ -81,6 +105,8 @@ The operator-fusion literature names mechanisms by which *partial* fusion can be
 | **Register pressure** — each fused op extends the lifetime of inputs, temporaries and partial sums until values spill to local memory | fusing more helps until it suddenly doesn't | `elementwise/` | Mechanism confirmed on this hardware — Apple Tech Talk 111373, quoted in the packet: "The GPU lowers occupancy to keep registers on chip… excessive eviction and data thrashing" |
 | **Reduce-then-broadcast** — a reduction cannot emit its first output until it has consumed its last input, so fusing across it forces the whole intermediate to stay live | the hardest legal fusion boundary is exactly where the cost turns over | `attention/` | Medium — AStitch (ASPLOS '22) names this as one of two patterns compilers mishandle. See the caveat below |
 | **Layout and data movement** — relayout cost depends on size and alignment, which a constant score cannot see | Burn scores this path as a literal `100` | `convolutional/` | Medium — the `TODO: proper score calculation` is in Burn's own tree; TensorRT#4677 reports the forced-transpose cost externally |
+| **Reduce-then-broadcast, without a matmul** — a global spatial pool collapses `[b,c,h,w]` to `[b,c,1,1]`, and the excite multiplies it straight back out | tests whether attention's interior optimum is a property of *attention* or of the *boundary*; if the mechanism is real it must reproduce in a graph made of convolutions | `squeeze_excitation/` | **Speculative, mechanistically strong** — the packet's own grade. Inference from this project's attention result plus AStitch's taxonomy; no paper measuring SE fusion partitions was found either way, so measuring it here would itself be a small novel result |
+| **Two chained reductions** — normalisation statistics reduce, broadcast, then reduce again over the broadcast output | AStitch says compilers fail this in *both* directions — redundant recompute or refusal to fuse — which is a claim that neither endpoint is right | `group_norm/` | Medium — AStitch (ASPLOS '22) names the pattern. Inherits the caveat below: it is evidence the diagnosed problem is real, not that measurement is the fix |
 
 ### The mechanism claim that was killed, and why it is recorded rather than deleted
 
@@ -124,6 +150,12 @@ A second, later trap sits beside it, and it is the mirror image: **a workload ca
 
   **This invariant now has a result to its name, and it may be the project's novel one.** The same residual stack wants full fusion at width 1024 and loses 19% to it at width 1025 — one unit apart, opposite answers, reproduced three times. The 2026-08-24 packet searched for prior art on fusion sensitivity to tensor width parity and **found none**, in either direction, which makes this apparently novel and worth its own section in the write-up. Had the invariant said "use round widths", the finding would not exist. Do not relax it.
 - **No dropout, no randomness in the forward path.** The numerical-equivalence check compares two executions of the same graph; anything stochastic makes that comparison meaningless.
+- **A boundary the workload exists to pose must actually be in the graph.** Added 2026-08-24 with `group_norm/`, where getting this wrong was one library call away and would not have failed visibly.
+
+  A normalisation layer in **inference mode does not reduce at all** — it reads statistics accumulated during training out of a stored buffer and applies them as a plain affine scale. A tower built on `nn::BatchNorm` would therefore present the fusion engine with an unbroken elementwise chain, pose none of the reduce-then-broadcast question it was built for, and still produce a tight, plausible, entirely meaningless set of timings. So the statistics are computed from the activations with tensor operations on every forward pass.
+
+  The general form, which applies to anything added here: a library call that *implements* the boundary may also *hide* or *elide* it, and the only way to know which is to check what operations the graph actually contains. This is the same class of error as the first MLP being too small to have a plan space — a workload that looks right and answers nothing.
+- **Fail loudly on an impossible shape; never clamp silently.** Both new families validate before building and panic with the offending values in the message (`channels(33) must divide evenly into groups(8) — remainder 1`). A silent clamp is worse than a crash here: the run would produce perfectly respectable timings for a network nobody asked for, and nothing downstream would ever reveal which one had been measured. The deliberate exception is the adapter's `.min()` clamps against the shared config's MLP-shaped defaults, which are reported through `describe()` and therefore visible in every run's output.
 
 ## The folder's place in the whole
 
@@ -131,20 +163,22 @@ Consumed by `blaze-bench` (the measurement rig, patched Burn) and by `blaze-base
 
 ## Planned work
 
-- **Fourth-category candidates from the 2026-08-24 packet, not yet built.** The strongest implementable leads for the *intermediate wins* category are Squeeze-and-Excitation inside MBConv (global-pool → FC → sigmoid → scale is attention's reduce-then-broadcast shape in convolutional clothing) and training-mode BatchNorm/GroupNorm towers. Both are inference from AStitch's pattern taxonomy plus this project's attention result rather than direct citation, which the packet states plainly — measuring either would itself be a small novel result.
+- **✓ BUILT — the two intermediate-category candidates from the 2026-08-24 packet.** `squeeze_excitation/` and `group_norm/` exist, compile in both arms, and pass the smoke gate. **What remains is the classification run**: neither has been measured, so neither has a fusion category, and the 4/4/4 matrix's *intermediate* row still has exactly one member (attention). The measurement is deliberately scheduled separately, to keep GPU timings clean of a build session.
+- **Shape the classification runs explicitly; do not accept the defaults.** The shared `WorkloadConfig` defaults are sized for the MLP's 2-D tensors, so the clamped 4-D shape a bare run produces is `[32×32×64×64] ×6` — around 380 ms per SE forward pass against attention's ~8.6 ms, which makes a selection sweep roughly forty times more expensive than it needs to be. Passing `BLAZE_WIDTH=32 BLAZE_DEPTH=4` brings SE to ~190 ms and the GroupNorm tower to ~31 ms. Those figures are wall-clock observations from an unwarmed smoke run, not measurements, and must not be quoted as timings.
+- **SE is the expensive one, and the depthwise convolution is the suspect.** At an identical shape the GroupNorm tower runs roughly 6× faster than the SE stack, whose only structurally unusual operation is a `groups = channels` convolution. Whether Metal has a slow path for grouped convolution is unverified and worth one measurement before the shape is tuned around it — the alternative reading is simply that the inverted bottleneck does more arithmetic.
 - **Three source-file doc comments still carry the killed GNN claim, and this folder cannot fix them** — they are code, and a documentation sweep does not edit code. Recorded here at execution granularity for whoever owns that change:
   - `attention/define_attention_block.rs:1-10` — opens "the architecture the literature names as degrading under *full* fusion" and then states the GCN/GraphSAGE claim outright as its "Why this specific shape" justification.
   - `attention/mod.rs:3-5` — repeats "the architecture the operator-fusion literature names as degrading under full fusion".
   - `elementwise/define_elementwise_chain.rs:19-21` — "the operator-fusion literature identifies a specific, well-documented trade-off"; this one is register pressure and is *supported*, but the wording deserves the same source check.
 
   The correction is the same in each: the shape is justified by the reduce-then-broadcast boundary, which is Blaze's own measured result plus AStitch, not by the GNN claim. The measured result each file reports is unaffected and must be preserved verbatim.
-- **`mod.rs:5` promises that "each family gets its own `CLAUDE.md`", and by decision they do not** — see below. That line is stale; fixing it is a one-line code edit, recorded here rather than made.
+- **✓ FIXED — `mod.rs`'s promise that "each family gets its own `CLAUDE.md`"**, which by decision they do not. Corrected on 2026-08-24 by the change that added the two new families, which was rewriting that exact doc comment anyway. It now points at the per-family `mod.rs` doc comments for the local delta and at this file for the argument that makes them a set.
 
-## Why the four families share one memory file rather than carrying four
+## Why the families share one memory file rather than carrying one each
 
-Stated explicitly because the coverage survey lists all four subfolders as missing a `CLAUDE.md`, and the honest answer is that they should not have one.
+Stated explicitly because the coverage survey lists every subfolder as missing a `CLAUDE.md`, and the honest answer is that they should not have one. **Re-affirmed 2026-08-24**, when a brief to add two architectures asked for per-family files: the two new families were given `mod.rs` doc comments and an entry here instead, because the revival condition below had not fired — each is a single workload, not a family with several variants and its own local conventions.
 
-These are not four independent components that happen to sit together. They are **four members of one deliberately-comparable set**, and every sentence worth writing about any of them is a comparison against the other three: the MLP is the calibration workload *because* it went flat, the chain exists *because* the MLP was matmul-dominated, attention is the one that beat both endpoints *where the others did not*, and the CNN's empty merge space is only meaningful next to the chain's near-empty one. Splitting that across four files would put the comparison nowhere and leave four files each restating the other three to make sense — which is the duplication rule's failure mode, arrived at by way of a coverage metric.
+These are not independent components that happen to sit together. They are **members of one deliberately-comparable set**, and every sentence worth writing about any of them is a comparison against the others: the MLP is the calibration workload *because* it went flat, the chain exists *because* the MLP was matmul-dominated, attention is the one that beat both endpoints *where the others did not*, the CNN's empty merge space is only meaningful next to the chain's near-empty one, and the two 2026-08-24 additions exist *because* attention's win needs a second and third instance before the mechanism behind it can be called a mechanism rather than a result. Splitting that across six files would put the comparison nowhere and leave six files each restating the other five to make sense — which is the duplication rule's failure mode, arrived at by way of a coverage metric.
 
 The per-family delta that genuinely is local already has a home: each `mod.rs` carries a module doc comment doing exactly that job, in the place a Rust reader looks first. Adding a `CLAUDE.md` beside it would be a second copy of the same fact, in a file that drifts independently.
 

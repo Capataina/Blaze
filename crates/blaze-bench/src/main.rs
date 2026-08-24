@@ -10,7 +10,11 @@
 //!   BLAZE_BRANCH=selection   the planner alone, against the v1 conclusions
 //!   BLAZE_BRANCH=single      the planner on one architecture
 //!   BLAZE_BRANCH=forced      one fixed plan, timed — the arm branch 1 drives
-//!   BLAZE_BRANCH=probe       can a plan be switched inside one process?
+//!   BLAZE_BRANCH=adaptive    the live runtime planner over N training steps
+//!   BLAZE_BRANCH=smoke       does this architecture run and produce finite
+//!                            numbers? No timing, no planning, seconds not
+//!                            minutes — the gate a newly-added network passes
+//!                            before it is allowed near a measurement
 //! ```
 
 mod comparisons;
@@ -41,7 +45,24 @@ fn config_from_env() -> WorkloadConfig {
         expansion: env_usize("BLAZE_EXPANSION", d.expansion),
         seq: env_usize("BLAZE_SEQ", d.seq),
         channels: env_usize("BLAZE_CHANNELS", d.channels),
+        se_reduction: env_usize("BLAZE_SE_REDUCTION", d.se_reduction),
+        groups: env_usize("BLAZE_GROUPS", d.groups),
     }
+}
+
+/// The accepted architecture names, derived from the enum rather than retyped.
+///
+/// The list used to be a literal in two error messages, which is a drift source
+/// with no failure mode: adding an architecture leaves both strings quietly
+/// wrong, and the only reader who notices is someone already confused about why
+/// their name was rejected. Aliases are not listed — `Architecture::parse` still
+/// accepts them, this is the canonical set.
+fn known_architectures() -> String {
+    Architecture::all()
+        .iter()
+        .map(|a| a.name())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn budget_from_env() -> SelectionBudget {
@@ -106,7 +127,8 @@ fn main() {
             let name = std::env::var("BLAZE_NETWORK").unwrap_or_else(|_| "attention".into());
             let Some(architecture) = Architecture::parse(&name) else {
                 ui::fail(&format!(
-                    "unknown architecture {name:?} — expected one of mlp, chain, attention, cnn"
+                    "unknown architecture {name:?} — expected one of {}",
+                    known_architectures()
                 ));
                 std::process::exit(2);
             };
@@ -120,6 +142,7 @@ fn main() {
             print!("{}", describe_plan_outcome::render(&report));
         }
         "forced" => run_forced_plan(&config, &budget, &device, quiet),
+        "smoke" => run_smoke_check(&config, &device),
         "adaptive" => {
             let name = std::env::var("BLAZE_NETWORK").unwrap_or_else(|_| "attention".into());
             let architecture = Architecture::parse(&name).unwrap_or(Architecture::Attention);
@@ -128,7 +151,7 @@ fn main() {
         }
         other => {
             ui::fail(&format!(
-                "unknown branch {other:?} — expected selection, single, forced, or adaptive"
+                "unknown branch {other:?} — expected selection, single, forced, adaptive or smoke"
             ));
             std::process::exit(2);
         }
@@ -204,5 +227,107 @@ fn run_forced_plan(config: &WorkloadConfig, budget: &SelectionBudget, device: &D
         samples.median_ms(),
         samples.robust_band_pct(),
         samples.len(),
+    );
+}
+
+/// Does this architecture run, and are its outputs numbers?
+///
+/// The gate a newly-added network passes before it is allowed anywhere near a
+/// measurement, and it exists because **timing a workload does not check it.**
+/// A forward pass that returns nothing but NaN produces a perfectly respectable
+/// median and a tight noise band; every timing branch in this crate would
+/// report it as a healthy result. The distinction matters most exactly when a
+/// network is new, which is when nobody has any prior reason to trust it.
+///
+/// So this reads the output back to the host and inspects it. No planner, no
+/// candidate enumeration, no interleaving — this is not a measurement and its
+/// numbers must never be quoted as one. It is seconds, and it either passes or
+/// names the first value that failed.
+///
+/// Exits non-zero on failure so a driver script can gate on it.
+fn run_smoke_check(config: &WorkloadConfig, device: &Device) {
+    let name = std::env::var("BLAZE_NETWORK").unwrap_or_else(|_| "attention".into());
+    let Some(architecture) = Architecture::parse(&name) else {
+        ui::fail(&format!(
+            "unknown architecture {name:?} — expected one of {}",
+            known_architectures()
+        ));
+        std::process::exit(2);
+    };
+    let passes = env_usize("BLAZE_STEPS", 20);
+
+    let mut workload = construct_bench_workloads::build(architecture, config, device);
+
+    ui::section("Smoke check — does it run, and are the outputs numbers?");
+    ui::kv("architecture", architecture.name());
+    ui::kv("topology", architecture.topology());
+    ui::kv("shape", &workload.describe());
+
+    // Run the graph repeatedly first. A network can succeed once and fail on
+    // reuse — a cached plan, a stale buffer, an operation whose second call
+    // takes a different path — and a single pass would not see it.
+    let started = std::time::Instant::now();
+    for _ in 0..passes {
+        workload.forward();
+    }
+    device.flush();
+    device
+        .sync()
+        .expect("device sync failed — the smoke check proves nothing without it");
+    let elapsed = started.elapsed();
+
+    // Then read one output back and actually look at it.
+    let (values, row) = workload.snapshot();
+
+    if values.is_empty() {
+        ui::fail("the workload produced no output at all");
+        std::process::exit(1);
+    }
+
+    let mut first_bad: Option<(usize, f32)> = None;
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    let mut sum = 0.0f64;
+    for (i, v) in values.iter().enumerate() {
+        if !v.is_finite() {
+            if first_bad.is_none() {
+                first_bad = Some((i, *v));
+            }
+            continue;
+        }
+        min = min.min(*v);
+        max = max.max(*v);
+        sum += *v as f64;
+    }
+
+    println!();
+    ui::kv("passes", &format!("{passes} in {elapsed:?}"));
+    ui::kv("output values", &format!("{} (row length {row})", values.len()));
+
+    if let Some((index, value)) = first_bad {
+        ui::fail(&format!(
+            "output is not finite — first offender at index {index} is {value}"
+        ));
+        std::process::exit(1);
+    }
+
+    ui::kv("range", &format!("{min:.6} … {max:.6}"));
+    ui::kv("mean", &format!("{:.9}", sum / values.len() as f64));
+
+    // A graph that has collapsed to a constant is technically finite and
+    // completely useless as a fusion workload — every plan would agree on it
+    // trivially. Worth naming, but not worth failing on: a legitimate
+    // architecture could produce it at some degenerate shape.
+    if (max - min).abs() < f32::EPSILON {
+        ui::kv(
+            "warning",
+            "every output value is identical — check the shape before measuring",
+        );
+    }
+
+    println!(
+        "SMOKE arch={} passes={passes} values={} finite=true min={min:.6} max={max:.6}",
+        architecture.name(),
+        values.len(),
     );
 }
