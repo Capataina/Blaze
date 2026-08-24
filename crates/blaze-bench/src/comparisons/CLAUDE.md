@@ -35,8 +35,9 @@ branch                     control variable          driven by
                                                        against crates/blaze-baseline
                                                      scripts/measure-crossover.sh sweeps N
 
-3  BLAZE ALONE             architecture              BLAZE_BRANCH=selection (all four) or
-   no stock Burn                                     BLAZE_BRANCH=single (one), in-process
+3  BLAZE ALONE             architecture              BLAZE_BRANCH=selection (the seven in
+   no stock Burn                                     known_conclusions) or =single (any one
+                                                     of the fourteen), in-process
 ```
 
 Branches 1 and 2 need **two binaries** because stock Burn and patched Burn are different vendor checkouts and the path dependency is fixed at compile time — one process cannot hold both. That is a separate constraint from Burn's process-global config singleton, and it did not go away when the plan-generation counter made in-process plan switching work (`d606c7d`). Branch 3 needs only the patched build, which is why it is the branch implemented here.
@@ -58,8 +59,10 @@ The second is deliberately the weaker instrument and is the honest one for the p
 - **`observe_adaptive_runtime::PASSES_PER_STEP` must equal `run_workload_through_burn::PASSES_PER_ITERATION` and `blaze-baseline`'s constant (verified 2026-08-24: all three are 5, the last at `crates/blaze-baseline/src/main.rs:44`).** They cannot share a constant: the baseline is a crate outside the workspace compiled against a different Burn. See the traps in `../../CLAUDE.md` for what a divergence costs — it does not look like an error, it looks like a spectacular result.
 - **Branch 3 states its expected outcome alongside the measured one.** `known_conclusions()` carries each verdict *and* its shape, and a disagreement is reported as a disagreement rather than smoothed. A validation that does not say what it expected is not a validation.
 - **An architecture joins `known_conclusions()` only once it has a settled category, never on the strength of a prediction.** `gemm_epilogue` is the standing example of the exclusion working: it was built with a specific expected result, was measured twice, and is still absent because both shapes came back unclassifiable or provisional. Adding it would make this branch assert a verdict nobody can be held to, which is the precise failure the branch exists to catch elsewhere.
+
+  **The converse now has a backlog, and it is recorded rather than assumed away.** The rule licenses inclusion once a category settles, and five architectures have settled since the seven were written: `lnseam` (full), `lngelu` (full), `contrastive` (none), `moe` (intermediate) and `qk` (intermediate). None is in `known_conclusions()`. So the branch's seven entries are a *subset* of what it could assert, and a reader should not take its coverage as the repertoire's classified set — `../../CLAUDE.md`'s classification table is that. Only `gemm_epilogue` and `shared_trunk` are excluded for the reason this invariant names.
 - **A no-winner report means the framework's own plan held**, and is rendered as "full fusion" — an outcome expressed as an absence, not a failure to decide.
 
 ## Place in the whole
 
-Consumers of `blaze-core` only: enumeration, the confirm gate, the measurement protocol, the equivalence check and selection all live there, so adding a fifth architecture cannot get any of them wrong. The runtime path these branches observe is `blaze-burn::drive_selection_on_live_steps`. Every result number these branches produced lives in the root `CLAUDE.md`'s decision record, which owns them; nothing here restates a figure.
+Consumers of `blaze-core` only: enumeration, the confirm gate, the measurement protocol, the equivalence check and selection all live there, so adding a fifteenth architecture cannot get any of them wrong — a claim the repertoire has now tested ten times over. The runtime path these branches observe is `blaze-burn::drive_selection_on_live_steps`. Every result number these branches produced lives in the root `CLAUDE.md`'s decision record, which owns them; nothing here restates a figure.

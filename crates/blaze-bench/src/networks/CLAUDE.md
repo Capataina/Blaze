@@ -4,7 +4,7 @@ Each subfolder here defines one network whose only job is to present Burn's fusi
 
 ## Why a set of architectures rather than one, and why these
 
-The four below are the founding set, each classified by measurement. Four more were added on 2026-08-24 and are not yet classified; the reasoning in this section is what they were chosen against.
+The four below are the founding set, each classified by measurement. Ten more were added on 2026-08-24 across three waves — the classification sweep's four, batch 1's five, and batch 2's single control — and all but two of the fourteen now carry a measured category. The reasoning in this section is what every one of them was chosen against.
 
 Testing one architecture risks a false negative that would kill the project wrongly. If an MLP shows no exploitable gap, that could mean the cost model is fine — or it could mean an MLP is simply not the kind of graph that exposes a bad fusion decision. You cannot tell those apart from one workload, and a false negative is the expensive failure here because it ends the project.
 
@@ -81,43 +81,84 @@ networks/
 │                                             five-op MLP this project started
 │                                             with, at the shape that produced
 │                                             the reproduced 21.5% unfused win
-├─ shared_trunk/    BUILT, NOT YET CLASSIFIED — batch 2's DISCRIMINATOR, and the
-│  │                first family here built as a control rather than a candidate.
-│  │                `moe_gate/` with the gating softmax and the weighted join
-│  │                deleted: one reduction trunk, N ungated sibling heads, a
-│  │                plain sum. Exposes SIX cut points, twice moe's three
+├─ depthwise_separable/  CLASSIFIED FULL FUSION — two memory-bound conv stages,
+│  │                     nothing compute-bound between them. The one candidate
+│  │                     that landed exactly where the packet predicted
 │  ├─ mod.rs                                  family doc + re-exports
-│  └─ define_shared_trunk_block.rs            LayerNorm → heads ×(Linear, Gelu,
-│                                             Linear) → unweighted sum +
-│                                             residual, ×depth. `BLAZE_HEADS`
-└─ depthwise_separable/  CLASSIFIED FULL FUSION — two memory-bound conv stages,
-   │                     nothing compute-bound between them. The one candidate
-   │                     that landed exactly where the packet predicted
+│  └─ define_depthwise_separable_stack.rs     MobileNet-style: depthwise 3×3
+│                                             (groups = channels) → pointwise
+│                                             1×1 → relu, ×depth, no residual
+│
+│  ── batch 1 of the evidence-matrix campaign, built and classified 2026-08-24 ──
+│
+├─ layernorm_seam/  CLASSIFIED FULL FUSION — +10.63% at 16.1×, merge space
+│  │                exhausted. The reduction species with the MATMUL REMOVED, so
+│  │                it stands to `attention/` as `elementwise/` stands to `mlp/`.
+│  │                Its two "cut points" turned out to be forward-pass seams the
+│  │                harness itself creates: within a pass carrying ninety-six
+│  │                reductions Burn forms ZERO merge boundaries
+│  ├─ mod.rs                                  family doc + re-exports
+│  └─ define_layernorm_seam_stack.rs          LayerNorm seams ×depth, no matmul
+├─ qk_rmsnorm/      CLASSIFIED INTERMEDIATE — −4.40% at 17.4×, the campaign's
+│  │                second interior optimum. Attention's matmul sandwich held
+│  │                fixed with the reduction count raised one → five, in a third
+│  │                reduction species (RMSNorm: no mean-centring, one reduction
+│  │                per site). Four cut points `{2, 4, 10, 11}`, FLAT at every
+│  │                depth — more reductions, FEWER boundaries than attention
+│  ├─ mod.rs                                  family doc + re-exports
+│  └─ define_qk_rmsnorm_block.rs              QK-RMSNorm transformer block ×depth
+├─ contrastive_head/  CLASSIFIED NO FUSION — −3.14%. Attention's matmul-softmax-
+│  │                  matmul sandwich ALONE, with the projections, per-head
+│  │                  structure and `[batch, seq, seq]` score matrix removed, so
+│  │                  a result either generalises the mechanism or narrows it.
+│  │                  Softmax runs over the BATCH axis of a square similarity
+│  │                  matrix, making batch the only quadratic dimension
+│  ├─ mod.rs                                  family doc + re-exports
+│  └─ define_contrastive_similarity_head.rs   similarity head, `BLAZE_EMBED`
+├─ moe_gate/        CLASSIFIED INTERMEDIATE — −11.35%, the LARGEST interior
+│  │                margin this project holds. The first family here to pose a
+│  │                BRANCH: one gate output feeding several independently-fusable
+│  │                expert chains rejoining at a weighted sum. The mixture is
+│  │                DENSE by design — top-k routing would let the operation graph
+│  │                vary per step, and the whole method rests on it being fixed.
+│  │                Three cut points `{2, 4, 9}`, invariant across E; the winner
+│  │                cuts b2. `BLAZE_EXPERTS`
+│  ├─ mod.rs                                  family doc + re-exports
+│  └─ define_moe_gate_block.rs                dense MoE gate block ×depth
+├─ aligned_norm_gelu/  CLASSIFIED FULL FUSION — +19.16% at 12.8×, both axes. The
+│  │                   FALSIFICATION TEST: every other family was built to find
+│  │                   something, this one to try to break the width-alignment
+│  │                   claim before it ships in a paper. Aligned width 4096, no
+│  │                   residual, GELU swapped in. One cut point `{17}` — the
+│  │                   merge axis is nearly inert, which is why the ops axis had
+│  │                   to agree before the verdict was taken
+│  ├─ mod.rs                                  family doc + re-exports
+│  └─ define_aligned_norm_gelu_stack.rs       LayerNorm → GELU ×depth, no residual
+│
+│  ── batch 2's discriminator, built 2026-08-24 ──
+│
+└─ shared_trunk/    BUILT, NOT YET CLASSIFIED — batch 2's DISCRIMINATOR, and the
+   │                first family here built as a control rather than a candidate.
+   │                `moe_gate/` with the gating softmax and the weighted join
+   │                deleted: one reduction trunk, N ungated sibling heads, a
+   │                plain sum. Exposes SIX cut points, twice moe's three
    ├─ mod.rs                                  family doc + re-exports
-   └─ define_depthwise_separable_stack.rs     MobileNet-style: depthwise 3×3
-                                              (groups = channels) → pointwise
-                                              1×1 → relu, ×depth, no residual
+   └─ define_shared_trunk_block.rs            LayerNorm → heads ×(Linear, Gelu,
+                                              Linear) → unweighted sum +
+                                              residual, ×depth. `BLAZE_HEADS`
 ```
 
-**The last four were built as candidates on 2026-08-24 and classified the same day.** `squeeze_excitation/` and `group_norm/` came from the research packet's two strongest *intermediate wins* leads; `gemm_epilogue/` and `depthwise_separable/` from its top *no fusion wins* and *full fusion wins* leads. Three now carry a measured category and one does not, and the split between those two groups is the interesting part rather than a bookkeeping detail — see *what the four candidates actually posed* below. The numbers behind every verdict live in `../../CLAUDE.md`'s classification table, which owns them.
+**The classification sweep's four were built as candidates on 2026-08-24 and classified the same day.** `squeeze_excitation/` and `group_norm/` came from the research packet's two strongest *intermediate wins* leads; `gemm_epilogue/` and `depthwise_separable/` from its top *no fusion wins* and *full fusion wins* leads. Three now carry a measured category and one does not, and the split between those two groups is the interesting part rather than a bookkeeping detail — see *what the four candidates actually posed* below. The numbers behind every verdict live in `../../CLAUDE.md`'s classification table, which owns them.
 
-**This map is missing the batch-1 five** — `layernorm_seam/`, `qk_rmsnorm/`, `contrastive_head/`, `moe_gate/` and `aligned_norm_gelu/` all exist as folders and as `Architecture` variants, and none of them was added here when they landed in `685e0c5`. `shared_trunk/` above is drawn correctly; the other five are recorded as a gap rather than swept in, because this file is shared state in a live session and the change that noticed it was scoped to one family. Whoever next edits this map owns the five. `mod.rs`'s own module doc now lists all fourteen and is the accurate inventory until then.
+**The map above is complete against `mod.rs` as of 2026-08-24** — fourteen families, matching `Architecture::all()` and the fourteen subfolders on disk. It had been six short for a day: the batch-1 five landed in `685e0c5` without an entry here, and `shared_trunk/` was drawn on arrival while they were left recorded as a known gap. The lesson is the one this folder keeps paying for — a gap recorded in prose beside a structure is a gap that survives every reader who trusts the structure.
 
 **`define_multi_layer_perceptron.rs` no longer exists.** It was renamed to `mlp/define_residual_feedforward_stack.rs` when the flat file list became one subfolder per family; anything still pointing at the old name is stale.
 
 ## Current state — 2026-08-24
 
-**Fourteen architectures exist; seven are classified.** The count was "eight" until 2026-08-24 — batch 1 added five and batch 2's `shared_trunk/` a sixth, none of which changed the classified total, since none has been measured. The four originals each carry a measured fusion category. Of the four added on 2026-08-24, three were classified the same day — `squeeze_excitation/`, `group_norm/` and `depthwise_separable/` all land in **full fusion** — and `gemm_epilogue/` remains unclassifiable at both shapes tried, for a reason that is itself a result rather than an absence of one.
+**Fourteen architectures exist; twelve are classified.** The count went four → eight → thirteen → fourteen inside 2026-08-24: the classification sweep added four, batch 1 added five, and batch 2's `shared_trunk/` a fourteenth. Only two carry no settled category — `gemm_epilogue/`, which is *unclassifiable* at both shapes tried for a reason that is itself a result rather than an absence of one, and `shared_trunk/`, which has never been timed at all.
 
-The classification sweep is what turned candidates into members, and it moved the 4/4/4 matrix unevenly:
-
-```
-full fusion    chain · cnn · se · gn · dws · mlp@1024        6 members — OVER-FULL
-no fusion      mlp@1025  (mlp@2049 provisional)              1 architecture
-intermediate   attention  (gemm_epilogue provisional only)   1 architecture
-```
-
-**Updated after batches 1 and 2 — 2026-08-24.** The block above is the state the sweep left; two batches have moved it, and the intermediate column is no longer the thinnest thing in the matrix:
+The classification sweep turned candidates into members and left the matrix badly lopsided; batches 1 and 2 then moved it, and the intermediate column is no longer the thinnest thing in it:
 
 ```
 full fusion    chain · cnn · se · gn · dws · mlp@1024        8 members — still OVER-FULL
@@ -130,28 +171,34 @@ unclassified   shared_trunk — BUILT, screened at 6 cut        awaiting a quiet
                points {2,5,6,7,9,14}, NOT measured
 ```
 
-`qk_rmsnorm/` moved out of provisional on 2026-08-24 (batch 2, commit `4604bc7`): re-run on a quiet machine it resolved at −3.82% (3.9×) and then −4.40% at **17.4×**, same winning plan both times, bit-identical. Its batch-1 bands were contention in the framework's-pick arm, not a property of the workload — the same arm measured 0.27% once the machine was idle. **Anywhere this folder still says qk is provisional or "must not be quoted as a second intermediate architecture", that sentence is superseded by this one.**
+**`qk_rmsnorm/` is a settled intermediate architecture, and this reverses a claim batch 1 recorded.** Batch 1 graded it *provisional* and this folder carried a sentence saying it must not be quoted as a second intermediate architecture. That was falsified on 2026-08-24 (batch 2, commit `4604bc7`): re-run on a quiet machine it resolved at −3.82% (3.9×) and then −4.40% at **17.4×**, same winning plan both times, bit-identical. Its batch-1 bands were contention in the framework's-pick arm, not a property of the workload — the same arm measured 0.27% once the machine was idle. The provisional wording has been corrected wherever it appeared here rather than left standing under a notice; the reversal is kept as a record because the *reason* it was wrong — an arm-asymmetric band read as a workload property — is a mistake worth not repeating.
 
-**The two thin columns did not fill, and the reason is the same one in both.** Every architecture that produced a settled non-full-fusion verdict did so through an *alignment* mechanism (the MLP's odd width) or a *reduction-boundary* mechanism (attention's softmax). Nothing added on 2026-08-24 posed either. Three of the four posed a reduce-then-broadcast boundary that Burn simply does not offer a merge decision at — see below — and the fourth posed a fusion envelope too small to measure inside.
+**The two thin columns filled, and not through the mechanism that was predicted.** The classification sweep's four all landed full fusion, and the reading taken then was that a settled non-full-fusion verdict needs either an *alignment* mechanism (the MLP's odd width) or a *reduction-boundary* mechanism (attention's softmax) — three of the four had posed a reduce-then-broadcast boundary Burn offers no merge decision at, and the fourth a fusion envelope too small to measure inside. Batch 1 then filled both columns anyway: `contrastive_head/` resolved **no fusion**, and `moe_gate/` and `qk_rmsnorm/` both resolved **intermediate**. What batch 2 established is that the winning cut in the two new intermediates is neither alignment nor a reduction boundary but the **Linear bias-add epilogue seam** (`b2`) — a mechanism nothing in the packet predicted, and one that does not transfer to attention. `../../CLAUDE.md` owns that section.
 
-All eight run on Metal and all eight are driven by both arms — `blaze-bench` (patched Burn) and `blaze-baseline` (pristine Burn), which shares this folder **by source** via `#[path]` rather than as a crate dependency. A network is selected at runtime with `BLAZE_NETWORK`, verified against `mod.rs`'s `Architecture::parse` and its four call sites in `main.rs` (128, 148, 173, 250 — the first and last reject an unknown name, the middle two fall back to attention):
+All fourteen run on Metal and all fourteen are driven by both arms — `blaze-bench` (patched Burn) and `blaze-baseline` (pristine Burn), which shares this folder **by source** via `#[path]` rather than as a crate dependency. A network is selected at runtime with `BLAZE_NETWORK`, verified against `mod.rs`'s `Architecture::parse` (`mod.rs:143-156`) and its four call sites in `main.rs` (130, 150, 175, 252 — the first and last reject an unknown name, the middle two fall back to attention):
 
 ```
-BLAZE_NETWORK=mlp        or  residual        default when unset: attention
-              chain      or  elementwise
+BLAZE_NETWORK=mlp          or  residual      default when unset: attention
+              chain        or  elementwise
               attention
-              cnn        or  convolutional
-              se         or  se_block, squeeze_excitation
-              gn         or  groupnorm, group_norm
-              gemm       or  gemm_epilogue
-              dws        or  depthwise, depthwise_separable
+              cnn          or  convolutional
+              se           or  se_block, squeeze_excitation
+              gn           or  groupnorm, group_norm
+              gemm         or  gemm_epilogue
+              dws          or  depthwise, depthwise_separable
+              lnseam       or  layernorm_seam        ── batch 1 ──
+              qk           or  qk_rmsnorm
+              contrastive  or  contrastive_head
+              moe          or  moe_gate
+              lngelu       or  aligned_norm_gelu
+              trunk        or  shared_trunk          ── batch 2 ──
 ```
 
 The accepted list in the binary's own error message is derived from `Architecture::all()` rather than retyped, so it cannot drift from this enum the way the two hard-coded literals it replaced did.
 
 An unrecognised name is an error rather than a silent fallback — that is the whole reason `Architecture` is a closed enum.
 
-All four have now also been run end to end through the live runtime planner, not only the bench. What the final binary picks on each, and at what selection fee, is recorded in the root `CLAUDE.md`'s decision record. **Do not copy those numbers here** — one fact, one owner.
+The **founding four** have also been run end to end through the live runtime planner, not only the bench; the ten added on 2026-08-24 have not, and are bench-only so far. What the final binary picks on each of the four, and at what selection fee, is recorded in the root `CLAUDE.md`'s decision record. **Do not copy those numbers here** — one fact, one owner.
 
 ## The mechanisms, and which network targets which
 
@@ -362,7 +409,7 @@ Consumed by `blaze-bench` (the measurement rig, patched Burn) and by `blaze-base
 ## Planned work
 
 - **✓ CLASSIFIED — all four 2026-08-24 candidates were measured the same day.** `squeeze_excitation/`, `group_norm/` and `depthwise_separable/` are **full fusion**, the first two confirmed on both axes; `gemm_epilogue/` is **unclassifiable** at both shapes tried. The verdicts and what they cost the packet's predictions are in *what the four candidates actually posed* above; the numbers are in `../../CLAUDE.md`'s classification table.
-- **The two thin columns are still thin, and no candidate in the packet obviously fills them.** *No fusion wins* holds one architecture measured at two odd widths, and *intermediate wins* holds one. What the sweep established is that the packet's reduce-then-broadcast leads are spent: three of them are now measured full-fusion, so a fourth graph built on the same mechanism is predicted to land the same way and is not worth the build. The mechanisms with a demonstrated flip in this repository are **alignment** (the MLP's odd width) and **a reduction between two matmuls** (attention's softmax), and the next candidates should pose one of those in a graph that is not an MLP and not attention — not another convolutional pool-and-scale.
+- **The two thin columns are no longer thin, and the bullet that said so is retired.** As the classification sweep left it, *no fusion wins* held one architecture at two odd widths and *intermediate wins* held one. Batch 1 moved both: *no fusion* holds two (mlp@1025, contrastive) and *intermediate* holds three (attention, moe, qk). What the sweep established still stands and still routes candidate selection — the packet's reduce-then-broadcast leads are spent, three of them measured full-fusion, so a fourth graph on the same mechanism is predicted to land the same way and is not worth the build. What has changed is that the demonstrated-flip list is no longer just **alignment** and **a reduction between two matmuls**: batch 2 added the **Linear bias-add epilogue seam**, which neither the packet nor this bullet anticipated. The column's remaining problem is attribution rather than membership — see batch 3 below.
 - **✓ BATCH 1 OF THE QUEUE IS BUILT AND CLASSIFIED — 2026-08-24.** Items 1, 2, 3 and 4 below are struck, and item 6 is untouched. What landed:
 
   ```
@@ -379,7 +426,7 @@ Consumed by `blaze-bench` (the measurement rig, patched Burn) and by `blaze-base
                                     null; it needs a quiet machine, not more thought
   ```
 
-  Two candidates outside the queue's numbering were added to the same batch and both earned their place: `contrastive_head/` resolved **no fusion** and `moe_gate/` resolved **INTERMEDIATE at −11.35%**, which is the 4/4/4 matrix's second intermediate architecture and the largest interior margin this project has measured. The numbers are in `../../CLAUDE.md`'s classification table, which owns them.
+  Two candidates outside the queue's numbering were added to the same batch and both earned their place: `contrastive_head/` resolved **no fusion** and `moe_gate/` resolved **INTERMEDIATE at −11.35%**, the largest interior margin this project has measured. It read at the time as the intermediate column's second member; batch 2's re-resolution of `qk` made the batch's real contribution *two* members rather than one. The numbers are in `../../CLAUDE.md`'s classification table, which owns them.
 
   **The queue's ordering assumption was right and its prediction was wrong, in the same batch.** Item 2 was placed before item 3 precisely because its answer decides how item 3 reads, and it did: bare norm seams resolve to full fusion, so a LayerNorm-sandwiched graph resolving toward full fusion is now this repository's own result rather than only Apollo's and FusionStitching's. But the queue named item 3 "the intermediate column's best remaining bet", and it is the one candidate in the batch that never resolved, while the unranked MoE gate is the one that landed.
 
@@ -429,6 +476,7 @@ Consumed by `blaze-bench` (the measurement rig, patched Burn) and by `blaze-base
   - Its family listing showed **8** families while 13 modules were declared below it — the batch-1 five were never added. It now lists all fourteen.
 
   The general lesson is the one this folder keeps paying for: a struck item that is not struck *in writing* gets re-dispatched, and the second agent spends its budget rediscovering that the work was done.
+- **`mod.rs`'s module doc has a dangling antecedent since the inventory grew, and this folder cannot fix it** — code, recorded rather than edited, found 2026-08-24 while completing this file's map. The listing at `mod.rs:9-24` correctly names all fourteen families. The paragraph immediately below it, `mod.rs:26`, opens *"Three of those four were classified on 2026-08-24"* — a sentence written when the list ended at eight and "those four" pointed at the last four entries. It now reads as a claim about fourteen families and is wrong on its face. The fix is one clause: name the classification sweep's four explicitly (`squeeze_excitation`, `group_norm`, `gemm_epilogue`, `depthwise_separable`) instead of relying on the list's tail, since the tail will keep moving. While that block is open, the same edit should carry the ten added families' verdicts, which the doc does not mention at all — `layernorm_seam` full, `qk_rmsnorm` intermediate, `contrastive_head` none, `moe_gate` intermediate, `aligned_norm_gelu` full, `shared_trunk` unmeasured. The numbers stay in `../../CLAUDE.md`; the doc comment carries verdicts only.
 - **Two attention doc comments now assert a mechanism this campaign has un-asserted, and this folder cannot fix them** — code, recorded rather than edited, found by the independent review of batch 2 on 2026-08-24. Both read as settled and are no longer supported:
   - `attention/mod.rs:11` — "the textbook place for register pressure to bite, **and where the win turned up**".
   - `attention/define_attention_block.rs:38-39` — "the textbook place for register pressure to bite, and therefore the textbook place for **an interior optimum to exist**".
@@ -447,7 +495,7 @@ Consumed by `blaze-bench` (the measurement rig, patched Burn) and by `blaze-base
 
 Stated explicitly because the coverage survey lists every subfolder as missing a `CLAUDE.md`, and the honest answer is that they should not have one. **Re-affirmed 2026-08-24**, when a brief to add two architectures asked for per-family files: the two new families were given `mod.rs` doc comments and an entry here instead, because the revival condition below had not fired — each is a single workload, not a family with several variants and its own local conventions. **Re-affirmed again the same day**, when a second brief added `gemm_epilogue/` and `depthwise_separable/` with the same explicit instruction that they not get their own `CLAUDE.md`; the same reasoning applies unchanged.
 
-These are not independent components that happen to sit together. They are **members of one deliberately-comparable set**, and every sentence worth writing about any of them is a comparison against the others: the MLP is the calibration workload *because* it went flat, the chain exists *because* the MLP was matmul-dominated, attention is the one that beat both endpoints *where the others did not*, the CNN's empty merge space is only meaningful next to the chain's near-empty one, and the reduce-then-broadcast additions of 2026-08-24 exist *because* attention's win needs a second and third instance before the mechanism behind it can be called a mechanism rather than a result. Splitting that across eight files would put the comparison nowhere and leave eight files each restating the other seven to make sense — which is the duplication rule's failure mode, arrived at by way of a coverage metric.
+These are not independent components that happen to sit together. They are **members of one deliberately-comparable set**, and every sentence worth writing about any of them is a comparison against the others: the MLP is the calibration workload *because* it went flat, the chain exists *because* the MLP was matmul-dominated, attention is the one that beat both endpoints *where the others did not*, the CNN's empty merge space is only meaningful next to the chain's near-empty one, and the reduce-then-broadcast additions of 2026-08-24 exist *because* attention's win needs a second and third instance before the mechanism behind it can be called a mechanism rather than a result. Splitting that across fourteen files would put the comparison nowhere and leave fourteen files each restating the other thirteen to make sense — which is the duplication rule's failure mode, arrived at by way of a coverage metric. The argument got *stronger* as the folder grew: at four families the restatement cost was arguable, and at fourteen it is not.
 
 The per-family delta that genuinely is local already has a home: each `mod.rs` carries a module doc comment doing exactly that job, in the place a Rust reader looks first. Adding a `CLAUDE.md` beside it would be a second copy of the same fact, in a file that drifts independently.
 

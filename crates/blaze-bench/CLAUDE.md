@@ -2,7 +2,7 @@
 
 The rig that answered the v1 gate, and then survived it. It was written as a throwaway experiment to decide whether Blaze exists; the gate passed, and the rig became the thing that drives `blaze-core` against real hardware and checks the planner still agrees with what v1 measured by hand.
 
-**It is deliberately thin.** Everything that decides anything — enumeration, the confirm gate, the measurement protocol, the equivalence check, selection — lives in `blaze-core`. This crate owns the architectures under test, the terminal presentation, and the comparison branches, so that adding an architecture cannot get the measurement wrong. That claim was tested on 2026-08-24: two new architectures landed as a network file, an adapter arm and an enum variant each, and touched no measurement code at all.
+**It is deliberately thin.** Everything that decides anything — enumeration, the confirm gate, the measurement protocol, the equivalence check, selection — lives in `blaze-core`. This crate owns the architectures under test, the terminal presentation, and the comparison branches, so that adding an architecture cannot get the measurement wrong. That claim was tested ten times on 2026-08-24: the classification sweep's four, batch 1's five and batch 2's `shared_trunk` each landed as a network file, an adapter arm and an enum variant, and not one of them touched measurement code. Four families would have been a weak test of that boundary; fourteen is not.
 
 The measurement protocol is still the one thing that must not drift, because numbers taken under a different protocol cannot be compared with numbers taken under this one. **It no longer lives here.** It is `blaze-core/src/measure_candidate_plans.rs` (how a sample is taken) and `blaze-core/src/summarise_timing_samples.rs` (what a set of samples means).
 
@@ -32,22 +32,38 @@ blaze-bench/
    │  ├─ mod.rs
    │  ├─ explore_adaptive_selection.rs
    │  └─ observe_adaptive_runtime.rs
-   └─ networks/                     the architectures under test — see its own CLAUDE.md
+   └─ networks/                     the FOURTEEN architectures under test, one subfolder
+      │                             each — see its own CLAUDE.md for what each poses,
+      │                             which mechanism it targets, and why they share one
+      │                             memory file rather than carrying one apiece
       ├─ CLAUDE.md
-      ├─ mod.rs
-      ├─ attention/
-      ├─ convolutional/
-      ├─ elementwise/
-      ├─ group_norm/          built 2026-08-24, NOT yet classified
-      ├─ mlp/
-      └─ squeeze_excitation/  built 2026-08-24, NOT yet classified
+      ├─ mod.rs                     the `Architecture` enum and `parse`/`all`; the
+      │                             authority on the alias list
+      ├─ attention/           INTERMEDIATE   the founding four
+      ├─ convolutional/       FULL
+      ├─ elementwise/         FULL
+      ├─ mlp/                 FULL @1024, NONE @1025 — the alignment flipper
+      ├─ squeeze_excitation/  FULL           the classification sweep, 2026-08-24
+      ├─ group_norm/          FULL
+      ├─ gemm_epilogue/       UNCLASSIFIABLE — envelope inside its own band
+      ├─ depthwise_separable/ FULL
+      ├─ layernorm_seam/      FULL           batch 1, 2026-08-24
+      ├─ qk_rmsnorm/          INTERMEDIATE
+      ├─ contrastive_head/    NONE
+      ├─ moe_gate/            INTERMEDIATE — the largest interior margin held
+      ├─ aligned_norm_gelu/   FULL
+      └─ shared_trunk/        NOT CLASSIFIED — batch 2's control, never timed
 ```
 
 ## Five branches, selected by `BLAZE_BRANCH`
 
 ```
-selection   default. The planner across the four CLASSIFIED architectures,
-            checked against the four conclusions v1 measured by hand
+selection   default. The planner across the architectures in `known_conclusions()`
+            — SEVEN as of 2026-08-24, four of them v1's hand measurements and
+            three measured through this branch. Not every classified
+            architecture: batch 1's five carry settled categories and have not
+            been added, so the branch under-covers the repertoire by design
+            rather than by drift
 single      the planner on one architecture (BLAZE_NETWORK)
 forced      one fixed plan, timed, planner switched off. The arm branch 1 drives
 adaptive    the live-loop observer: planner on, ordinary loop, watch what it decides
@@ -58,7 +74,7 @@ smoke       does this architecture run, and are its outputs numbers? No planner,
 
 **`smoke` exists because timing does not check correctness.** A forward pass returning nothing but NaN produces a respectable median and a tight band, and every other branch here would report it as healthy. The smoke branch reads the output back to the host, inspects every value, and exits non-zero naming the first offender — which is the only cheap way to tell a new network apart from a broken one. Its wall-clock numbers are not measurements and must never be quoted as such.
 
-`selection` covered four architectures for as long as only four had been measured — an unclassified architecture appearing there would assert a result nobody had taken. The 2026-08-24 classification sweep measured four more, and `known_conclusions()` grew to match: `se`, `gn` and `dws` joined as full-fusion members, each with the shape it was measured at. `gemm` did **not** join, because it has no settled category and the branch's whole contract is that every entry carries a verdict someone can be held to.
+`selection` covered four architectures for as long as only four had been measured — an unclassified architecture appearing there would assert a result nobody had taken. The 2026-08-24 classification sweep measured four more and `known_conclusions()` grew to seven: `se`, `gn` and `dws` joined as full-fusion members, each with the shape it was measured at. `gemm` did **not** join, because it has no settled category and the branch's whole contract is that every entry carries a verdict someone can be held to. **Batch 1's five then settled without joining**, so seven is no longer the classified set — it is a subset of it, and closing that gap is in the planned work below.
 
 **The enlarged `selection` branch was run end to end on 2026-08-24 and all seven conclusions reproduced.** It had been carried as an explicit unverified since `487fa0f`: each of `se`, `gn` and `dws` was measured through `run_one`, the same function the branch calls, so what was untested was never the measurements behind the entries — only the branch's own expectation-matching across the enlarged set. That is now tested, `BLAZE_BRANCH=selection ./target/release/blaze-bench`, exit 0:
 
@@ -123,6 +139,7 @@ Read by **this crate** (`main.rs`), defaults from `WorkloadConfig::default` and 
 | `BLAZE_DEPTH` | 8 | depth (residual blocks / chain length / conv layers) |
 | `BLAZE_EXPANSION` | 4 | feed-forward expansion ratio |
 | `BLAZE_SEQ` | 256 | sequence length (attention) |
+| `BLAZE_EMBED` | 768 | contrastive only: embedding dimension. Held separate from `BLAZE_WIDTH` on purpose — reusing width would make `describe()` and every recorded shape ambiguous about which dimension moved |
 | `BLAZE_EXPERTS` | 4 | MoE only: expert branches — the **fan-out width** knob, held separate from `BLAZE_EXPANSION` on purpose. Cost scales directly with it because the mixture is dense, so every expert sees every token |
 | `BLAZE_HEADS` | 2 | shared-trunk only: consumer chains hanging off the one reduction trunk. The same fan-out knob as `BLAZE_EXPERTS` with the gate removed, which is the whole reason that family exists. Zero is rejected by name |
 | `BLAZE_CHANNELS` | 32 | channel count (CNN, SE, GroupNorm) |
@@ -183,7 +200,7 @@ The band did **not** tighten when the rounds were more than doubled — 0.31% �
 
 ## Current state — 2026-08-24
 
-Version 0.2.2. Builds and runs on Apple M5 / Metal against `vendor/burn-blaze` (Burn `0.22.0-pre.2` @ `2c06be35` + the Blaze patch).
+Version 0.2.2. Builds and runs on Apple M5 / Metal against `vendor/burn-blaze` (Burn `0.22.0-pre.2` @ `2c06be35` + the Blaze patch). **Fourteen architectures, twelve classified** — `gemm_epilogue` is unclassifiable at both shapes tried and `shared_trunk` has never been timed; every other cell is in the table below.
 
 All five branches run. Branch 3 is the rig-local validation that matters: driving `blaze-core` across the four architectures, **all four of v1's hand-measured conclusions reproduce through the planner** (`979e021`) — which is simultaneously evidence the planner works and evidence the hand runs were right, since a disagreement would have implicated one of them.
 
@@ -461,6 +478,7 @@ The chain row's ±14.33% band is contended and is quoted anyway, because its eff
 - **✓ CLASSIFIED — `se`, `gn`, `dws` and `gemm` were all measured on 2026-08-24**, and three of the four now sit in `known_conclusions()`. The classification table above owns the numbers; `networks/CLAUDE.md` owns what the verdicts cost the research packet's predictions. What did **not** happen is the thing that motivated the sweep: the *intermediate* row still has one member, because all three reduce-then-broadcast candidates landed in full fusion.
 - **The `gemm` shape hunt, if the intermediate row is ever worth another attempt through it.** Two shapes were tried and neither classified: `b1024 w512 d2` has a fusion envelope inside its own band, and `b1024 w2048 d8` produced a reproducible winning cut at an irreducible ~1.0× signal-to-noise. The open question is whether a shape exists where this graph is matmul-dominated enough to keep its 21.5% mechanism and large enough to resolve it — those two pull in opposite directions, which is why it is recorded as an open question rather than as a run to schedule. Anyone picking it up should read the fusion-worth row first and stop if it is inside the band.
 - **The mlp unfused-rate anomaly, parked rather than claimed.** Blaze's settled unfused rate on mlp1025 (~85 ms/step marginal) looks *faster* than stock's `max_explorations=0` path (97.7 ms flat), possibly the hard-disable avoiding config-path overhead. Needs alternating runs before it is anything. Reopens the moment a branch-2 mlp number is quoted anywhere, because the arms may not be measuring the same thing.
+- **Five settled architectures are absent from `known_conclusions()`, and the branch's coverage has quietly fallen behind the repertoire.** `lnseam` (full, 16.1×), `lngelu` (full, 12.8×), `contrastive` (none, 1.9×), `moe` (intermediate, 9.9× on its reproduction) and `qk` (intermediate, 17.4×) all carry settled categories in the table above and none appears in `comparisons/explore_adaptive_selection.rs:47`, which still holds seven. The invariant that governs entry is *settled category*, and all five clear it. This is a source edit rather than a documentation one, so it is recorded here at execution granularity: add five `ExpectedOutcome` entries carrying each verdict **and the exact shape it was taken at** — `moe` and `qk` must carry their batch-2 shapes and round counts, not batch 1's polluted rows, and `lnseam` must carry the anchor shape rather than an occupancy-sweep cell. Then run `BLAZE_BRANCH=selection` on a quiet machine and expect twelve reproductions rather than seven. A failure on any of the five implicates the expectation plumbing before the measurement, since all five were measured through `run_one`.
 - **Structured per-iteration records.** Still not shipped, and now partly superseded: `forced` emits one `RESULT` line and `adaptive` one `TOTAL` line, which is all the driver scripts consume. What is missing is per-iteration output for distribution analysis after the fact — worth doing only when a claim needs the shape of a distribution rather than its median.
 
 Struck, because they landed:
