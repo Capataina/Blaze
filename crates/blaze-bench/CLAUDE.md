@@ -245,6 +245,13 @@ moe    E=8   b256 w1024 e4 d4              —  intermediate  −11.43%    1.19%
     every cell bit-identical; every cell's top three plans all cut b2; cut set {2,4,9}
     invariant across E. Baseline medians 144.4 / 293.8 / 595.3 ms, so total time is
     linear in E as the dense mixture intends, while the RELATIVE margin still climbs.
+─── batch 2 — the DEPTH control at fixed E=4. PRELIMINARY, only one cell resolves ──────────
+    depth grows total work and Linear count while holding sibling count fixed, so it is
+    the separator for the E-sweep's confound. Contention returned mid-run; see below.
+moe    d=2 E=4 b256 w1024 e4        —  intermediate  −10.60%    9.88%   1.1×   MARGINAL
+moe    d=4 E=4 b256 w1024 e4        —  intermediate   −9.69%    1.22%   7.9×   (the E=4 cell)
+moe    d=8 E=4 b256 w1024 e4        —  none resolved       —   21.71%     —    UNMEASURED
+moe    d=2 retry, 10 rounds         —  none resolved       —   39.46%     —    UNMEASURED, load 16.9
 ─── batch 2 — qk re-resolved, and the pollution was contention ─────────────────────────────
 qk             b8 s256 dim256 d8 e4   +8.69%  intermediate   −3.82%    0.99%   3.9×   INTERMEDIATE
 qk     conf    same, 6 rounds 800ms        —  intermediate   −4.40%    0.25%  17.4×   INTERMEDIATE confirmed
@@ -342,7 +349,21 @@ block artefact       not an artefact: it is a real, identical, structural decisi
 
 **The intermediate column does NOT share one mechanism, and attention is the odd one out.** `moe` and `qk` both win by cutting b2, and both have `NumericFloat::Add` dominating position 2, so the attribution transfers between them. Attention does not join them. Dumped at the v1 gate shape (`b8 s256 dim256 d4`) it exposes seven boundaries `{1,…,7}`, matching its recorded 5–8, but its winning positions are *heterogeneous across segments*: position 4 splits `Float::Matmul` 3×, `NumericFloat::Add` 3×, `BaseFloat::Reshape` 2×, `NumericFloat::MaxDim` 1×, and position 5 has no occupant above 4×. There is no dominant op to name, so **attention's b4+b5 win remains unattributed** and must not be described as the same seam. Saying the column has one mechanism would be exactly the over-reach the GNN retraction exists to prevent. Attributing attention needs its own unit, and it is the obvious first item of any batch that wants to unify the column.
 
-**The expert sweep's own confound, named rather than buried.** Expert count moves two things at once: the number of sibling branches, and the total amount of work (baselines run 144 → 294 → 595 ms). So "margin rises with fan-out" and "margin rises with workload size, or simply with Linear count" are not yet separated by this sweep alone. The separator is cheap and config-only: sweep `BLAZE_DEPTH` at fixed `BLAZE_EXPERTS`, which grows total work and Linear count while holding sibling width constant. If depth raises the margin the same way, the mechanism is "more Linear epilogues" and the fan-out reading is wrong; if it does not, fan-out survives. That run has not been done, and until it is, the fan-out reading is the better-supported of two live readings rather than a settled one. What the sweep *does* settle regardless is the gate, whose cost does not move with either variable.
+**The expert sweep's own confound, named rather than buried.** Expert count moves two things at once: the number of sibling branches, and the total amount of work (baselines run 144 → 294 → 595 ms). So "margin rises with fan-out" and "margin rises with workload size, or simply with Linear count" are not yet separated by this sweep alone. The separator is cheap and config-only: sweep `BLAZE_DEPTH` at fixed `BLAZE_EXPERTS`, which grows total work and Linear count while holding sibling width constant. If depth raises the margin the same way, the mechanism is "more Linear epilogues" and the fan-out reading is wrong; if it does not, fan-out survives. That run was attempted the same day and is **preliminary**: only the depth-2 cell produced a number (−10.60%) and it resolved at just 1.1×, depth-8 came back unmeasured at a 21.71% band, and a higher-round retry landed at a 39.46% band under a load average of 16.9. It is recorded in the table as preliminary rather than dropped, because of what the one cell it did produce implies.
+
+**The accidental pairwise control is the interesting part, and it points away from Linear count.** Both sweeps move the number of `Linear` layers, and at two points they move it to nearly the same place:
+
+```
+                    siblings   Linears/graph   margin    resolution
+E=2, depth 4            2            20        −6.87%     10.7×
+E=4, depth 2            4            18       −10.60%      1.1×
+```
+
+Linear count is held essentially constant while sibling count doubles, and the margin rises by about half. Under the "more Linear epilogues" reading those two cells should agree; they do not. Read across the full sweeps the divergence is sharper still — Linear count runs 20 → 36 → 68 with the margin *rising* (6.87 → 9.69 → 11.43), and 18 → 36 → 72 with the margin *flat or falling* (10.60 → 9.69 → unmeasured). Nearly identical counts, opposite trends.
+
+Two cautions, because this is one marginal cell carrying a lot. The 1.1× resolution on the E=4/d=2 cell means it is suggestive and not established, and the comparison should be re-run on a quiet machine before anything rests on it. And the workload-size reading dies more cleanly than the Linear-count one: the d=2 cell runs at 78 ms against E=2's 144 ms, so the *smaller* workload produced the *larger* margin, which is the opposite of what "bigger workloads show bigger margins" predicts.
+
+So the standing is: the gate is excluded outright, workload size is excluded on the direction of the d=2 cell, and fan-out is favoured over Linear count by a control that has not yet resolved. What the sweep settles regardless is the gate, whose cost does not move with either variable.
 
 **That the softmax forms no boundary is a finding against this workload's own build rationale.** `moe_gate/` was built to pose "a matmul-sandwiched softmax outside attention", on the reading that attention's interior win comes from a reduction sitting between two matmuls. The gate softmax is indeed matmul-sandwiched here — and Burn's merge machinery declines to make any decision inside it, so that mechanism cannot be what moe's win is made of. The win is real and it is somewhere else. Attention remains the only graph where boundaries actually appear around a reduction (`b6` at `MaxDim`, `b7` at `Sub`).
 
