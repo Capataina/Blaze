@@ -1116,7 +1116,9 @@ mod tests {
 
         // And a click that lands on nothing leaves the defaults alone.
         let (playing, speed) = click_and_report_transport(Pos2::new(700.0, 700.0), size);
-        assert!(playing && speed == 5.0, "a click in the chart changed the transport");
+        // 1x is the default now, on the owner's instruction: at real speed the
+        // planner's search phase is actually watchable.
+        assert!(playing && speed == 1.0, "a click in the chart changed the transport");
     }
 
     #[test]
@@ -1546,10 +1548,21 @@ mod tests {
             "the guessed-wrong footer is quoting the best stock arm, not the arm this \
              lane actually races"
         );
+        // At the 1x default the rendered page is still in its warm-up here (the
+        // harness advances a handful of frames of app time), so the rendered
+        // assertion checks the phase-gated warm-up sentence: it proves the footer
+        // quotes the arm this lane actually races AND that the settled claim is
+        // correctly absent while the planner works. The settled sentence itself is
+        // unit-tested in render_two_arm_race_lane with the step forced past the
+        // settle point, so the phase gate is covered on both sides.
         let right = snapshot("guessed-right", Vec2::new(1440.0, 920.0), 4, false);
         assert!(
-            right.find("selection fee and nothing else").is_some(),
-            "the guessed-right footer should name the fee as the whole of the loss"
+            right.find("still measuring").is_some(),
+            "mid-warm-up the guessed-right footer should say it is still measuring"
+        );
+        assert!(
+            right.find("selection fee and nothing else").is_none(),
+            "the settled sentence must not print while the planner is still working"
         );
     }
 

@@ -1518,6 +1518,25 @@ fn draw_controls(ui: &mut Ui, state: &mut GuessedLaneState, width: f32) {
 
 #[cfg(test)]
 mod tests {
+
+    /// The settled footer sentence, tested at the pure-function level with the step
+    /// FORCED past the settle point. The rendered-page variant of this assertion
+    /// lives in the layout instrument and can only reach the warm-up phase, because
+    /// the harness advances a few frames of app time; this is the half it cannot
+    /// reach. Together they cover both phases of the phase gate.
+    #[test]
+    fn the_settled_guessed_right_footer_names_the_fee_as_the_whole_loss() {
+        let rates = crate::model::load_measured_rates::MeasuredRates::load_embedded();
+        let mut state =
+            crate::pages::render_guessed_right_page::initial_state(&rates);
+        state.race.step = state.model().architecture().blaze.settle_step as f64 + 200.0;
+        let verdict = lane_verdict(&state);
+        assert!(
+            verdict.contains("selection fee and nothing else"),
+            "settled guessed-right footer was: {verdict}"
+        );
+    }
+
     use super::*;
     use crate::model::derive_guessed_lane_setup::default_architecture_key;
 

@@ -68,7 +68,11 @@ impl LaneCockpitState {
             model,
             step: 0.0,
             playing: true,
-            speed: 5.0,
+            // 1x by default, on the owner's instruction: at real speed attention's
+            // search phase runs ~19 seconds and the crossover lands near the half
+            // minute, which is the watchable find-then-catch-up arc. 5x compressed
+            // the whole search into four seconds and nobody ever saw Blaze think.
+            speed: 1.0,
             measured_on,
             logged_to: 0,
             logs: [VecDeque::new(), VecDeque::new(), VecDeque::new()],

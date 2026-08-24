@@ -299,7 +299,7 @@ fn card_entries(rates: &MeasuredRates) -> Vec<CardEntry> {
     let mut intermediates: Vec<CardEntry> = Vec::new();
     // Raced intermediates first (attention), then the bench-only ones by margin.
     for arch in &rates.architectures {
-        if arch.headline_tone == "blaze" && arch.headline_pct < 0.0 {
+        if arch.headline_tone == "intermediate" {
             intermediates.push(CardEntry {
                 label: arch.label.clone(),
                 headline_pct: arch.headline_pct,
@@ -350,7 +350,7 @@ fn card_entries(rates: &MeasuredRates) -> Vec<CardEntry> {
         rates
             .architectures
             .iter()
-            .filter(|a| a.headline_tone != "blaze" && pred(a.headline_pct))
+            .filter(|a| a.headline_tone != "intermediate" && pred(a.headline_pct))
             .max_by(|a, b| a.headline_pct.abs().total_cmp(&b.headline_pct.abs()))
             .map(|a| CardEntry {
                 label: a.label.clone(),

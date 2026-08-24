@@ -35,7 +35,10 @@ use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind,
 const BLOCKS: usize = 9;
 
 /// Seconds one intermediate partition stays on screen before the next.
-const RESHUFFLE_SECONDS: f64 = 2.8;
+// 1.6s between reshuffles, down from 2.8 on the owner's note that the intermediate
+// panel "doesn't morph nearly as fast as it can": the point of the panel is the
+// VARIETY of legal partitions, and a faster cycle shows more of the space per glance.
+const RESHUFFLE_SECONDS: f64 = 1.6;
 
 /// Seconds one block stays lit in the no-fusion panel's travelling pulse.
 const PULSE_SECONDS: f64 = 0.3;
@@ -63,7 +66,7 @@ const ALONE_GAP: f32 = 9.0;
 /// Both are the mock's own: `transition: margin .55s cubic-bezier(.5,0,.2,1)`. This is
 /// the single value that separates "the partition changed" from "the partition jumped",
 /// and the jump is what the owner reported as the panels not animating at all.
-const SLIDE_SECONDS: f64 = 0.55;
+const SLIDE_SECONDS: f64 = 0.38;
 const SLIDE_EASING: (f32, f32, f32, f32) = (0.5, 0.0, 0.2, 1.0);
 
 /// The no-fusion pulse's rise and fall. The mock gets this free from CSS, which eases
