@@ -22,6 +22,7 @@ mod construct_bench_workloads;
 mod networks;
 mod render_terminal_output;
 mod run_workload_through_burn;
+mod training;
 
 use blaze_core::{SelectionBudget, describe_plan_outcome};
 use burn::prelude::*;
@@ -93,6 +94,22 @@ fn budget_from_env() -> SelectionBudget {
 }
 
 fn main() {
+    // The training mode is reached by flag rather than by BLAZE_BRANCH, because
+    // the same flags have to drive `blaze-baseline` too and that binary shares
+    // this code by source rather than by dependency. No `--train`, no training
+    // mode: every existing environment-driven branch below is untouched.
+    match training::parse_training_arguments::parse(std::env::args().skip(1)) {
+        Err(problem) => {
+            ui::fail(&problem);
+            std::process::exit(2);
+        }
+        Ok(Some(arguments)) => {
+            run_real_training(&arguments);
+            return;
+        }
+        Ok(None) => {}
+    }
+
     let branch = std::env::var("BLAZE_BRANCH").unwrap_or_else(|_| "selection".into());
     let quiet = std::env::var("BLAZE_QUIET").is_ok();
 
@@ -157,6 +174,40 @@ fn main() {
                 "unknown branch {other:?} — expected selection, single, forced, adaptive or smoke"
             ));
             std::process::exit(2);
+        }
+    }
+}
+
+/// Branch 4 — a real training run, with the adaptive planner watching.
+///
+/// The patched arm. `blaze-baseline` has the mirror of this function against
+/// pristine Burn, and the only difference between the two is the observer: this
+/// one engages the planner and drives its equivalence gate, that one does
+/// nothing. Everything else — the models, the data order, the loop, the trace
+/// — is the same source compiled twice.
+fn run_real_training(arguments: &training::parse_training_arguments::TrainingArguments) {
+    ui::banner();
+    ui::section("Real training workload — a backward pass, on data");
+    ui::kv("architecture", arguments.architecture.name());
+    ui::kv("dataset", arguments.architecture.dataset());
+    ui::kv("build", "patched — vendor/burn-blaze");
+
+    let device = Device::metal(DeviceKind::DefaultDevice);
+    let mut observer = comparisons::train_real_workload::AdaptivePlannerObserver::engage();
+    ui::kv(
+        "planner",
+        if observer.is_engaged() {
+            "adaptive — engaged"
+        } else {
+            "static — burn.toml does not request adaptive"
+        },
+    );
+
+    match training::run_training_job(arguments, &device, &mut observer) {
+        Ok(_) => ui::ok("Training run completed without the planner breaking it."),
+        Err(problem) => {
+            ui::fail(&problem);
+            std::process::exit(1);
         }
     }
 }

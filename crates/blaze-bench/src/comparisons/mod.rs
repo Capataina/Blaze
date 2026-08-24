@@ -39,5 +39,15 @@
 //! adaptive's overhead should be measured against the cost of that manual A/B
 //! rather than against zero.
 
+//! # Branch 4, added 2026-08-24: the same fight on a real training run
+//!
+//! Branches 1-3 all run forward-only graphs on random weights, which is roughly
+//! a third of a training step and has been named as a caveat on every number
+//! this project has produced. `train_real_workload` is the fourth branch: three
+//! real models, real datasets, cross-entropy, Adam, and a backward pass, run
+//! under the same three arms. It shares its loop by source with
+//! `blaze-baseline`, so this file holds only the planner-driving half.
+
 pub mod explore_adaptive_selection;
 pub mod observe_adaptive_runtime;
+pub mod train_real_workload;

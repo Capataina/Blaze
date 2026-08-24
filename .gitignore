@@ -16,6 +16,12 @@ target/
 /results/raw/
 *.profraw
 
+# Real training datasets, fetched by scripts/run-real-workloads.sh. Data, not
+# source: tiny-Shakespeare is a 1 MB file with a canonical URL, and MNIST lives
+# in Burn's own cache under ~/Library/Caches rather than here. Committing either
+# would put a dataset in a repository whose whole argument is about kernels.
+/data/
+
 # Autotune caches — machine-specific, and stale ones silently poison a benchmark.
 # Never let one travel between machines or into version control.
 .cubecl/

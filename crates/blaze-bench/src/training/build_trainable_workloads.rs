@@ -1,0 +1,520 @@
+//! One training step, for each of the three real workloads.
+//!
+//! This is where the project's first backward pass lives. Everything above it
+//! — the loop, the phases, the trace — is architecture-blind and talks to a
+//! [`TrainableWorkload`]; everything below it is Burn.
+//!
+//! # The step, and why each part of it is there
+//!
+//! ```text
+//!   gather      host-side, from the corpus, at indices the seeded sampler
+//!               chose — identical in both arms by construction
+//!   upload      one tensor per input, built fresh each step, because a real
+//!               training loop does not reuse one batch
+//!   forward     raw logits
+//!   loss        cross-entropy, which applies its own log_softmax
+//!   backward    the gradients
+//!   step        Adam consumes the model and hands it back updated
+//! ```
+//!
+//! The flush and sync are **not** here. They belong to the loop, because the
+//! sync is the barrier that both ends the timed step and fires the planner's
+//! hook, and a workload that could forget to call it would produce a timing
+//! that measured how fast Rust enqueues work.
+//!
+//! # Two devices, and the reason there are two
+//!
+//! Autodiff in this Burn revision is a property of the *device*, not a type
+//! parameter: `device.autodiff()` returns a device whose tensors join the
+//! gradient graph. Training happens there. The verification probe must not —
+//! it is a forward pass on frozen weights whose only job is to fingerprint an
+//! output, and building a gradient graph for it would be waste plus extra
+//! dispatches next to the tally that decides whether the two plans were
+//! observed to execute differently.
+//!
+//! So the probe uses `model.valid()`, which returns the same module on the
+//! inner device, against inputs built on the plain device. `valid()` is
+//! documented as idempotent and a no-op on a non-autodiff module, so it is safe
+//! to call unconditionally.
+//!
+//! The plain device itself is **not** held past construction. It is used to
+//! build the probe's fixed inputs and then dropped, because the only other
+//! thing it was ever used for — a second sync every step — turned out to be
+//! unnecessary. See `sync_training_device`.
+//!
+//! # The probe's determinism is a hard requirement
+//!
+//! `verify_settled_choice` calls the probe twice and attributes any difference
+//! to the fusion plan. The probe here holds a **fixed batch**, uploaded once at
+//! construction, and runs a model with no dropout and no stochastic layer. If
+//! that ever stops being true, the gate starts reporting that the planner
+//! changed an answer it never touched.
+
+use super::define_real_training_models::{
+    CharacterLanguageModel, MNIST_PIXELS, MnistConvolutionalClassifier, MnistResidualClassifier,
+    build_causal_mask, build_position_ids, max_useful_pooling_depth,
+};
+use super::load_real_datasets::{
+    self, DeterministicSampler, ImageCorpus, MNIST_IMAGES_HELD, TextCorpus,
+};
+use super::parse_training_arguments::{TrainingArchitecture, TrainingArguments};
+use burn::module::AutodiffModule;
+use burn::nn::loss::CrossEntropyLoss;
+use burn::optim::{AdamConfig, GradientsParams};
+use burn::prelude::*;
+
+/// What one step is worth reporting about itself.
+///
+/// Only produced on readback steps. A step that computed these every time would
+/// pay a device round trip inside the region being timed, which is the
+/// contamination this project has already measured once.
+pub struct StepMetrics {
+    pub loss: f32,
+    pub correct: usize,
+    pub total: usize,
+}
+
+impl StepMetrics {
+    pub fn accuracy(&self) -> f64 {
+        if self.total == 0 {
+            0.0
+        } else {
+            self.correct as f64 / self.total as f64
+        }
+    }
+
+    /// Bits per character — the language model's natural unit. Cross-entropy is
+    /// in nats, so this is the same number in base 2.
+    pub fn bits_per_character(&self) -> f64 {
+        self.loss as f64 / std::f64::consts::LN_2
+    }
+}
+
+/// A real training workload, seen from the loop.
+pub trait TrainableWorkload {
+    /// Gather a batch, run forward, loss, backward and one optimiser step.
+    ///
+    /// Returns metrics only when `readback` is set — the caller decides the
+    /// cadence, because the readback is a device round trip and the caller is
+    /// the thing being timed.
+    fn train_step(&mut self, learning_rate: f64, readback: bool) -> Option<StepMetrics>;
+
+    /// One forward pass on the fixed probe batch with frozen weights, returned
+    /// flattened with the length of one logical row.
+    fn probe(&mut self) -> (Vec<f32>, usize);
+
+    /// Push buffered work out and wait for the device.
+    ///
+    /// Both halves are load-bearing and neither is sufficient: `flush` empties
+    /// Burn's fusion queue, `sync` waits for the GPU. Without this a step's
+    /// duration is the time to enqueue it.
+    fn sync(&self) -> Result<(), String>;
+
+    fn describe(&self) -> String;
+
+    /// Whether accuracy or bits-per-character is the meaningful readout.
+    fn is_language_model(&self) -> bool {
+        false
+    }
+}
+
+// -------------------------------------------------------------- MNIST arms
+
+/// The forward surface the two MNIST models share.
+///
+/// Both take flattened, normalised pixels; the convolutional one restores the
+/// image shape itself. Unifying at `[batch, 784]` is what lets one workload
+/// struct serve both, so the training step exists once rather than twice.
+pub trait MnistLogits: AutodiffModule {
+    fn logits(&self, pixels: Tensor<2>) -> Tensor<2>;
+}
+
+impl MnistLogits for MnistResidualClassifier {
+    fn logits(&self, pixels: Tensor<2>) -> Tensor<2> {
+        self.forward(pixels)
+    }
+}
+
+impl MnistLogits for MnistConvolutionalClassifier {
+    fn logits(&self, pixels: Tensor<2>) -> Tensor<2> {
+        let [batch, _] = pixels.dims();
+        self.forward(pixels.reshape([batch, 1, 28, 28]))
+    }
+}
+
+struct MnistWorkload<M: MnistLogits> {
+    /// `Option` because `ModuleOptimizer::step` consumes the module and returns
+    /// it. There is no `Default` to swap in, so the model is taken out and put
+    /// back each step.
+    model: Option<M>,
+    optimiser: burn::optim::ModuleOptimizer,
+    corpus: ImageCorpus,
+    sampler: DeterministicSampler,
+    batch: usize,
+    device: Device,
+    probe_pixels: Tensor<2>,
+    label: String,
+}
+
+impl<M: MnistLogits> TrainableWorkload for MnistWorkload<M> {
+    fn train_step(&mut self, learning_rate: f64, readback: bool) -> Option<StepMetrics> {
+        let indices = self.sampler.indices(self.batch, self.corpus.count);
+        let (pixels, labels) = self.corpus.gather(&indices);
+
+        let inputs = Tensor::<2>::from_data(
+            TensorData::new(pixels, [self.batch, MNIST_PIXELS]),
+            &self.device,
+        );
+        let targets = Tensor::<1, Int>::from_data(
+            TensorData::new(labels, [self.batch]),
+            &self.device,
+        );
+
+        let model = self.model.take().expect("model is only absent mid-step");
+        let logits = model.logits(inputs);
+        let loss = CrossEntropyLoss::new(None, &logits.device())
+            .forward(logits.clone(), targets.clone());
+
+        let gradients = loss.backward();
+        let gradients = GradientsParams::from_grads(gradients, &model);
+        self.model = Some(self.optimiser.step(learning_rate, model, gradients));
+
+        if !readback {
+            return None;
+        }
+        // argmax keeps the reduced dimension at size 1, so the squeeze is not
+        // cosmetic — without it the comparison is against a [batch, 1] tensor
+        // and does not mean what it reads as.
+        let predicted = logits.argmax(1).squeeze_dim::<1>(1);
+        let correct: i32 = predicted.equal(targets).int().sum().into_scalar();
+        Some(StepMetrics {
+            loss: loss.into_scalar(),
+            correct: correct.max(0) as usize,
+            total: self.batch,
+        })
+    }
+
+    fn probe(&mut self) -> (Vec<f32>, usize) {
+        let frozen = self
+            .model
+            .as_ref()
+            .expect("model is only absent mid-step")
+            .valid();
+        let logits = frozen.logits(self.probe_pixels.clone());
+        let row = logits.dims()[1];
+        (logits.into_data().iter::<f32>().collect(), row)
+    }
+
+    fn sync(&self) -> Result<(), String> {
+        sync_training_device(&self.device)
+    }
+
+    fn describe(&self) -> String {
+        self.label.clone()
+    }
+}
+
+// ------------------------------------------------------- the language model
+
+struct LanguageModelWorkload {
+    model: Option<CharacterLanguageModel>,
+    optimiser: burn::optim::ModuleOptimizer,
+    corpus: TextCorpus,
+    sampler: DeterministicSampler,
+    batch: usize,
+    seq: usize,
+    vocab: usize,
+    device: Device,
+    positions: Tensor<2, Int>,
+    mask: Tensor<3>,
+    probe_tokens: Tensor<2, Int>,
+    probe_positions: Tensor<2, Int>,
+    probe_mask: Tensor<3>,
+    label: String,
+}
+
+impl TrainableWorkload for LanguageModelWorkload {
+    fn train_step(&mut self, learning_rate: f64, readback: bool) -> Option<StepMetrics> {
+        let starts = self.sampler.indices(self.batch, self.corpus.len());
+        let (inputs, targets) = self.corpus.gather(&starts, self.seq);
+        let rows = self.batch * self.seq;
+
+        let tokens =
+            Tensor::<2, Int>::from_data(TensorData::new(inputs, [self.batch, self.seq]), &self.device);
+        let targets =
+            Tensor::<1, Int>::from_data(TensorData::new(targets, [rows]), &self.device);
+
+        let model = self.model.take().expect("model is only absent mid-step");
+        let logits = model.forward(tokens, self.positions.clone(), self.mask.clone());
+        // Cross-entropy has no rank-3 form: it wants [rows, classes] against
+        // [rows]. Flattening the batch and sequence axes together is what makes
+        // every position its own training example, which is the whole reason a
+        // language model gets seq times the gradient signal per step.
+        let flat = logits.clone().reshape([rows, self.vocab]);
+        let loss =
+            CrossEntropyLoss::new(None, &flat.device()).forward(flat.clone(), targets.clone());
+
+        let gradients = loss.backward();
+        let gradients = GradientsParams::from_grads(gradients, &model);
+        self.model = Some(self.optimiser.step(learning_rate, model, gradients));
+
+        if !readback {
+            return None;
+        }
+        let predicted = flat.argmax(1).squeeze_dim::<1>(1);
+        let correct: i32 = predicted.equal(targets).int().sum().into_scalar();
+        Some(StepMetrics {
+            loss: loss.into_scalar(),
+            correct: correct.max(0) as usize,
+            total: rows,
+        })
+    }
+
+    fn probe(&mut self) -> (Vec<f32>, usize) {
+        let frozen = self
+            .model
+            .as_ref()
+            .expect("model is only absent mid-step")
+            .valid();
+        let logits = frozen.forward(
+            self.probe_tokens.clone(),
+            self.probe_positions.clone(),
+            self.probe_mask.clone(),
+        );
+        // One row is one position's distribution over the vocabulary, which is
+        // what makes the fingerprint's per-row argmax the model's actual
+        // prediction rather than an arbitrary slice.
+        (logits.into_data().iter::<f32>().collect(), self.vocab)
+    }
+
+    fn sync(&self) -> Result<(), String> {
+        sync_training_device(&self.device)
+    }
+
+    fn describe(&self) -> String {
+        self.label.clone()
+    }
+
+    fn is_language_model(&self) -> bool {
+        true
+    }
+}
+
+/// The step barrier: flush the fusion queue, then wait for the device.
+///
+/// Both halves are load-bearing and neither is sufficient. `flush` pushes
+/// Burn's buffered fusion queue out for execution — its own doc names the
+/// fusion backend, which batches ops to build optimisations — and `sync` waits
+/// for the GPU to finish them. Without the first, work may still be sitting in
+/// the fusion buffer when the clock stops; without the second, it may be in
+/// flight. This project's oldest trap is that a timing without a real sync
+/// measures how fast Rust enqueues work.
+///
+/// # Only the training device, and why the probe device is not synced here
+///
+/// This was written syncing both, on the reasoning that the probe's tensors
+/// live on the plain device and a missed barrier would leave work in flight.
+/// That is a second device round trip in the timed region of **every** step, to
+/// cover a probe that runs twice in an entire run — and it is unnecessary,
+/// because the probe ends in `into_data()`, a synchronous readback that blocks
+/// until its own work has finished. Nothing else is ever enqueued on the plain
+/// device: it holds probe inputs, which are constants uploaded once.
+///
+/// The removal is uniform across both arms, so it could not have biased the
+/// comparison either way — it was simply overhead neither arm needed.
+fn sync_training_device(training: &Device) -> Result<(), String> {
+    training.flush();
+    training
+        .sync()
+        .map_err(|e| format!("training device sync failed: {e:?}"))
+}
+
+// ------------------------------------------------------------------ shapes
+
+/// Batch size per architecture, matching the measured forward-only cells.
+///
+/// Changing one of these moves the workload out of the cell it was chosen to
+/// mirror, and nothing would report that it had happened.
+pub fn batch_size(architecture: TrainingArchitecture) -> usize {
+    match architecture {
+        TrainingArchitecture::Cnn => 64,
+        TrainingArchitecture::Mlp => 256,
+        TrainingArchitecture::Attention => 8,
+    }
+}
+
+/// Sequence length for the language model.
+pub const LANGUAGE_MODEL_SEQ: usize = 256;
+/// Model width for the language model — the attention cell's `dim`.
+pub const LANGUAGE_MODEL_DIM: usize = 256;
+/// Attention blocks — the attention cell's `depth`.
+pub const LANGUAGE_MODEL_DEPTH: usize = 4;
+/// The residual MLP's width. See `define_real_training_models` on why 1025.
+pub const RESIDUAL_WIDTH: usize = 1025;
+pub const RESIDUAL_DEPTH: usize = 8;
+pub const RESIDUAL_EXPANSION: usize = 4;
+/// Feature maps per convolutional block.
+pub const CONVOLUTIONAL_CHANNELS: usize = 32;
+
+/// Separates the probe batch's index stream from the training one.
+///
+/// The probe draws from its own sampler so that whether verification ever fires
+/// cannot change which examples training sees. Sharing one stream would make
+/// the two arms diverge exactly when the planner settles — which is the moment
+/// the comparison is about.
+/// Deliberately **not** `DeterministicSampler`'s own internal salt: that
+/// constructor XORs the seed with `0x9E37_79B9_7F4A_7C15`, so salting with the
+/// same value here would cancel it and hand the probe the exact training
+/// stream — the failure this constant exists to prevent, wearing its own
+/// mechanism.
+const PROBE_STREAM_SALT: u64 = 0xA5A5_1234_C0FF_EE01;
+
+/// Build the workload named by the arguments.
+///
+/// `device` is the plain device the caller already holds; the autodiff device
+/// is derived here so no caller can forget to derive it, and so nobody can call
+/// `autodiff()` twice on one device, which panics.
+pub fn build(
+    arguments: &TrainingArguments,
+    device: &Device,
+) -> Result<Box<dyn TrainableWorkload>, String> {
+    let training_device = device.clone().autodiff();
+    training_device.seed(arguments.seed);
+    // The plain device is seeded identically so that anything constructed on it
+    // — currently only probe inputs, which are gathered rather than sampled —
+    // cannot become a second source of divergence between the arms.
+    device.seed(arguments.seed);
+
+    let batch = batch_size(arguments.architecture);
+
+    match arguments.architecture {
+        TrainingArchitecture::Cnn | TrainingArchitecture::Mlp => {
+            let corpus = load_real_datasets::load_mnist_training_images(MNIST_IMAGES_HELD);
+            if corpus.count == 0 {
+                return Err("MNIST loaded zero images".into());
+            }
+            // A fixed batch, taken from a separate sampler seeded off the run's
+            // seed. Separate so that adding a probe cannot shift the training
+            // stream — the two arms must draw the same training batches whether
+            // or not verification ever fires.
+            let probe_indices =
+                DeterministicSampler::new(arguments.seed ^ PROBE_STREAM_SALT)
+                    .indices(batch, corpus.count);
+            let (probe_pixels, _) = corpus.gather(&probe_indices);
+            let probe_pixels = Tensor::<2>::from_data(
+                TensorData::new(probe_pixels, [batch, MNIST_PIXELS]),
+                device,
+            );
+
+            let optimiser = AdamConfig::new().init();
+            let sampler = DeterministicSampler::new(arguments.seed);
+
+            if arguments.architecture == TrainingArchitecture::Cnn {
+                let depth = max_useful_pooling_depth(28);
+                let model = MnistConvolutionalClassifier::new(
+                    CONVOLUTIONAL_CHANNELS,
+                    depth,
+                    &training_device,
+                );
+                Ok(Box::new(MnistWorkload {
+                    model: Some(model),
+                    optimiser,
+                    corpus,
+                    sampler,
+                    batch,
+                    device: training_device,
+                    probe_pixels,
+                    label: format!(
+                        "cnn on MNIST · [{batch}x1x28x28] -> (conv3x3 -> relu -> pool2) x{depth} \
+                         @ {CONVOLUTIONAL_CHANNELS}ch -> 10"
+                    ),
+                }))
+            } else {
+                let model = MnistResidualClassifier::new(
+                    RESIDUAL_WIDTH,
+                    RESIDUAL_EXPANSION,
+                    RESIDUAL_DEPTH,
+                    &training_device,
+                );
+                Ok(Box::new(MnistWorkload {
+                    model: Some(model),
+                    optimiser,
+                    corpus,
+                    sampler,
+                    batch,
+                    device: training_device,
+                    probe_pixels,
+                    label: format!(
+                        "mlp on MNIST · [{batch}x{MNIST_PIXELS}] -> [{RESIDUAL_WIDTH} \
+                         x{RESIDUAL_EXPANSION} residual block]x{RESIDUAL_DEPTH} -> 10"
+                    ),
+                }))
+            }
+        }
+        TrainingArchitecture::Attention => {
+            let corpus = load_character_corpus_checked(arguments)?;
+            let seq = LANGUAGE_MODEL_SEQ;
+            let vocab = corpus.vocab;
+
+            let model = CharacterLanguageModel::new(
+                vocab,
+                LANGUAGE_MODEL_DIM,
+                seq,
+                LANGUAGE_MODEL_DEPTH,
+                &training_device,
+            );
+
+            let positions = build_position_ids(batch, seq, &training_device);
+            let mask = build_causal_mask(batch, seq, &training_device);
+
+            let probe_starts =
+                DeterministicSampler::new(arguments.seed ^ PROBE_STREAM_SALT)
+                    .indices(batch, corpus.len());
+            let (probe_inputs, _) = corpus.gather(&probe_starts, seq);
+            let probe_tokens = Tensor::<2, Int>::from_data(
+                TensorData::new(probe_inputs, [batch, seq]),
+                device,
+            );
+
+            Ok(Box::new(LanguageModelWorkload {
+                model: Some(model),
+                optimiser: AdamConfig::new().init(),
+                sampler: DeterministicSampler::new(arguments.seed),
+                batch,
+                seq,
+                vocab,
+                device: training_device,
+                positions,
+                mask,
+                probe_tokens,
+                probe_positions: build_position_ids(batch, seq, device),
+                probe_mask: build_causal_mask(batch, seq, device),
+                label: format!(
+                    "attention LM on tiny-Shakespeare · [{batch}x{seq}] -> \
+                     (causal QK^T, scale, softmax, @V, proj) x{LANGUAGE_MODEL_DEPTH} \
+                     @ {LANGUAGE_MODEL_DIM}d -> {vocab} chars"
+                ),
+                corpus,
+            }))
+        }
+    }
+}
+
+/// Load the character corpus and refuse one too short to draw a window from.
+///
+/// A corpus shorter than `seq + 1` makes every batch element the same clamped
+/// window, which trains perfectly happily on one sentence and reports a
+/// beautifully falling loss. Caught here rather than discovered in the numbers.
+fn load_character_corpus_checked(arguments: &TrainingArguments) -> Result<TextCorpus, String> {
+    let corpus = load_real_datasets::load_character_corpus(&arguments.data_dir)?;
+    let needed = LANGUAGE_MODEL_SEQ * 16;
+    if corpus.len() < needed {
+        return Err(format!(
+            "the character corpus is {} characters, which is fewer than the {needed} a \
+             {LANGUAGE_MODEL_SEQ}-character window needs to sample from meaningfully — \
+             the download is probably truncated",
+            corpus.len()
+        ));
+    }
+    Ok(corpus)
+}

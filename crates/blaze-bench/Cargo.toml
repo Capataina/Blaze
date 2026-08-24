@@ -14,7 +14,20 @@ edition = "2024"
 [dependencies]
 blaze-core = { path = "../blaze-core" }
 blaze-burn = { path = "../blaze-burn" }
-burn = { path = "../../vendor/burn-blaze/crates/burn", features = ["metal"] }
+burn = { path = "../../vendor/burn-blaze/crates/burn", features = [
+    "metal",
+    # MNIST, for the real training workloads. Both features are required and
+    # neither is redundant: `dataset` pulls burn-dataset into the graph at all,
+    # and `vision` is forwarded to it as `burn-dataset?/vision` — the `?` means
+    # `vision` alone would enable nothing.
+    #
+    # `autodiff` and `optim` are deliberately absent: burn's own `default`
+    # feature set carries `optim`, and `optim = ["burn-optim", "autodiff"]`, so
+    # naming them here would be restating what is already on. That is checked
+    # rather than assumed — vendor/burn-stock/crates/burn/Cargo.toml:25-33,92.
+    "dataset",
+    "vision",
+] }
 burn-wgpu = { path = "../../vendor/burn-blaze/crates/burn-wgpu", features = [
     "metal",
     "fusion",
@@ -24,13 +37,11 @@ burn-fusion = { path = "../../vendor/burn-blaze/crates/burn-fusion", features = 
     "test-util",
 ] }
 
-[features]
-default = []
-# MNIST for the numerical-equivalence check. Off by default because it pulls
-# the dataset stack and downloads data on first use; the check falls back to
-# deterministic synthetic input without it and says so in its output rather
-# than silently reporting a weaker result as if it were the strong one.
-mnist = ["burn/dataset", "burn/vision"]
+# The `mnist` feature that used to sit here is gone. It gated
+# `burn/dataset` + `burn/vision` behind an opt-in, and it was dead — nothing in
+# this crate ever read `cfg(feature = "mnist")`. The real training workloads now
+# need MNIST unconditionally, and a capability behind a flag nobody remembers to
+# pass is a capability that is off in every run that matters.
 
 [profile.release]
 debug = true

@@ -154,11 +154,21 @@ Blaze/
 │  ├─ compare-adaptive-against-stock.sh   branch 2: the three-arm fair fight
 │  ├─ compare-patch-overhead.sh       prices the patch against pristine Burn
 │  ├─ measure-crossover.sh            the two-point fit for fee and settled rate
+│  ├─ run-real-workloads.sh           BRANCH 4 — the same fight on a real training
+│  │                                  run. Fetches and SIZE-VERIFIES the datasets
+│  │                                  (Burn's MNIST loader has no checksum and its
+│  │                                  existence-only cache gate poisons permanently
+│  │                                  on a truncated download), then --smoke for
+│  │                                  9 configurations or --full for the 27-run
+│  │                                  settle-then-window protocol
 │  └─ sweep-ops-per-kernel.sh         THE SECOND AXIS — sweeps
 │                                     BLAZE_MAX_OPS_PER_KERNEL across processes,
 │                                     alternated for thermals. Needed because the
 │                                     merge veto cannot subdivide a block, so on a
 │                                     one-cut graph it searches a space of two
+├─ data/          GITIGNORED. tiny-Shakespeare, fetched by run-real-workloads.sh.
+│                 MNIST is NOT here — Burn's loader reads its own cache under
+│                 ~/Library/Caches/burn-dataset, and the script seeds that instead
 ├─ design/       Visual-design artefacts and iteration records: the flame lab, the
 │                 reference gifs and their ASCII corpus, and the record of eleven
 │                 flame versions so none is re-walked — see design/CLAUDE.md
@@ -168,7 +178,10 @@ Blaze/
 ├─ crates/        Blaze's own code — see crates/CLAUDE.md
 │  ├─ blaze-core/     The planner. ZERO dependencies — see its own CLAUDE.md
 │  ├─ blaze-burn/     The adapter, and the only crate that knows both sides
-│  ├─ blaze-bench/    The v1 feasibility rig — see its own CLAUDE.md
+│  ├─ blaze-bench/    The v1 feasibility rig — see its own CLAUDE.md. Also owns
+│  │                  `training/`, the three REAL training workloads, which is the
+│  │                  only tree here carrying a backward pass and is shared by
+│  │                  source with blaze-baseline
 │  ├─ blaze-baseline/ The stock arm: the same workloads against PRISTINE Burn, so the
 │                     patch itself can be priced. Excluded from the workspace
 │  └─ blaze-gui/      The interactive research platform: an arithmetic simulator that
@@ -215,6 +228,7 @@ Every row below was re-confirmed against `vendor/burn-stock` at the pinned SHA, 
 | **An INTERMEDIATE partition wins** — result 2026-08-23, promoted to this table 2026-08-24. Was the project's central open question | Attention, `batch 8 × seq 256 × dim 256`, bench: the intermediate at 41.326 ms beats Burn's pick (43.149 ms, −4.22%) **and** the unfused endpoint (44.673 ms, −7.49%), so it is the global optimum rather than one endpoint in disguise. Every winning mask contains cut b4 and no losing mask does, which localises the effect to one **cut id** — note that this is weaker than it read until 2026-08-24, because a cut id was then shown to be a stream position and therefore a *class* of merge decisions rather than one, and attention's position 4 is heterogeneous across segments (`Matmul` 3×, `Add` 3×, `Reshape` 2×, `MaxDim` 1×), so which operation carries the win is **unattributed**; 7–17× signal-to-noise; reproduced (−3.98% ±1.19% discovery, −3.82% ±0.56% confirmation). Bit-identical logits to Burn's pick. Commit `070744d`; the record's gate entry carries the full table |
 | **Plans CAN be switched inside one process** — promoted 2026-08-24, reversing the 2026-08-23 measurement | Fixed by a plan generation counter, not a cache clear: `patches/burn.patch` lines 224–263 (the control) and 690–741 (the parallel `generations: Vec<u64>` and the stale-generation filter in `find`). Measured across four alternating phases, 43.233 / 41.642 / 43.209 / 41.632 ms, −3.66% in-process against −3.82% cross-process, with accepted merges rising 21 → 51 to prove re-exploration. Commit `d606c7d`. `find` short-circuits at generation zero, so an unbumping process behaves exactly as stock |
 | **The winner the RUNTIME path selects is numerically equivalent — on attention, at one shape** — promoted 2026-08-24, closing task 27. Read the scope line before quoting this | **What the gate does:** the live planner checks its chosen plan against the framework's before keeping it — predictions compared exactly, summary statistics at 1e-4 relative (the same `SelectionBudget` value the bench uses), non-finite treated as broken, rejection permanent rather than a warning. It is caller-driven because the planner lives in a sync hook with no access to the model: the application hands in a probe and `verify_settled_choice` drives it twice, once under each plan. **The distinctness half, which is the part that makes the verdict mean anything:** a dispatch tally is taken around each probe, so an unequal count is *positive evidence* the two probes executed different plans — without it an agreeing comparison would be indistinguishable from comparing a plan against itself, which is the failure this project has already hit three times. **Measured**, Apple M5, Burn `0.22.0-pre.2` @ `2c06be35` + patch, attention `b8 s256 d256 d4`: three live runs, four settles, **every verdict bit-identical with the plans observed to execute differently**. A 900-step run settled at 506; a 6,000-step run settled at 691, had drift reopen selection at 5691 (exactly the 5,000-step horizon), re-settled at 5996 and was re-verified automatically. **Scope, stated because it bounds the claim:** one architecture, one shape, the *winner* only rather than every candidate, and the rejection branch has never fired on hardware because no real plan measured here diverges — it is proven at unit level only. 18 unit tests in `blaze-burn` |
+| **The backward pass DOES emit into the same fusion stream** — promoted 2026-08-24 from the unverified table, where it had been the project's oldest inferred claim | Measured by counting the merge boundaries the planner's own discovery window finds, forward-only against a real training step (forward, cross-entropy, backward, Adam) on the same three architectures. The counts do not merely rise, they rise by an order of magnitude, and the CNN's rises **from zero** — a graph with no merge decision at all forward-only offers sixteen once the backward pass is in it. `scripts/run-real-workloads.sh --smoke`, traces in the smoke output. Two caveats travel with it: this establishes that the backward pass *fuses* and offers merge decisions, not that any of them is worth taking, and the counts below are one run each rather than a repeated measurement.<br><br>`cnn 0 → 16 · mlp 5 → 51 · attention 5–8 → 99` |
 | **The patch is free when it is not used** — RE-PRICED 2026-08-24 against the patch currently in the tree, superseding the `9ab838d` figure that predated `a524711` and `5f62693` | Adaptive off, the same plan forced in both builds, attention `b8 s256 d256 d4`, driven by `scripts/compare-patch-overhead.sh`. Overhead −0.13% / −0.01% at 10 rounds and −0.14% / +0.01% at 22 rounds — two independent runs agreeing to within **0.02 percentage points**, which is the uncertainty that applies to a difference and is far tighter than either run's own band. **|overhead| ≤ 0.14%**, an order of magnitude under the smallest effect the project claims. Commit `7bd0a18`. Two caveats travel with it: the ±0.3% band did **not** move when rounds were more than doubled, so it is a machine resolution floor rather than a sampling artefact; and the run was taken with a GPU-rendering application present that could not be stopped. Validity check, which the script does not perform — within *each* binary the forced `none` plan sat 3.4% above forced `full`, matching attention's known +3.53% gap, so the configuration genuinely bound |
 
 ### NOT verified — do not treat as fact
@@ -222,7 +236,6 @@ Every row below was re-confirmed against `vendor/burn-stock` at the pinned SHA, 
 | Claim | Status |
 |---|---|
 | That the 21.5% result generalises beyond that one shape | One shape, one graph, f32, one device. Its neighbours at 512/768/1280 showed nothing like it |
-| The backward pass emits ops into the same fusion stream | **Still inferred from architecture, and still load-bearing.** Re-checked 2026-08-24: nothing in `crates/` mentions autodiff or backward, and `run_workload_through_burn.rs:23` defines the workload trait as `fn forward(&mut self)` with `PASSES_PER_ITERATION = 5` forward passes per step. Every number in this project is forward-only, so the "roughly a third of a training step" caveat stands unweakened |
 | That the runtime path's winner is equivalent **when no probe is supplied** | The gate is caller-driven: an application that supplies no probe still gets adaptive selection and is told the choice is unverified. That is honest reporting rather than a verified state, so it stays here. The bench always supplies one |
 | Burn's maintainers have not already tried plan-level measurement | Searched: `git log -S find_best_optimization_index`, message greps, and a TODO sweep of the whole fusion decision path. **Found nothing either way.** Burn's commit bodies are squashed one-liners with no reasoning, so absence here is weak evidence. The Discord question was **killed by decision** — see the decision record |
 | The "~8% throughput cost" figure | One user's report on CUDA. Motivating anecdote for the sibling project, not measured here |
@@ -650,7 +663,7 @@ Keeping these so they are not re-argued in three months.
 - **Measure the noise band before measuring any difference.** Run one plan against itself ~20 times. Any gap smaller than that spread is unmeasured, not small.
 - **Confirm the plan actually changed before timing it.** Use `FusionInspector` and the kernel dispatch count. A "different plan" issuing the same dispatch count changed nothing.
 - **The sync-point trick contaminates its own measurement.** Forcing a readback between operations does chop the graph without a patch, but the sync's cost lands inside the number. Smell test only.
-- **Forward-only covers roughly a third of a training step.** Screening result, never the published claim.
+- **Forward-only covers roughly a third of a training step.** Screening result, never the published claim — and as of 2026-08-24 it is no longer only a caveat about *magnitude*. The real training workloads measured the backward pass adding an order of magnitude more merge boundaries (cnn 0 → 16, mlp 5 → 51, attention 5–8 → 99) and the runtime planner then keeping Burn's own plan on all three, where forward-only it wins on two. A forward-only verdict does not transfer to a training step even in its **sign**.
 - **Two Burn checkouts, not one.** A single modified checkout compared against remembered numbers shares autotune caches and build artefacts, and the baseline stops being reproducible.
 - **Gitignore the Burn checkout, track the patch.** Ignoring a modified checkout means the Burn-side work is saved nowhere and dies with the disk.
 - **Burn moves fast in exactly this code.** A fusion search-engine refactor shipped recently. Pin revisions; expect the integration to rot; prefer speed over thoroughness on the integration layer.
@@ -742,7 +755,30 @@ What genuinely remains, in dependency order:
    has yet judged whether the result LOOKS right — the layout instrument can
    prove nothing collides and cannot prove anything is beautiful. The crate's
    own CLAUDE.md owns the page-by-page state and the test count
-6. THE WRITE-UP — the actual deliverable. Gated on nothing but the above
+6. REAL TRAINING WORKLOADS (task 21) — BUILT AND SMOKED 2026-08-24, and the
+   smoke returned a result nobody predicted. Three real models train on real
+   data with a backward pass: cnn and mlp@1025 on MNIST, an attention LM on
+   tiny-Shakespeare. All nine configurations run; the two MNIST arms reach
+   93.8% and 99.6% accuracy; the loss trajectory is IDENTICAL across all three
+   arms on all three architectures, which is what proves the shared-by-source
+   arrangement really does run one program twice.
+   THE FINDING: on a real training step the runtime planner KEEPS BURN'S OWN
+   PLAN on all three — attention's forward-only −4.22% intermediate and the
+   MLP's −19% no-fusion win both fail to reproduce. The mechanism is visible in
+   the boundary counts (see the verified ledger): the backward pass adds an
+   order of magnitude more merge boundaries, so greedy round 1 now races ~100
+   single cuts, each moving a step that is roughly three times bigger, and the
+   3σ gate correctly refuses all of them. Whether that is dilution, a
+   combination the greedy rounds cannot see, or a genuine absence of headroom
+   on the full step is OPEN and is the next real question.
+   Consequence for the equivalence gate: it has still never fired under
+   autodiff, because a planner that keeps the reference plan has nothing to
+   verify. Task 27's gate is exercised on the forward-only path only.
+   The 27-run protocol is built and NOT run — scripts/run-real-workloads.sh
+   --full. Sizing from the smoke: a 60 s window gives every architecture at
+   least 500 settled steps (cnn ~4770, attention ~1850, mlp ~555) and no run
+   exceeds ~2.5 minutes
+7. THE WRITE-UP — the actual deliverable. Gated on nothing but the above
    being worth writing about, and it already is
 ```
 

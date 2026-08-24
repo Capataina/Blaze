@@ -30,8 +30,26 @@
 //! That absence is the point — it is what makes this a baseline rather than a
 //! second treatment.
 
+// `allow(dead_code)` on both shared trees, and only here.
+//
+// These files are one source compiled into two binaries, and each binary uses a
+// different part of them: blaze-bench constructs the adaptive observer and never
+// the stock one, this crate does the reverse, and neither uses every network
+// helper. Silencing it at the module declaration keeps the warning live where it
+// can catch something — inside blaze-bench, whose own build sees the same source
+// with dead-code detection fully on.
+#[allow(dead_code)]
 #[path = "../../blaze-bench/src/networks/mod.rs"]
 mod networks;
+
+// The real training workloads, shared the same way and for the same reason.
+// This tree is written to be includable here: nothing under it names
+// `blaze-core`, `blaze-burn` or `burn_fusion`, because pristine Burn has none
+// of them. The planner-specific half lives on the other side of a trait, and
+// this binary passes the observer that does nothing.
+#[allow(dead_code)]
+#[path = "../../blaze-bench/src/training/mod.rs"]
+mod training;
 
 use burn::prelude::*;
 use burn::tensor::Distribution;
@@ -50,7 +68,48 @@ fn env_usize(key: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
+/// A real training run against pristine Burn.
+///
+/// The stock arm of branch 4. Which fusion setting stock Burn is on — full or
+/// none — is decided by `burn.toml` and set by the driver script, exactly as
+/// branch 2 does it; this binary cannot know and does not try to guess, so the
+/// arm label comes in as an argument and is recorded in the trace verbatim.
+fn run_real_training(arguments: &training::parse_training_arguments::TrainingArguments) {
+    println!("blaze-baseline — real training workload, against PRISTINE Burn");
+    println!("  architecture  {}", arguments.architecture.name());
+    println!("  dataset       {}", arguments.architecture.dataset());
+    println!("  build         stock — vendor/burn-stock");
+
+    let device = Device::metal(DeviceKind::DefaultDevice);
+    let mut observer = training::run_hand_rolled_training_loop::StockArmObserver;
+
+    match training::run_training_job(arguments, &device, &mut observer) {
+        Ok(_) => {}
+        Err(problem) => {
+            eprintln!("training run failed: {problem}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
+    // Must mirror blaze-bench's dispatch exactly, including happening before
+    // anything else: a stock arm that ignored `--train` would fall through to
+    // the forward-only branches and emit a RESULT line where the driver script
+    // expected a TRAIN line, which reads as a missing run rather than as a
+    // wrong one.
+    match training::parse_training_arguments::parse(std::env::args().skip(1)) {
+        Err(problem) => {
+            eprintln!("{problem}");
+            std::process::exit(2);
+        }
+        Ok(Some(arguments)) => {
+            run_real_training(&arguments);
+            return;
+        }
+        Ok(None) => {}
+    }
+
     let device = Device::metal(DeviceKind::DefaultDevice);
     // Same seed as blaze-bench, so the weights are identical and the only
     // difference between the arms is the framework build.

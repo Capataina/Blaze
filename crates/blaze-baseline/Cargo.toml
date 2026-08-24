@@ -17,7 +17,15 @@ edition = "2024"
 # dependency graph, which is precisely why this is a separate binary rather
 # than a feature flag on blaze-bench.
 [dependencies]
-burn = { path = "../../vendor/burn-stock/crates/burn", features = ["metal"] }
+# The feature list MUST match blaze-bench's exactly. It is the same source
+# compiled twice, and a feature present on one side only does not present as a
+# compile error — it presents as a patch-overhead figure, which is this crate's
+# whole reason to exist.
+burn = { path = "../../vendor/burn-stock/crates/burn", features = [
+    "metal",
+    "dataset",
+    "vision",
+] }
 burn-wgpu = { path = "../../vendor/burn-stock/crates/burn-wgpu", features = [
     "metal",
     "fusion",
