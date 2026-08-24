@@ -134,20 +134,38 @@ pub fn draw(ui: &mut Ui, width: f32, rows: &[DivergingRow], scale: BarScale) {
         // the row neither grows nor moves and the bars stay aligned while a reader
         // moves down them. A tooltip would cover the neighbouring rows, which are the
         // things the hovered row is being compared against.
-        let (text, colour) = if hovered && !row.detail.is_empty() {
-            (&row.detail, TEXT)
-        } else if row.emphasis {
-            (&row.annotation, FLAME_1)
-        } else {
-            (&row.annotation, DIM)
-        };
-        painter.text(
-            Pos2::new(rect.right(), rect.center().y),
-            Align2::RIGHT_CENTER,
-            text,
-            mono(10.5),
-            colour,
+        //
+        // The swap is a crossfade rather than an instant replacement, on the owner's
+        // note that values "immediately transform" with no transition: the two
+        // strings draw at complementary opacities eased over the same 0.18s the
+        // cards' hover already uses, so the figures arrive rather than teleport.
+        let reveal = ui.ctx().animate_bool_with_time(
+            response.id.with("detail-reveal"),
+            hovered && !row.detail.is_empty(),
+            0.18,
         );
+        let resting_colour = if row.emphasis { FLAME_1 } else { DIM };
+        let fade = |c: Color32, a: f32| {
+            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (c.a() as f32 * a) as u8)
+        };
+        if reveal < 1.0 {
+            painter.text(
+                Pos2::new(rect.right(), rect.center().y),
+                Align2::RIGHT_CENTER,
+                &row.annotation,
+                mono(10.5),
+                fade(resting_colour, 1.0 - reveal),
+            );
+        }
+        if reveal > 0.0 {
+            painter.text(
+                Pos2::new(rect.right(), rect.center().y),
+                Align2::RIGHT_CENTER,
+                &row.detail,
+                mono(10.5),
+                fade(TEXT, reveal),
+            );
+        }
     }
 }
 

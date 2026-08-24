@@ -183,6 +183,8 @@ pub fn render(ui: &mut Ui, rates: &MeasuredRates, reduced_motion: bool) -> Optio
                 ui.vertical(|ui| {
                     ui.set_width(width);
                     navigate = draw_hero(ui, rates, width, time);
+                    ui.add_space(40.0);
+                    draw_method_strip(ui, width, time);
                     ui.add_space(46.0);
                     draw_result_cards(ui, rates, width);
                     ui.add_space(56.0);
@@ -195,6 +197,109 @@ pub fn render(ui: &mut Ui, rates: &MeasuredRates, reduced_motion: bool) -> Optio
         });
 
     navigate
+}
+
+/// The three-step method strip: what Blaze actually DOES, as three pictogram cards a
+/// stranger can take in without reading a paragraph. The owner's core complaint
+/// about the page was that looking at it did not say what the research is - the
+/// hero says what fusion is, the cards say what was measured, and this strip is the
+/// missing middle: guess, measure, commit.
+fn draw_method_strip(ui: &mut Ui, width: f32, time: f64) {
+    use crate::components::draw_fusion_concept_panels::{PanelStyle, gaps_at};
+    use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Vec2 as EVec2};
+
+    let stacked = width < STACK_BELOW;
+    let gap = CARD_GAP;
+    let card_w = if stacked { width } else { (width - gap * 2.0) / 3.0 };
+
+    // One row of nine operation blocks, grouped by the given gaps, centred in the
+    // strip. The same visual language as the hero's panels, at pictogram size.
+    let draw_blocks = |ui: &mut Ui, w: f32, gaps: &[f32], lit: &dyn Fn(usize) -> Color32| {
+        let (response, painter) = ui.allocate_painter(EVec2::new(w, 22.0), Sense::hover());
+        let rect = response.rect;
+        let n = 9usize;
+        let gap_total: f32 = gaps.iter().map(|g| g.min(6.0)).sum();
+        let block_w = ((rect.width() - 8.0 - gap_total) / n as f32).clamp(6.0, 18.0);
+        let total = block_w * n as f32 + gap_total;
+        let mut x = rect.left() + (rect.width() - total) / 2.0;
+        for i in 0..n {
+            let r = Rect::from_min_size(
+                Pos2::new(x, rect.center().y - 7.0),
+                EVec2::new(block_w, 14.0),
+            );
+            painter.rect_filled(r, CornerRadius::same(2), lit(i));
+            x += block_w;
+            if i < n - 1 {
+                x += gaps[i].min(6.0);
+            }
+        }
+    };
+
+    let step = |ui: &mut Ui, w: f32, number: &str, title: &str, caption: &str, body_fn: &dyn Fn(&mut Ui, f32)| {
+        column(ui, w, |ui| {
+            card().show(ui, |ui| {
+                let inner = w - 32.0;
+                ui.set_width(inner);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(number).font(mono(9.5)).color(BLAZE));
+                    ui.add_space(6.0);
+                    draw_letter_spaced_label(ui, title, mono(10.0), TEXT, em_spacing(10.0, 0.14));
+                });
+                ui.add_space(8.0);
+                body_fn(ui, inner);
+                ui.add_space(6.0);
+                paragraph(ui, inner, caption, mono(9.5), DIM);
+            });
+        });
+    };
+
+    let welded = vec![1.0f32; 8];
+    let guess_body = |ui: &mut Ui, w: f32| {
+        draw_blocks(ui, w, &welded, &|_| STOCK_A);
+    };
+    // The measuring card cycles partitions at double clock, with a rotating "under
+    // test" block highlighted - the search made visible at pictogram scale.
+    let measure_body = |ui: &mut Ui, w: f32| {
+        let gaps = gaps_at(PanelStyle::Intermediate, time * 2.0);
+        let hot = ((time * 3.0) as usize) % 9;
+        draw_blocks(ui, w, &gaps, &|i| if i == hot { FLAME_2 } else { STOCK_A });
+    };
+    // The committed card holds one partition and breathes warm: settled.
+    let commit_body = |ui: &mut Ui, w: f32| {
+        let gaps: Vec<f32> = (0..8)
+            .map(|i| if i == 3 { 6.0 } else { 1.0 })
+            .collect();
+        let breathe = (0.75 + 0.25 * (time * 2.2).sin()) as f32;
+        let warm = Color32::from_rgba_unmultiplied(
+            FLAME_1.r(),
+            FLAME_1.g(),
+            FLAME_1.b(),
+            (255.0 * breathe) as u8,
+        );
+        draw_blocks(ui, w, &gaps, &|_| warm);
+    };
+
+    let steps: [(&str, &str, &str, &dyn Fn(&mut Ui, f32)); 3] = [
+        ("01", "THE FRAMEWORK GUESSES", "one rule, applied blind: fuse everything, always", &guess_body),
+        ("02", "BLAZE MEASURES", "candidate plans timed on your device, on live training steps", &measure_body),
+        ("03", "COMMITS TO THE FASTEST", "output bit-identical \u{b7} the fee is paid once", &commit_body),
+    ];
+    if stacked {
+        for (number, title, caption, body_fn) in steps {
+            step(ui, card_w, number, title, caption, body_fn);
+            ui.add_space(10.0);
+        }
+    } else {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (i, (number, title, caption, body_fn)) in steps.into_iter().enumerate() {
+                step(ui, card_w, number, title, caption, body_fn);
+                if i < 2 {
+                    ui.add_space(gap);
+                }
+            }
+        });
+    }
 }
 
 fn draw_hero(
@@ -610,6 +715,173 @@ pub struct VerdictCase {
     pub badge: String,
     /// The sentence underneath, carrying the measurement.
     pub detail: String,
+    /// The little animation that depicts the case, per the owner's direction that
+    /// every win and loss should be SHOWN, not only stated: "the words come in when
+    /// we write the paper".
+    pub vignette: Vignette,
+}
+
+/// The six case pictograms. Schematic on purpose: the badge above each one carries
+/// the measured number, so the drawing's job is the SHAPE of the argument - what
+/// races what, where the fee sits, why a cap exists - not a second axis of data.
+#[derive(Clone, Copy)]
+pub enum Vignette {
+    /// A and B fill one after the other (the A/B a stock user runs); Blaze fills
+    /// once, finishing at `blaze_fraction` of their combined length.
+    AbRace { blaze_fraction: f32 },
+    /// Both stock bars stop at a cap; the intermediate bar passes it.
+    Unreachable,
+    /// Two racing fills; the orange one starts behind and passes at the diamond.
+    Crossover,
+    /// Two identical rates, the orange one delayed by a small notch - the fee - and
+    /// the gap visibly never growing.
+    FeeOnce { fee_fraction: f32 },
+    /// A short run window that closes before the crossover diamond is reached.
+    ShortRun,
+    /// Two bars filling in lockstep: the worst case is a tie.
+    TieRate,
+}
+
+/// One vignette, drawn into a fixed-height strip. Pure function of the clock; under
+/// reduced motion (`time == 0`) it draws the loop's FINAL frame, so the still image
+/// is the completed argument rather than three empty bars.
+fn draw_case_vignette(ui: &mut Ui, vignette: Vignette, width: f32, time: f64) {
+    use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2 as EVec2};
+    let height = 40.0;
+    let (response, painter) = ui.allocate_painter(EVec2::new(width, height), Sense::hover());
+    let rect = response.rect;
+    const LOOP: f64 = 3.6;
+    // Progress through the loop, with a hold at the end so the finished picture is
+    // readable before it restarts. Reduced motion pins the finished picture.
+    let t = if time <= 0.0 {
+        1.0
+    } else {
+        ((time % LOOP) / (LOOP * 0.82)).min(1.0) as f32
+    };
+    let track = |y: f32| Rect::from_min_size(
+        Pos2::new(rect.left() + 46.0, y - 2.5),
+        EVec2::new(rect.width() - 56.0, 5.0),
+    );
+    let label = |p: &egui::Painter, y: f32, text: &str, colour: Color32| {
+        p.text(
+            Pos2::new(rect.left(), y),
+            Align2::LEFT_CENTER,
+            text,
+            mono(8.5),
+            colour,
+        );
+    };
+    let fill = |p: &egui::Painter, tr: Rect, fraction: f32, colour: Color32| {
+        p.rect_filled(tr, CornerRadius::same(2), crate::theme::design_tokens::PANEL2);
+        if fraction > 0.0 {
+            let mut f = tr;
+            f.set_width(tr.width() * fraction.clamp(0.0, 1.0));
+            p.rect_filled(f, CornerRadius::same(2), colour);
+        }
+    };
+    let rows3 = [rect.top() + 7.0, rect.center().y, rect.bottom() - 7.0];
+    let rows2 = [rect.top() + 11.0, rect.bottom() - 11.0];
+    match vignette {
+        Vignette::AbRace { blaze_fraction } => {
+            // A runs first, then B: the sequential halves of the stock user's A/B.
+            label(&painter, rows3[0], "run A", DIM);
+            label(&painter, rows3[1], "run B", DIM);
+            label(&painter, rows3[2], "BLAZE", BLAZE);
+            fill(&painter, track(rows3[0]), (t * 2.0).min(1.0), STOCK_A);
+            fill(&painter, track(rows3[1]), (t * 2.0 - 1.0).clamp(0.0, 1.0), STOCK_A);
+            // Blaze needs only `blaze_fraction` of the combined time, so at clock t
+            // its bar is proportionally further along, capped at done.
+            fill(
+                &painter,
+                track(rows3[2]),
+                (t / blaze_fraction.max(0.05)).min(1.0),
+                FLAME_1,
+            );
+        }
+        Vignette::Unreachable => {
+            let cap = 0.62;
+            label(&painter, rows3[0], "full", DIM);
+            label(&painter, rows3[1], "none", DIM);
+            label(&painter, rows3[2], "BLAZE", BLAZE);
+            fill(&painter, track(rows3[0]), t.min(cap), STOCK_A);
+            fill(&painter, track(rows3[1]), (t * 0.9).min(cap - 0.08), STOCK_A);
+            fill(&painter, track(rows3[2]), t, FLAME_1);
+            // The cap the settings cannot pass, drawn as a hard stop across the two
+            // stock rows only.
+            let x = track(rows3[0]).left() + track(rows3[0]).width() * cap;
+            painter.line_segment(
+                [Pos2::new(x, rows3[0] - 5.0), Pos2::new(x, rows3[1] + 5.0)],
+                Stroke::new(1.0, crate::theme::design_tokens::HAIRLINE_BRIGHT),
+            );
+        }
+        Vignette::Crossover => {
+            label(&painter, rows2[0], "lucky", DIM);
+            label(&painter, rows2[1], "BLAZE", BLAZE);
+            let cross = 0.44;
+            fill(&painter, track(rows2[0]), t * 0.92, STOCK_A);
+            // Blaze starts slower (the fee) and runs faster after: piecewise fill
+            // that lags before the crossover and leads after it.
+            let blaze = if t < cross { t * 0.78 } else { cross * 0.78 + (t - cross) * 1.16 };
+            fill(&painter, track(rows2[1]), blaze.min(1.0), FLAME_1);
+            let x = track(rows2[0]).left() + track(rows2[0]).width() * (cross * 0.9);
+            let visible = t >= cross;
+            painter.text(
+                Pos2::new(x, rect.center().y),
+                Align2::CENTER_CENTER,
+                "\u{25c6}",
+                mono(9.0),
+                if visible { FLAME_1 } else { DIM },
+            );
+        }
+        Vignette::FeeOnce { fee_fraction } => {
+            label(&painter, rows2[0], "lucky", DIM);
+            label(&painter, rows2[1], "BLAZE", BLAZE);
+            fill(&painter, track(rows2[0]), t, STOCK_A);
+            // The same rate, delayed by the fee: the gap is the notch and only the
+            // notch, at every point of the loop.
+            fill(
+                &painter,
+                track(rows2[1]),
+                (t - fee_fraction).max(0.0),
+                FLAME_1,
+            );
+            let tr = track(rows2[1]);
+            let x = tr.left() + tr.width() * fee_fraction;
+            painter.line_segment(
+                [Pos2::new(x, rows2[1] - 5.0), Pos2::new(x, rows2[1] + 5.0)],
+                Stroke::new(1.0, FLAME_2),
+            );
+        }
+        Vignette::ShortRun => {
+            label(&painter, rows2[0], "lucky", DIM);
+            label(&painter, rows2[1], "BLAZE", BLAZE);
+            let window = 0.34;
+            // The run ends at the bracket, before the crossover: both fills stop
+            // there and the diamond beyond it stays unlit.
+            fill(&painter, track(rows2[0]), t.min(window), STOCK_A);
+            fill(&painter, track(rows2[1]), (t * 0.8).min(window * 0.8), FLAME_1);
+            let tr = track(rows2[0]);
+            let wx = tr.left() + tr.width() * window;
+            painter.line_segment(
+                [Pos2::new(wx, rect.top() + 4.0), Pos2::new(wx, rect.bottom() - 4.0)],
+                Stroke::new(1.0, crate::theme::design_tokens::HAIRLINE_BRIGHT),
+            );
+            let dx = tr.left() + tr.width() * 0.62;
+            painter.text(
+                Pos2::new(dx, rect.center().y),
+                Align2::CENTER_CENTER,
+                "\u{25c6}",
+                mono(9.0),
+                DIM,
+            );
+        }
+        Vignette::TieRate => {
+            label(&painter, rows2[0], "stock", DIM);
+            label(&painter, rows2[1], "BLAZE", BLAZE);
+            fill(&painter, track(rows2[0]), t, STOCK_A);
+            fill(&painter, track(rows2[1]), t, FLAME_1);
+        }
+    }
 }
 
 /// A column of verdict badges.
@@ -645,6 +917,8 @@ fn verdict_column(
                 ui.scope(|ui| {
                     ui.multiply_opacity(reveal);
                     draw_badge(ui, &case.badge, tone);
+                    ui.add_space(6.0);
+                    draw_case_vignette(ui, case.vignette, inner, time);
                     ui.add_space(4.0);
                     paragraph(ui, inner, &case.detail, body(12.5), MUTED);
                 });
@@ -798,12 +1072,14 @@ pub fn win_lose_cases(rates: &MeasuredRates) -> (Vec<VerdictCase>, Vec<VerdictCa
     let wins = vec![
         VerdictCase {
             badge: format!("{worst_ab:.0}% to {best_ab:.0}% cheaper than the A/B"),
+            vignette: Vignette::AbRace { blaze_fraction: (1.0 - (worst_ab / 100.0) as f32).clamp(0.1, 0.9) },
             detail: format!(
                 "You do not know the right setting. Finding out means training twice and discarding one run, and at {} steps that costs more than Blaze's whole selection fee on every architecture measured.",
                 HEADLINE_STEPS as u64
             ),
         },
         VerdictCase {
+            vignette: Vignette::Unreachable,
             badge: if intermediate == 1 {
                 "1 of 4 winners is unreachable".to_string()
             } else {
@@ -813,6 +1089,7 @@ pub fn win_lose_cases(rates: &MeasuredRates) -> (Vec<VerdictCase>, Vec<VerdictCa
         },
         VerdictCase {
             badge: format!("crossover at {}", format_seconds(crossover)),
+            vignette: Vignette::Crossover,
             detail: "Training outlasts the fee. Past that point the saving is paid on every step, so the gap widens for as long as the run continues.".to_string(),
         },
     ];
@@ -820,14 +1097,17 @@ pub fn win_lose_cases(rates: &MeasuredRates) -> (Vec<VerdictCase>, Vec<VerdictCa
     let losses = vec![
         VerdictCase {
             badge: format!("the fee, once: {}", format_seconds(min_fee(&models))),
+            vignette: Vignette::FeeOnce { fee_fraction: 0.14 },
             detail: "You already knew the answer. The lucky guess keeps a lead exactly equal to what Blaze spent finding out, and never extends it.".to_string(),
         },
         VerdictCase {
             badge: "runs shorter than the crossover".to_string(),
+            vignette: Vignette::ShortRun,
             detail: "Below it the fee has not been repaid. Anyone training for under a minute should set the flag by hand.".to_string(),
         },
         VerdictCase {
             badge: "that is the whole list".to_string(),
+            vignette: Vignette::TieRate,
             detail: "The settled rate cannot lose. The framework's own plan is always one of the candidates measured, so the worst case is a tie on rate plus that one-off cost.".to_string(),
         },
     ];

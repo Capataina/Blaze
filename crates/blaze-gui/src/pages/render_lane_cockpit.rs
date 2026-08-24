@@ -324,16 +324,93 @@ pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
     // early-return thresholds and drew nothing at all.
     let log_height = (content_height - 600.0).clamp(64.0, 140.0);
 
-    ui.vertical(|ui| {
-        ui.set_width(content_width);
-        draw_provenance_strip(ui, state);
-        ui.add_space(10.0);
-        draw_arm_columns(ui, state, content_width, log_height, reduced_motion);
-        ui.add_space(10.0);
-        let header_and_columns = ui.min_rect().height();
-        let remaining = (content_height - header_and_columns - 10.0).max(180.0);
-        draw_charts_and_controls(ui, state, content_width, remaining);
+    // The cockpit still fills exactly one viewport, so the page opens looking the
+    // way it always has - but the page now scrolls, and below the fold sits the
+    // explanation the owner asked for: what "the plan Burn cannot pick" actually
+    // means, readable without leaving the lane. The scroll area is the whole change;
+    // the cockpit is drawn into an allocation of the captured viewport height rather
+    // than into `available_height`, which inside a scroll area is unbounded.
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .id_salt("lane-page")
+        .show(ui, |ui| {
+            ui.allocate_ui(Vec2::new(content_width, content_height), |ui| {
+                ui.set_min_height(content_height);
+                ui.vertical(|ui| {
+                    ui.set_width(content_width);
+                    draw_provenance_strip(ui, state);
+                    ui.add_space(10.0);
+                    draw_arm_columns(ui, state, content_width, log_height, reduced_motion);
+                    ui.add_space(10.0);
+                    let header_and_columns = ui.min_rect().height();
+                    let remaining = (content_height - header_and_columns - 10.0).max(180.0);
+                    draw_charts_and_controls(ui, state, content_width, remaining);
+                });
+            });
+            draw_lane_explanation(ui, state, content_width);
+        });
+}
+
+/// The below-the-fold explanation: what this page means, for a reader who scrolled
+/// because the title made them curious. Every figure is derived through the model.
+fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32) {
+    use crate::theme::design_tokens::{TEXT, body, display_medium};
+    let model = &state.model;
+    let arch = model.architecture();
+    let fee = model.selection_fee_seconds_vs(model.best_stock_arm());
+    let content = width.min(920.0);
+    let margin = ((width - content) * 0.5).max(0.0);
+
+    ui.add_space(26.0);
+    ui.horizontal_top(|ui| {
+        ui.add_space(margin);
+        ui.vertical(|ui| {
+            ui.set_width(content);
+            ui.label(
+                egui::RichText::new("What \u{201c}the plan Burn cannot pick\u{201d} means")
+                    .font(display_medium(19.0))
+                    .color(TEXT),
+            );
+            ui.add_space(8.0);
+            for para in [
+                format!(
+                    "Burn decides fusion with one greedy rule: merge everything legal, always. \
+                     It never compares one partition against another, so its two user-facing \
+                     settings, fusion on and fusion off, are the only plans it can ever run. On \
+                     this workload the fastest plan is neither: it is a partition in the middle, \
+                     {}. No setting of the framework reaches it at any price.",
+                    arch.blaze.winning_cut_label
+                ),
+                "The Blaze column is measuring, not guessing. During the settling phase every \
+                 candidate partition runs on real training steps - the steps still train, only \
+                 the plan under them changes - and the planner commits to whichever the device \
+                 itself proves fastest. That measuring is the whole idea, and the whole cost."
+                    .to_string(),
+                format!(
+                    "The cost is the one-off selection fee, about {fee:.2} s against a lucky \
+                     correct guess here, and it is the only thing Blaze can ever lose: the \
+                     framework's own plan is always in the candidate set, so the settled rate \
+                     can never be worse than the best setting. The saving is paid on every step \
+                     for as long as training runs."
+                ),
+                "In the charts, the solid jagged lines are the run as drawn and the dashed \
+                 lines are the exact model - the crossover diamond is placed by arithmetic \
+                 before the lines reach it, then the lines arrive. Derive it, then watch it \
+                 come true: that is the project's method, played as an animation. The output \
+                 of the winning plan is bit-identical to the framework's, so the speed is free."
+                    .to_string(),
+            ] {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(para).font(body(13.5)).color(crate::theme::design_tokens::MUTED),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(10.0);
+            }
+        });
     });
+    ui.add_space(40.0);
 }
 
 fn draw_provenance_strip(ui: &mut Ui, state: &LaneCockpitState) {

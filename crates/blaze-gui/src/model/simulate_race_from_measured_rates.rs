@@ -133,8 +133,11 @@ impl TrainerLogLine {
     /// Fixed-width so the three panes align column for column, which is most of
     /// what makes the identical loss across arms visible at a glance.
     pub fn render(&self) -> String {
+        // Separated with interpuncts rather than run together: the owner's verdict on
+        // the first cut was that the pane read as cramped soup. Same columns - they
+        // are the ones the design asked for - at a rhythm a scrolling eye can parse.
         format!(
-            "{:>5} {:>6.1}ms loss {:.3} acc {:.1} p95 {:.1} p99 {:.1}",
+            "{:>5}  {:>6.1} ms \u{b7} loss {:.3} \u{b7} acc {:.1} \u{b7} p95 {:.1} \u{b7} p99 {:.1}",
             self.step, self.step_ms, self.loss, self.accuracy, self.p95_ms, self.p99_ms
         )
     }

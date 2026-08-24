@@ -122,7 +122,9 @@ pub fn snapshot(page: &str, size: Vec2, frames: usize, rail_hovered: bool) -> La
     // wrong here does not produce a wrong answer - it silently produces no answer, and
     // the exact page whose content is pinned to a vertical budget goes unchecked
     // against the edge it is most likely to run past.
-    let scrolls = !matches!(page, "lane" | "headline" | "guessed-right" | "guessed-wrong");
+    // The lane scrolls as of 2026-08-24: its cockpit fills one viewport and the
+    // explanation section sits below the fold. The guessed lanes remain fixed.
+    let scrolls = !matches!(page, "guessed-right" | "guessed-wrong");
     LayoutSnapshot { page: page.to_string(), viewport, texts, rects, scrolls, repaint_delay }
 }
 
@@ -962,7 +964,7 @@ mod tests {
     /// 1800pt covers the landing page's full content with room to spare. The count is
     /// asserted stable against an even taller frame below, so this number going stale
     /// fails loudly rather than silently under-checking again.
-    const SCROLLING_PAGE_HEIGHTS: [(f32, f32); 2] = [(1440.0, 1800.0), (1080.0, 1800.0)];
+    const SCROLLING_PAGE_HEIGHTS: [(f32, f32); 2] = [(1440.0, 2600.0), (1080.0, 2600.0)];
 
     /// Every size a page should be checked at, which depends on whether it scrolls.
     fn sizes_for(page: &str) -> Vec<(f32, f32)> {
@@ -1194,8 +1196,8 @@ mod tests {
         // than trusted.
         let at = |h: f32| snapshot("research", Vec2::new(1440.0, h), 4, false).texts.len();
         let window = at(920.0);
-        let tall = at(1800.0);
-        let taller = at(2600.0);
+        let tall = at(2600.0);
+        let taller = at(3400.0);
         assert!(
             tall > window,
             "a tall frame found no more content than a window-sized one ({tall} against {window}), \
@@ -1203,8 +1205,8 @@ mod tests {
         );
         assert_eq!(
             tall, taller,
-            "1800pt is no longer tall enough for the whole landing page: it drew {tall} strings \
-             where 2600pt drew {taller}. Raise SCROLLING_PAGE_HEIGHTS."
+            "2600pt is no longer tall enough for the whole landing page: it drew {tall} strings \
+             where 3400pt drew {taller}. Raise SCROLLING_PAGE_HEIGHTS."
         );
     }
 
