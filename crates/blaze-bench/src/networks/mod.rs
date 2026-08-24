@@ -13,11 +13,16 @@
 //!   convolutional/        layout and spatial fusion
 //!   squeeze_excitation/   reduce-then-broadcast without a matmul in sight
 //!   group_norm/           live normalisation statistics — two chained reductions
+//!   gemm_epilogue/        matmul-dominated, fusion has almost nothing to work with
+//!   depthwise_separable/  two memory-bound conv stages, nothing compute-bound
 //! ```
 //!
-//! The last two are **built but not classified**: they exist, they run, and no
-//! fusion measurement has been taken on either. They are candidates for the
-//! *intermediate wins* category rather than members of it.
+//! The last four are **built but not classified**: they exist, they run, and
+//! no fusion measurement has been taken on any of them. `squeeze_excitation/`
+//! and `group_norm/` are candidates for the *intermediate wins* category;
+//! `gemm_epilogue/` and `depthwise_separable/` are candidates for *no fusion
+//! wins* and *full fusion wins* respectively — added to bring those two rows
+//! of the 4/4/4 matrix from one member each to two.
 //!
 //! These are chosen as **fusion topologies, not as models**. None trains to a
 //! useful accuracy and none is tuned; the only properties that matter are the
@@ -34,14 +39,18 @@
 
 pub mod attention;
 pub mod convolutional;
+pub mod depthwise_separable;
 pub mod elementwise;
+pub mod gemm_epilogue;
 pub mod group_norm;
 pub mod mlp;
 pub mod squeeze_excitation;
 
 pub use attention::AttentionBlockShape;
 pub use convolutional::ConvolutionalNetworkShape;
+pub use depthwise_separable::DepthwiseSeparableShape;
 pub use elementwise::ElementwiseChainShape;
+pub use gemm_epilogue::GemmEpilogueShape;
 pub use group_norm::GroupNormTowerShape;
 pub use mlp::ResidualStackShape;
 pub use squeeze_excitation::SqueezeExcitationShape;
@@ -60,6 +69,8 @@ pub enum Architecture {
     Convolutional,
     SqueezeExcitation,
     GroupNormTower,
+    GemmEpilogue,
+    DepthwiseSeparable,
 }
 
 impl Architecture {
@@ -71,6 +82,8 @@ impl Architecture {
             "cnn" | "convolutional" => Some(Architecture::Convolutional),
             "se" | "se_block" | "squeeze_excitation" => Some(Architecture::SqueezeExcitation),
             "gn" | "groupnorm" | "group_norm" => Some(Architecture::GroupNormTower),
+            "gemm" | "gemm_epilogue" => Some(Architecture::GemmEpilogue),
+            "dws" | "depthwise" | "depthwise_separable" => Some(Architecture::DepthwiseSeparable),
             _ => None,
         }
     }
@@ -81,7 +94,7 @@ impl Architecture {
     /// checks the planner against conclusions v1 measured by hand, and only
     /// four architectures have been measured. An unclassified architecture
     /// appearing there would assert a result nobody has taken.
-    pub fn all() -> [Architecture; 6] {
+    pub fn all() -> [Architecture; 8] {
         [
             Architecture::ResidualStack,
             Architecture::ElementwiseChain,
@@ -89,6 +102,8 @@ impl Architecture {
             Architecture::Convolutional,
             Architecture::SqueezeExcitation,
             Architecture::GroupNormTower,
+            Architecture::GemmEpilogue,
+            Architecture::DepthwiseSeparable,
         ]
     }
 
@@ -100,6 +115,8 @@ impl Architecture {
             Architecture::Convolutional => "cnn",
             Architecture::SqueezeExcitation => "se",
             Architecture::GroupNormTower => "gn",
+            Architecture::GemmEpilogue => "gemm",
+            Architecture::DepthwiseSeparable => "dws",
         }
     }
 
@@ -112,6 +129,8 @@ impl Architecture {
             Architecture::Convolutional => "layout and spatial fusion",
             Architecture::SqueezeExcitation => "reduce-then-broadcast, no matmul",
             Architecture::GroupNormTower => "two chained reductions per block",
+            Architecture::GemmEpilogue => "matmul-dominated, almost no plan space",
+            Architecture::DepthwiseSeparable => "two memory-bound conv stages",
         }
     }
 }

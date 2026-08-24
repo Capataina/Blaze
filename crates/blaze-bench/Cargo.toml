@@ -1,6 +1,6 @@
 [package]
 name = "blaze-bench"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 
 # Pinned Burn: vendor/burn-blaze at 2c06be351006851d42fdb6df16b976f4a82d9747

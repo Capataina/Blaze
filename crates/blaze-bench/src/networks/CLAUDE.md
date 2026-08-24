@@ -4,7 +4,7 @@ Each subfolder here defines one network whose only job is to present Burn's fusi
 
 ## Why a set of architectures rather than one, and why these
 
-The four below are the founding set, each classified by measurement. Two more were added on 2026-08-24 and are not yet classified; the reasoning in this section is what they were chosen against.
+The four below are the founding set, each classified by measurement. Four more were added on 2026-08-24 and are not yet classified; the reasoning in this section is what they were chosen against.
 
 Testing one architecture risks a false negative that would kill the project wrongly. If an MLP shows no exploitable gap, that could mean the cost model is fine — or it could mean an MLP is simply not the kind of graph that exposes a bad fusion decision. You cannot tell those apart from one workload, and a false negative is the expensive failure here because it ends the project.
 
@@ -62,24 +62,38 @@ networks/
 │                                             global avg pool → FC → sigmoid →
 │                                             channel scale → project 1×1 +
 │                                             residual, ×depth
-└─ group_norm/      BUILT, NOT CLASSIFIED — two chained reductions per block
+├─ group_norm/      BUILT, NOT CLASSIFIED — two chained reductions per block
+│  ├─ mod.rs                                  family doc + re-exports
+│  └─ define_group_norm_tower.rs              conv3×3 → hand-rolled group
+│                                             statistics (mean, then variance of
+│                                             the centred tensor) → broadcast
+│                                             normalise → scale/shift → relu +
+│                                             residual, ×depth
+├─ gemm_epilogue/   BUILT, NOT CLASSIFIED — matmul-dominated, almost no legal
+│  │                partition space
+│  ├─ mod.rs                                  family doc + re-exports
+│  └─ define_gemm_epilogue_stack.rs           matmul → relu ×depth → matmul, a
+│                                             reconstruction of the ORIGINAL
+│                                             five-op MLP this project started
+│                                             with, at the shape that produced
+│                                             the reproduced 21.5% unfused win
+└─ depthwise_separable/  BUILT, NOT CLASSIFIED — two memory-bound conv stages,
+   │                     nothing compute-bound between them
    ├─ mod.rs                                  family doc + re-exports
-   └─ define_group_norm_tower.rs              conv3×3 → hand-rolled group
-                                              statistics (mean, then variance of
-                                              the centred tensor) → broadcast
-                                              normalise → scale/shift → relu +
-                                              residual, ×depth
+   └─ define_depthwise_separable_stack.rs     MobileNet-style: depthwise 3×3
+                                              (groups = channels) → pointwise
+                                              1×1 → relu, ×depth, no residual
 ```
 
-**The last two are candidates, not members of the result matrix.** They were built on 2026-08-24 from the research packet's two strongest *intermediate wins* leads, and they have been smoke-tested only: they run on both arms and produce finite outputs. No fusion measurement has been taken on either, so neither has a category. Nothing about them belongs in the root `CLAUDE.md`'s result matrix until it does.
+**The last four are candidates, not members of the result matrix.** `squeeze_excitation/` and `group_norm/` were built on 2026-08-24 from the research packet's two strongest *intermediate wins* leads. `gemm_epilogue/` and `depthwise_separable/` were built the same day from the packet's top *no fusion wins* and *full fusion wins* leads respectively, to bring those two rows of the 4/4/4 matrix from one member each to two. All four have been smoke-tested only: they run on both arms and produce finite outputs. No fusion measurement has been taken on any of them, so none has a category. Nothing about them belongs in the root `CLAUDE.md`'s result matrix until it does.
 
 **`define_multi_layer_perceptron.rs` no longer exists.** It was renamed to `mlp/define_residual_feedforward_stack.rs` when the flat file list became one subfolder per family; anything still pointing at the old name is stale.
 
 ## Current state — 2026-08-24
 
-**Six architectures exist; four are classified.** The four originals below have a measured fusion category each. `squeeze_excitation/` and `group_norm/` were added on 2026-08-24 as candidates for the *intermediate wins* row and are built and smoke-tested only — they run on both arms with finite outputs, and nothing further is known about them.
+**Eight architectures exist; four are classified.** The four originals below have a measured fusion category each. `squeeze_excitation/` and `group_norm/` were added on 2026-08-24 as candidates for the *intermediate wins* row; `gemm_epilogue/` and `depthwise_separable/` were added the same day as the second members of the *no fusion wins* and *full fusion wins* rows. All four additions are built and smoke-tested only — they run on both arms with finite outputs, and nothing further is known about any of them.
 
-The four classified ones run on Metal, and all six are driven by both arms — `blaze-bench` (patched Burn) and `blaze-baseline` (pristine Burn), which shares this folder **by source** via `#[path]` rather than as a crate dependency. A network is selected at runtime with `BLAZE_NETWORK`, verified against `mod.rs`'s `Architecture::parse` and `main.rs:106`:
+The four classified ones run on Metal, and all eight are driven by both arms — `blaze-bench` (patched Burn) and `blaze-baseline` (pristine Burn), which shares this folder **by source** via `#[path]` rather than as a crate dependency. A network is selected at runtime with `BLAZE_NETWORK`, verified against `mod.rs`'s `Architecture::parse` and `main.rs:106`:
 
 ```
 BLAZE_NETWORK=mlp        or  residual        default when unset: attention
@@ -88,6 +102,8 @@ BLAZE_NETWORK=mlp        or  residual        default when unset: attention
               cnn        or  convolutional
               se         or  se_block, squeeze_excitation
               gn         or  groupnorm, group_norm
+              gemm       or  gemm_epilogue
+              dws        or  depthwise, depthwise_separable
 ```
 
 The accepted list in the binary's own error message is derived from `Architecture::all()` rather than retyped, so it cannot drift from this enum the way the two hard-coded literals it replaced did.
@@ -129,6 +145,19 @@ Verified absent, 2026-08-24: the untraceable 16.5×/39.1× fused-LayerNorm figur
 
 **Terminology trap worth recording, because it is one search away.** "Intermediate fusion" in the general ML literature means something entirely different — combining *modalities* (image, text, audio) at a middle layer, as opposed to early fusion (concatenated inputs) or late fusion (combined predictions). That is a model-architecture question with no connection to kernel fusion. Searching the phrase returns confident, correct, irrelevant answers about multimodal models. The right search terms here are **operator fusion**, **kernel fusion**, **fusion planning**.
 
+## Two endpoint-category candidates, added to fill the thinnest columns
+
+The mechanisms table above is about the *intermediate wins* row and the reduce-then-broadcast mechanism that produces it. `gemm_epilogue/` and `depthwise_separable/`, both added 2026-08-24, are a different kind of addition: they do not test for an interior optimum, they test whether one of Burn's own endpoints — fuse everything, or fuse nothing — is already correct on a second instance, so the 4/4/4 matrix's thinnest two rows stop resting on one architecture each.
+
+| Candidate | Category | Mechanism | Evidence |
+|---|---|---|---|
+| `gemm_epilogue/` | (a) no fusion wins | A hand-fused elementwise epilogue can be worse-tuned than the vendor GEMM it replaces — the fusion engine is not a GEMM autotuner | Medium — Colfax CUTLASS notes: "replacing cuBLAS for an individual GEMM may not always be profitable". The packet notes this "matches Blaze's own 21.5% unfused win on the 5-op MLP @ batch 1024" |
+| `depthwise_separable/` | (b) full fusion wins | Both stages (depthwise 3×3, pointwise 1×1) are memory-bound; fusing deletes the depthwise intermediate from memory traffic entirely | High — [ACM 2024](https://dl.acm.org/doi/fullHtml/10.1145/3677333.3678153) |
+
+**`gemm_epilogue/` is a reconstruction, not a fresh design.** It is this project's own original five-operation workload — `matmul -> relu -> matmul -> relu -> matmul` — the one that was deleted from `mlp/` and replaced with the residual feed-forward stack once it was shown to be too small to answer the project's *general* question (see "The trap that produced this folder's design", below). It was never a wrong instrument for the *narrower* question of whether full fusion can lose outright: at batch 1024 × width 512 it produced this project's reproduced 21.5% unfused win, recorded in the root `CLAUDE.md`'s decision record. That result previously had no permanent home in the repertoire. `gemm_epilogue/`'s default shape (`batch: 1024, width: 512, depth: 2`) is exactly that shape, so re-running the measurement against this file is re-running the original result, not a new one.
+
+Both are smoke-tested only, exactly like `squeeze_excitation/` and `group_norm/`: they build in both arms, produce finite output on a repeated forward pass, and nothing about them belongs in the result matrix until a fusion measurement is taken.
+
 ## The trap that produced this folder's design
 
 **The first MLP was too small to answer the question, and it took a measurement to notice.**
@@ -164,6 +193,7 @@ Consumed by `blaze-bench` (the measurement rig, patched Burn) and by `blaze-base
 ## Planned work
 
 - **✓ BUILT — the two intermediate-category candidates from the 2026-08-24 packet.** `squeeze_excitation/` and `group_norm/` exist, compile in both arms, and pass the smoke gate. **What remains is the classification run**: neither has been measured, so neither has a fusion category, and the 4/4/4 matrix's *intermediate* row still has exactly one member (attention). The measurement is deliberately scheduled separately, to keep GPU timings clean of a build session.
+- **✓ BUILT — the two endpoint-category candidates from the 2026-08-24 packet.** `gemm_epilogue/` and `depthwise_separable/` exist, compile in both arms, and pass the smoke gate (`SMOKE arch=gemm passes=20 values=4096 finite=true min=-0.309688 max=0.290293`, `SMOKE arch=dws passes=20 values=1048576 finite=true min=0.000000 max=0.340140`). **What remains is the classification run**: neither has been measured through this file's definition, so neither has a fusion category yet, and the 4/4/4 matrix's *no fusion wins* and *full fusion wins* rows still have exactly one measured member each (the elementwise chain and the CNN respectively) despite now having two candidates each. `gemm_epilogue/`'s default shape reproduces the original 21.5% experiment's exact dimensions, so its classification run is a re-measurement against a stable definition rather than a first look.
 - **Shape the classification runs explicitly; do not accept the defaults.** The shared `WorkloadConfig` defaults are sized for the MLP's 2-D tensors, so the clamped 4-D shape a bare run produces is `[32×32×64×64] ×6` — around 380 ms per SE forward pass against attention's ~8.6 ms, which makes a selection sweep roughly forty times more expensive than it needs to be. Passing `BLAZE_WIDTH=32 BLAZE_DEPTH=4` brings SE to ~190 ms and the GroupNorm tower to ~31 ms. Those figures are wall-clock observations from an unwarmed smoke run, not measurements, and must not be quoted as timings.
 - **SE is the expensive one, and the depthwise convolution is the suspect.** At an identical shape the GroupNorm tower runs roughly 6× faster than the SE stack, whose only structurally unusual operation is a `groups = channels` convolution. Whether Metal has a slow path for grouped convolution is unverified and worth one measurement before the shape is tuned around it — the alternative reading is simply that the inverted bottleneck does more arithmetic.
 - **Three source-file doc comments still carry the killed GNN claim, and this folder cannot fix them** — they are code, and a documentation sweep does not edit code. Recorded here at execution granularity for whoever owns that change:
@@ -176,7 +206,7 @@ Consumed by `blaze-bench` (the measurement rig, patched Burn) and by `blaze-base
 
 ## Why the families share one memory file rather than carrying one each
 
-Stated explicitly because the coverage survey lists every subfolder as missing a `CLAUDE.md`, and the honest answer is that they should not have one. **Re-affirmed 2026-08-24**, when a brief to add two architectures asked for per-family files: the two new families were given `mod.rs` doc comments and an entry here instead, because the revival condition below had not fired — each is a single workload, not a family with several variants and its own local conventions.
+Stated explicitly because the coverage survey lists every subfolder as missing a `CLAUDE.md`, and the honest answer is that they should not have one. **Re-affirmed 2026-08-24**, when a brief to add two architectures asked for per-family files: the two new families were given `mod.rs` doc comments and an entry here instead, because the revival condition below had not fired — each is a single workload, not a family with several variants and its own local conventions. **Re-affirmed again the same day**, when a second brief added `gemm_epilogue/` and `depthwise_separable/` with the same explicit instruction that they not get their own `CLAUDE.md`; the same reasoning applies unchanged.
 
 These are not independent components that happen to sit together. They are **members of one deliberately-comparable set**, and every sentence worth writing about any of them is a comparison against the others: the MLP is the calibration workload *because* it went flat, the chain exists *because* the MLP was matmul-dominated, attention is the one that beat both endpoints *where the others did not*, the CNN's empty merge space is only meaningful next to the chain's near-empty one, and the two 2026-08-24 additions exist *because* attention's win needs a second and third instance before the mechanism behind it can be called a mechanism rather than a result. Splitting that across six files would put the comparison nowhere and leave six files each restating the other five to make sense — which is the duplication rule's failure mode, arrived at by way of a coverage metric.
 

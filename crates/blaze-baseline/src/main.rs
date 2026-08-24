@@ -193,6 +193,49 @@ fn main() {
                 }
             })
         }
+        Architecture::GemmEpilogue => {
+            // No clamp: 2-D and matmul-dominated, same as ResidualStack and
+            // ElementwiseChain above. Must match blaze-bench's adapter exactly
+            // — see that crate's construct_bench_workloads.rs.
+            let shape = networks::GemmEpilogueShape {
+                batch,
+                width,
+                depth,
+            };
+            let stack = shape.init(&device);
+            let input =
+                Tensor::<2>::random([shape.batch, shape.width], Distribution::Default, &device);
+            let mut sink = None;
+            Box::new(move || {
+                for _ in 0..PASSES_PER_ITERATION {
+                    sink = Some(stack.forward(input.clone()));
+                }
+            })
+        }
+        Architecture::DepthwiseSeparable => {
+            // Clamps must match blaze-bench's adapter exactly. If they drift
+            // the two arms silently measure different networks, which does
+            // not present as an error — it presents as a patch overhead
+            // figure.
+            let shape = networks::DepthwiseSeparableShape {
+                batch: batch.min(32),
+                size: width.min(64),
+                channels,
+                depth: depth.min(6),
+            };
+            let stack = shape.init(&device);
+            let input = Tensor::<4>::random(
+                [shape.batch, shape.channels, shape.size, shape.size],
+                Distribution::Default,
+                &device,
+            );
+            let mut sink = None;
+            Box::new(move || {
+                for _ in 0..PASSES_PER_ITERATION {
+                    sink = Some(stack.forward(input.clone()));
+                }
+            })
+        }
     };
 
     let sync = |device: &Device| {

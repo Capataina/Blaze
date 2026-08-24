@@ -11,8 +11,9 @@
 //! optimise away the work being measured.
 
 use crate::networks::{
-    Architecture, AttentionBlockShape, ConvolutionalNetworkShape, ElementwiseChainShape,
-    GroupNormTowerShape, ResidualStackShape, SqueezeExcitationShape,
+    Architecture, AttentionBlockShape, ConvolutionalNetworkShape, DepthwiseSeparableShape,
+    ElementwiseChainShape, GemmEpilogueShape, GroupNormTowerShape, ResidualStackShape,
+    SqueezeExcitationShape,
 };
 use crate::run_workload_through_burn::BenchWorkload;
 use burn::prelude::*;
@@ -70,6 +71,8 @@ pub fn build(
         Architecture::Convolutional => Box::new(ConvolutionalWorkload::new(config, device)),
         Architecture::SqueezeExcitation => Box::new(SqueezeExcitationWorkload::new(config, device)),
         Architecture::GroupNormTower => Box::new(GroupNormWorkload::new(config, device)),
+        Architecture::GemmEpilogue => Box::new(GemmEpilogueWorkload::new(config, device)),
+        Architecture::DepthwiseSeparable => Box::new(DepthwiseSeparableWorkload::new(config, device)),
     }
 }
 
@@ -355,5 +358,101 @@ impl BenchWorkload for GroupNormWorkload {
     }
     fn describe(&self) -> String {
         format!("group-norm tower · {}", self.shape.describe())
+    }
+}
+
+// --------------------------------------------------------------- gemm epilogue
+
+struct GemmEpilogueWorkload {
+    stack: crate::networks::gemm_epilogue::GemmEpilogueStack,
+    input: Tensor<2>,
+    shape: GemmEpilogueShape,
+    sink: Option<Tensor<2>>,
+}
+
+impl GemmEpilogueWorkload {
+    fn new(config: &WorkloadConfig, device: &Device) -> Self {
+        // 2-D, matmul-dominated, like the residual MLP and elementwise chain —
+        // no clamp needed. Depth here is deliberately small (the family's
+        // whole point is a near-empty plan space), so it is read straight from
+        // the shared config rather than remapped the way the 4-D families
+        // remap `depth` to a much larger conv-block count.
+        let shape = GemmEpilogueShape {
+            batch: config.batch,
+            width: config.width,
+            depth: config.depth,
+        };
+        let stack = shape.init(device);
+        let input = Tensor::<2>::random([shape.batch, shape.width], Distribution::Default, device);
+        Self {
+            stack,
+            input,
+            shape,
+            sink: None,
+        }
+    }
+}
+
+impl BenchWorkload for GemmEpilogueWorkload {
+    fn forward(&mut self) {
+        self.sink = Some(self.stack.forward(self.input.clone()));
+    }
+    fn snapshot(&mut self) -> (Vec<f32>, usize) {
+        let out = self.stack.forward(self.input.clone());
+        let width = self.shape.width;
+        (out.into_data().iter::<f32>().collect(), width)
+    }
+    fn describe(&self) -> String {
+        format!("gemm epilogue · {}", self.shape.describe())
+    }
+}
+
+// ---------------------------------------------------------- depthwise separable
+
+struct DepthwiseSeparableWorkload {
+    stack: crate::networks::depthwise_separable::DepthwiseSeparableStack,
+    input: Tensor<4>,
+    shape: DepthwiseSeparableShape,
+    sink: Option<Tensor<4>>,
+}
+
+impl DepthwiseSeparableWorkload {
+    fn new(config: &WorkloadConfig, device: &Device) -> Self {
+        // Clamped like squeeze_excitation/ and group_norm/, and for the same
+        // reason: the shared config's defaults are sized for the MLP's 2-D
+        // tensors, and applying width 1024 as a spatial side length would
+        // allocate a four-dimensional tensor far larger than intended.
+        let shape = DepthwiseSeparableShape {
+            batch: config.batch.min(32),
+            size: config.width.min(64),
+            channels: config.channels,
+            depth: config.depth.min(6),
+        };
+        let stack = shape.init(device);
+        let input = Tensor::<4>::random(
+            [shape.batch, shape.channels, shape.size, shape.size],
+            Distribution::Default,
+            device,
+        );
+        Self {
+            stack,
+            input,
+            shape,
+            sink: None,
+        }
+    }
+}
+
+impl BenchWorkload for DepthwiseSeparableWorkload {
+    fn forward(&mut self) {
+        self.sink = Some(self.stack.forward(self.input.clone()));
+    }
+    fn snapshot(&mut self) -> (Vec<f32>, usize) {
+        let out = self.stack.forward(self.input.clone());
+        let row = self.shape.size;
+        (out.into_data().iter::<f32>().collect(), row)
+    }
+    fn describe(&self) -> String {
+        format!("depthwise-separable · {}", self.shape.describe())
     }
 }
