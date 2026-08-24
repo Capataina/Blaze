@@ -117,6 +117,21 @@ no fusion      mlp@1025  (mlp@2049 provisional)              1 architecture
 intermediate   attention  (gemm_epilogue provisional only)   1 architecture
 ```
 
+**Updated after batches 1 and 2 — 2026-08-24.** The block above is the state the sweep left; two batches have moved it, and the intermediate column is no longer the thinnest thing in the matrix:
+
+```
+full fusion    chain · cnn · se · gn · dws · mlp@1024        8 members — still OVER-FULL
+               · lnseam · lngelu
+no fusion      mlp@1025 · contrastive                        2 architectures
+               (mlp@2049 provisional ×6)
+intermediate   attention · moe · qk                          3 architectures
+               (gemm_epilogue provisional only)
+unclassified   shared_trunk — BUILT, screened at 6 cut        awaiting a quiet machine
+               points {2,5,6,7,9,14}, NOT measured
+```
+
+`qk_rmsnorm/` moved out of provisional on 2026-08-24 (batch 2, commit `4604bc7`): re-run on a quiet machine it resolved at −3.82% (3.9×) and then −4.40% at **17.4×**, same winning plan both times, bit-identical. Its batch-1 bands were contention in the framework's-pick arm, not a property of the workload — the same arm measured 0.27% once the machine was idle. **Anywhere this folder still says qk is provisional or "must not be quoted as a second intermediate architecture", that sentence is superseded by this one.**
+
 **The two thin columns did not fill, and the reason is the same one in both.** Every architecture that produced a settled non-full-fusion verdict did so through an *alignment* mechanism (the MLP's odd width) or a *reduction-boundary* mechanism (attention's softmax). Nothing added on 2026-08-24 posed either. Three of the four posed a reduce-then-broadcast boundary that Burn simply does not offer a merge decision at — see below — and the fourth posed a fusion envelope too small to measure inside.
 
 All eight run on Metal and all eight are driven by both arms — `blaze-bench` (patched Burn) and `blaze-baseline` (pristine Burn), which shares this folder **by source** via `#[path]` rather than as a crate dependency. A network is selected at runtime with `BLAZE_NETWORK`, verified against `mod.rs`'s `Architecture::parse` and its four call sites in `main.rs` (128, 148, 173, 250 — the first and last reject an unknown name, the middle two fall back to attention):
@@ -353,19 +368,50 @@ Consumed by `blaze-bench` (the measurement rig, patched Burn) and by `blaze-base
   ```
   item 1  batch-size sweep        ✓ NULL, both arms, and the direction is the finding
   item 2  layernorm seam          ✓ FULL FUSION  +10.63%  16.1×
-  item 3  qk-rmsnorm block        ◐ PROVISIONAL intermediate  −4.35%  1.3×
+  item 3  qk-rmsnorm block        ✓ INTERMEDIATE  −4.40%  17.4×  (batch 2 re-resolved
+                                    it; batch 1's ◐ PROVISIONAL was contention)
   item 4  aligned norm+gelu       ✓ FULL FUSION  +19.16%  12.8×
   item 5  shared-trunk fan-out    ✓ BUILT 2026-08-24, NOT CLASSIFIED — and for a
                                     different reason than the queue gave it. See
                                     the discriminator section below
-  item 6  threadgroup sweep       — not started
+  item 6  threadgroup sweep       ◐ ATTEMPTED in batch 2, UNRESOLVED — 1 of 5 cells
+                                    resolved before machine load reached 10.9. Not a
+                                    null; it needs a quiet machine, not more thought
   ```
 
   Two candidates outside the queue's numbering were added to the same batch and both earned their place: `contrastive_head/` resolved **no fusion** and `moe_gate/` resolved **INTERMEDIATE at −11.35%**, which is the 4/4/4 matrix's second intermediate architecture and the largest interior margin this project has measured. The numbers are in `../../CLAUDE.md`'s classification table, which owns them.
 
   **The queue's ordering assumption was right and its prediction was wrong, in the same batch.** Item 2 was placed before item 3 precisely because its answer decides how item 3 reads, and it did: bare norm seams resolve to full fusion, so a LayerNorm-sandwiched graph resolving toward full fusion is now this repository's own result rather than only Apollo's and FusionStitching's. But the queue named item 3 "the intermediate column's best remaining bet", and it is the one candidate in the batch that never resolved, while the unranked MoE gate is the one that landed.
 
-- **The original queue, retained because items 5 and 6 are still live and because the reasoning behind the struck items is what makes batch 2 choosable.** Folded 2026-08-24 from all five research packets (`research/`, waves 1–5), ranked by information per unit cost. Six measured units, in execution order, each with its packet lineage:
+- **✓ BATCH 2 IS MEASURED — 2026-08-24, commits `4604bc7`, `93778de`, `6d9cf66`.** It attributed rather than extended: the whole point was to convert `moe_gate/`'s win from a result into a mechanism.
+
+  ```
+  b2 attributed        ✓ the LINEAR BIAS-ADD EPILOGUE seam — Burn lowers every
+                         Linear to Matmul(0) Reshape(1) Add(2), and position 2 is
+                         NumericFloat::Add in 54-81% of segments in every graph.
+                         NOT the gate softmax, which forms no boundary at all
+  moe expert sweep     ✓ E=2 −6.87% · E=4 −9.69% · E=8 −11.43%, one protocol,
+                         all bit-identical. The GATE IS EXCLUDED
+  qk re-resolved       ✓ −4.40% at 17.4× — promoted out of provisional
+  shared-trunk         ✓ built (item 5), 6 cut points, INCLUDING b2. Unmeasured
+  occupancy sweep      ◐ item 6, unresolved under contention
+  depth control        ◐ preliminary — disfavours Linear count, has not resolved
+  ```
+
+  **The finding that governs how every future cut id is read:** a boundary id is a *stream position*, so it names a **class** of merge decisions whose members differ segment by segment, and b2 is the only id in this repository whose dominance has actually been counted. `../../CLAUDE.md` owns the full section and the one-command recipe for counting it.
+
+  **Two things batch 2 got wrong and corrected in-session, recorded because both are cheap to repeat.** The first draft attributed `b6`, `b7` and `b9` from single occurrences — the exact reasoning it had just disqualified — and an independent review caught it; the counts are 1/6, 1/5 and 1/6 against b2's 54–81%. And the gate exclusion was first argued from "the gate's cost does not move with E", which is false: the gate `Linear` is `width → experts`. The conclusion survives on the gate's constant, negligible FLOP *share*, which is the stronger argument and was one grep away.
+
+- **BATCH 3 — PROPOSED, NOT BUILT. Four candidates, chosen to finish batch 2's attribution before widening.** Deposited 2026-08-24. The column now holds three members (attention, moe, qk), so the target of five needs two more — but two of these four are attribution units rather than new architectures, deliberately, because an unattributed fourth member would repeat batch 1's position with a bigger number.
+
+  0. **The depth control, re-run on a quiet machine.** Config-only, no build, roughly ten minutes: `BLAZE_DEPTH` ∈ {2,4,8} at fixed `BLAZE_EXPERTS=4`. This finishes batch 2's own attribution and is first for that reason. The load-bearing comparison is `E=2,d=4` against `E=4,d=2` — nearly equal Linear counts (20 against 18), sibling count doubled, margins −6.87% and −10.60%. **Prediction:** margin flat in depth, which would leave fan-out as the mechanism; if it rises with depth like it rises with E, the mechanism is "more Linear epilogues" and batch 2's headline needs rewriting.
+  1. **Attribute attention's b4+b5.** Untimed op-stream dump first, at the v1 gate shape, which costs one short smoke run. This project's founding intermediate result is the one member of the column whose cut is *not* attributed, and batch 2 showed its position 4 is heterogeneous (`Matmul` 3×, `Add` 3×, `Reshape` 2×, `MaxDim` 1×) so no single op carries it. **Prediction:** it is not b2's seam, so the column has two mechanisms rather than one — which is a more interesting result than unification and should be reported as such.
+  2. **Bias-free MoE — the falsification test.** `LinearConfig::with_bias(false)` plus a knob; a tiny build, not config-only, since no bias knob exists today. If b2 really is the bias-add seam then removing the biases should **delete b2 from the cut set entirely** and take the interior win with it. **Prediction:** cut set drops to `{4,9}` and moe reverts to full fusion. A clean kill here would be worth more than any new member, and a *survival* would mean b2 is not what batch 2 says it is.
+  3. **Shared-trunk classified, then swept on heads.** Already built; needs only a quiet machine. It is the gate-free fan-out discriminator, its cut set contains b2, and — better than moe for this purpose — its boundary ids are **invariant across both heads and depth**, so a head sweep moves the margin without moving the search space, which the expert sweep could not claim. **Prediction:** intermediate win at b2, margin rising with `BLAZE_HEADS`. That would make it the column's fourth member and confirm fan-out without a gate anywhere in the graph.
+
+  What is deliberately **not** in batch 3: another reduce-then-broadcast graph (three are measured full-fusion and a fourth is predicted to land the same way), and any new architecture beyond item 3 — the reserve list's long-skip/DenseNet distance sweep and the auxiliary-head two-reduction candidate stay in reserve until the attribution units land, because they would add members faster than the campaign can explain them.
+
+- **The original queue, retained because item 6 is still live and because the reasoning behind the struck items is what makes batches 2 and 3 choosable.** Folded 2026-08-24 from all five research packets (`research/`, waves 1–5), ranked by information per unit cost. Six measured units, in execution order, each with its packet lineage:
 
   1. **Batch-size sweep on already-built workloads** (wave 3, from Korch ASPLOS '24: full fusion won at batch 1 and lost 2.24× at batch 16 on a real model, because codegen quality collapses on large kernels at large shapes). Zero build cost — reuse the existing sweep machinery with batch as the axis on the chain and the residual MLP. Tests a mechanism nothing built so far touches, and any flip found is a new two-column member for free.
   2. **Isolated LayerNorm microbenchmark, seam-instrumented** (wave 3's contradiction test, refined by wave 5). The literature is split: Apollo and FusionStitching both found LayerNorm-sandwiched graphs resolving toward *full* fusion, while Blaze's softmax resolved *interior* — so the matmul-sandwiched-reduction mechanism creates the decision point without fixing its direction. Wave 5 adds a checkable sub-prediction: TVM never classifies the norm ops at all (they default opaque), so check whether Burn even FORMS cuts at the mean/variance/normalise seams before interpreting any timing. This runs before item 3 because it decides how item 3's result gets read.
@@ -383,6 +429,12 @@ Consumed by `blaze-bench` (the measurement rig, patched Burn) and by `blaze-base
   - Its family listing showed **8** families while 13 modules were declared below it — the batch-1 five were never added. It now lists all fourteen.
 
   The general lesson is the one this folder keeps paying for: a struck item that is not struck *in writing* gets re-dispatched, and the second agent spends its budget rediscovering that the work was done.
+- **Two attention doc comments now assert a mechanism this campaign has un-asserted, and this folder cannot fix them** — code, recorded rather than edited, found by the independent review of batch 2 on 2026-08-24. Both read as settled and are no longer supported:
+  - `attention/mod.rs:11` — "the textbook place for register pressure to bite, **and where the win turned up**".
+  - `attention/define_attention_block.rs:38-39` — "the textbook place for register pressure to bite, and therefore the textbook place for **an interior optimum to exist**".
+
+  The measured facts are untouched: attention's interior win is real, reproduced, and bit-identical. What is no longer supported is the causal attribution to the reduction boundary, because batch 2 showed a cut id is a *class* of merge decisions and attention's winning positions are heterogeneous across segments — position 4 splits `Matmul` 3×, `Add` 3×, `Reshape` 2×, `MaxDim` 1×, so no operation can be named as the carrier. The correction in each is the same: keep the register-pressure paragraph as the *reason the shape was chosen* and stop it short of claiming that is where the win came from. This is the same failure shape as the GNN claim below, arrived at from the opposite direction — that one was a false external citation, this is an internal claim measured and found unsupported. Batch 3 item 1 is the unit that would either restore or replace these sentences.
+
 - **Three source-file doc comments still carry the killed GNN claim, and this folder cannot fix them** — they are code, and a documentation sweep does not edit code. Recorded here at execution granularity for whoever owns that change:
   - `attention/define_attention_block.rs:1-10` — opens "the architecture the literature names as degrading under *full* fusion" and then states the GCN/GraphSAGE claim outright as its "Why this specific shape" justification.
   - `attention/mod.rs:3-5` — repeats "the architecture the operator-fusion literature names as degrading under full fusion".

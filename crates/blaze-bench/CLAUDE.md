@@ -114,7 +114,7 @@ Read by **this crate** (`main.rs`), defaults from `WorkloadConfig::default` and 
 | Variable | Default | What it moves |
 |---|---|---|
 | `BLAZE_BRANCH` | `selection` | which of the five branches runs |
-| `BLAZE_NETWORK` | `attention` | architecture for `single` / `forced` / `adaptive` / `smoke` — `mlp`, `chain`, `attention`, `cnn`, `se`, `gn`, `gemm`, `dws` (aliases in `networks/mod.rs`). The rejection message derives this list from `Architecture::all()` rather than restating it |
+| `BLAZE_NETWORK` | `attention` | architecture for `single` / `forced` / `adaptive` / `smoke` — fourteen as of 2026-08-24: `mlp`, `chain`, `attention`, `cnn`, `se`, `gn`, `gemm`, `dws`, `lnseam`, `qk`, `contrastive`, `moe`, `lngelu`, `trunk` (aliases in `networks/mod.rs:143`). The rejection message derives its list from `Architecture::all()` rather than restating it, so **that** message is the authority and this row is a convenience that can go stale — it already had, by six families, before batch 2 |
 | `BLAZE_PLAN` | `full` | `forced` only: `full` or `none`/`unfused` |
 | `BLAZE_STEPS` | 400 | steps in the observed loop (`adaptive`); forward passes before readback (`smoke`, default 20) |
 | `BLAZE_QUIET` | unset | suppress the pretty output |
@@ -124,6 +124,7 @@ Read by **this crate** (`main.rs`), defaults from `WorkloadConfig::default` and 
 | `BLAZE_EXPANSION` | 4 | feed-forward expansion ratio |
 | `BLAZE_SEQ` | 256 | sequence length (attention) |
 | `BLAZE_EXPERTS` | 4 | MoE only: expert branches — the **fan-out width** knob, held separate from `BLAZE_EXPANSION` on purpose. Cost scales directly with it because the mixture is dense, so every expert sees every token |
+| `BLAZE_HEADS` | 2 | shared-trunk only: consumer chains hanging off the one reduction trunk. The same fan-out knob as `BLAZE_EXPERTS` with the gate removed, which is the whole reason that family exists. Zero is rejected by name |
 | `BLAZE_CHANNELS` | 32 | channel count (CNN, SE, GroupNorm) |
 | `BLAZE_SE_REDUCTION` | 4 | SE only: squeeze ratio — the bottleneck is `channels × expansion / reduction` |
 | `BLAZE_GROUPS` | 8 | GroupNorm only: normalisation groups. Must divide `BLAZE_CHANNELS` evenly or the run panics with both values named |
@@ -310,7 +311,10 @@ Measured 2026-08-24 (batch 2, unit 1), and it converts batch 1's headline from a
 printf '[fusion.logger]\nstdout = true\nlevel = "full"\n' > burn.toml
 BLAZE_NETWORK=moe BLAZE_BRANCH=smoke BLAZE_STEPS=2 BLAZE_LOG_MERGES=1 \
   ./target/release/blaze-bench 2>&1 | grep -E '\[stream\] op |BLAZE_MERGE'
+printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n' > burn.toml   # RESTORE — see below
 ```
+
+**That last line is not tidiness.** `burn.toml` is tracked, shared mutable state, and this recipe leaves it at `level = "full"`. This folder's own traps record that logging inside a timed region moved a median from 0.4886 ms to 0.6828 ms and took the band from 8.5% to 22.5%. The driver scripts all rewrite `burn.toml` to `disabled` before they run, so they protect themselves — the exposure is a **manual** timed invocation (`BLAZE_BRANCH=forced`, `single`, …) typed straight after following this recipe, which would silently measure the logger. Restore it in the same breath.
 
 **What position 2 actually is.** Burn lowers every `Linear` to the same triple, which is why the id recurs across unrelated architectures:
 
@@ -363,9 +367,15 @@ Linear count is held essentially constant while sibling count doubles, and the m
 
 Two cautions, because this is one marginal cell carrying a lot. The 1.1× resolution on the E=4/d=2 cell means it is suggestive and not established, and the comparison should be re-run on a quiet machine before anything rests on it. And the workload-size reading dies more cleanly than the Linear-count one: the d=2 cell runs at 78 ms against E=2's 144 ms, so the *smaller* workload produced the *larger* margin, which is the opposite of what "bigger workloads show bigger margins" predicts.
 
-So the standing is: the gate is excluded outright, workload size is excluded on the direction of the d=2 cell, and fan-out is favoured over Linear count by a control that has not yet resolved. What the sweep settles regardless is the gate, whose cost does not move with either variable.
+So the standing is: the gate is excluded outright, workload size is excluded on the direction of the d=2 cell, and fan-out is favoured over Linear count by a control that has not yet resolved. What the sweep settles regardless is the gate — and the reason needs stating precisely, because the loose version of it is false. The gate's cost is **not** independent of E: its `Linear` is `width → experts`, so its work grows linearly in E like everything else. What is constant is its *fraction*. The gate grows as `batch × width × E` while the expert bodies grow as `batch × width² × expansion × E`, so the gate holds a fixed share of the total — about 0.5M multiply-adds against roughly 4×10⁹ per expert at these shapes, four orders of magnitude down. A term holding a constant, negligible fraction cannot produce a margin that climbs from 6.87% to 11.43%, whichever way its absolute cost moves.
 
-**That the softmax forms no boundary is a finding against this workload's own build rationale.** `moe_gate/` was built to pose "a matmul-sandwiched softmax outside attention", on the reading that attention's interior win comes from a reduction sitting between two matmuls. The gate softmax is indeed matmul-sandwiched here — and Burn's merge machinery declines to make any decision inside it, so that mechanism cannot be what moe's win is made of. The win is real and it is somewhere else. Attention remains the only graph where boundaries actually appear around a reduction (`b6` at `MaxDim`, `b7` at `Sub`).
+**That the softmax forms no boundary is a finding against this workload's own build rationale.** `moe_gate/` was built to pose "a matmul-sandwiched softmax outside attention", on the reading that attention's interior win comes from a reduction sitting between two matmuls. The gate softmax is indeed matmul-sandwiched here — and Burn's merge machinery declines to make any decision inside it, so that mechanism cannot be what moe's win is made of. The win is real and it is somewhere else.
+
+**And the same standard has to be applied to this section's own remaining attributions, which is where it was first missed.** An independent review pointed out that this section named `b6` as `MaxDim`, `b7` as `Sub` and `b9` as a "trailing Drop seam" using exactly the reasoning it had just disqualified — reading a single occurrence as if it were the id's meaning. Counted properly, `MaxDim` holds position 6 in 1 segment of 6 (the modal occupant is `Reshape`, 2 of 6), `Sub` holds position 7 in 1 of 5, and `Drop` holds position 9 in 1 of 6. Against b2's 54–81% those are not attributions at all.
+
+So the honest statement is narrower: **b2 is the only cut id in this repository that has been attributed to an operation**, because it is the only one whose dominance was actually counted and found overwhelming. Every other id named here — b4, b6, b7, b9 — is a decision point whose membership varies by segment and which has not been characterised. The b4 gloss above ("the weighted join") survives only as a description of the segment the merge log showed it firing in, not as a claim about the id.
+
+The general rule, which is the transferable part: **the discovery that an id is a class of decisions applies to your own sentences too.** Having established that ids are segment-dependent, do not then use one as a name. Count the dominance or do not attribute.
 
 ## The width sweep — and why "parity" is the wrong word for it
 
