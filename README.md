@@ -645,7 +645,8 @@ Blaze/
 │
 ├─ patches/               (planned) TRACKED — the diff against pinned Burn
 │  └─ burn.patch
-├─ scripts/               (planned) setup-burn.sh, bench-stock.sh, bench-blaze.sh, compare.sh
+├─ scripts/               setup-burn.sh, compare-patch-overhead.sh,
+│                         compare-adaptive-against-stock.sh, measure-crossover.sh
 │
 └─ vendor/                (planned) GITIGNORED ENTIRELY
    ├─ burn-stock/            clean pinned Burn        — the baseline
@@ -685,15 +686,16 @@ Early prototypes may live directly inside `burn-fusion` / `burn-cubecl-fusion` w
 
 ## Reproduction
 
-The target, once the system exists:
-
 ```bash
 git clone <blaze>
 cd Blaze
-./scripts/setup-burn.sh     # clone Burn, check out the pinned revision, apply the patch
-./scripts/bench-stock.sh    # baseline
-./scripts/bench-blaze.sh    # treatment
-./scripts/compare.sh        # table and charts
+./scripts/setup-burn.sh                        # clone both Burn checkouts at the pin, apply the patch
+cargo build --release                          # the patched arm (blaze-bench + planner)
+cargo build --release \
+  --manifest-path crates/blaze-baseline/Cargo.toml   # the pristine stock arm
+./scripts/compare-patch-overhead.sh            # branch 1: the patch is free when unused
+./scripts/compare-adaptive-against-stock.sh    # branch 2: adaptive vs both stock settings
+./scripts/measure-crossover.sh                 # the fee, the rate, and where they cross
 ```
 
 A stranger reproducing the numbers on their own machine is the definition of done. If they cannot, this is a demo rather than a result.
