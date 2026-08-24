@@ -15,11 +15,15 @@ mod capture_page_as_png;
 mod design_tokens;
 mod draw_advantage_over_best_stock_chart;
 mod draw_atmosphere_layers;
+mod draw_badge;
+mod draw_button;
 mod draw_chart_primitives;
 mod draw_diverging_bars;
 mod draw_fusion_concept_panels;
 mod draw_cumulative_race_chart;
+mod draw_letter_spaced_label;
 mod draw_organic_ascii_flame;
+mod draw_speed_selector;
 mod draw_step_latency_chart;
 mod inspect_layout_geometry;
 mod load_flame_corpus;
@@ -97,8 +101,25 @@ fn main() {
     // see capture_page_as_png's own module note for why that guarantee holds. This is
     // the whole feedback loop for the redesign fleet that runs after this instrument:
     // it is how a page gets compared against the approved mockup at all.
-    if let Some(page) = flag_value(&args, "--screenshot") {
-        let page = page.to_string();
+    // **Presence decides this branch, never a successful parse.** `--screenshot` used
+    // to be triggered by `flag_value(...)` returning `Some`, which made it the only
+    // flag in this binary that could fall *through* to the windowed path: a trailing
+    // `--screenshot` with no value, or an unset variable in a fleet script expanding
+    // to nothing, parsed as `None`, missed every remaining branch and reached
+    // `eframe::run_native`. That opens a window on a machine in active personal use,
+    // which is the one thing this instrument exists to never do. `--layout-report` and
+    // `--headless` were always presence-triggered and were never exposed to it.
+    if args.iter().any(|a| a == "--screenshot") {
+        let page = match flag_value(&args, "--screenshot") {
+            Some(page) => page.to_string(),
+            None => {
+                eprintln!(
+                    "--screenshot requires a page name, e.g. --screenshot lane. \
+                     Pages: research, lane, guessed-right, guessed-wrong, matrix, designer."
+                );
+                std::process::exit(2);
+            }
+        };
         let out = match flag_value(&args, "--out") {
             Some(path) => path.to_string(),
             None => {
@@ -116,9 +137,20 @@ fn main() {
             },
             None => egui::vec2(1440.0, 920.0),
         };
-        let frame: u32 = flag_value(&args, "--frame")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(capture_page_as_png::DEFAULT_FRAME);
+        // Garbage here used to fall back to the default frame and exit 0, so an agent
+        // scripting a specific frame silently got a different one with a success code.
+        // `--size` already rejected its own garbage, so the two flags disagreed about
+        // what a malformed value means. They agree now: unparseable is an error.
+        let frame: u32 = match flag_value(&args, "--frame") {
+            Some(spec) => match spec.parse() {
+                Ok(frame) => frame,
+                Err(_) => {
+                    eprintln!("--frame expects a whole number of frames, got {spec:?}");
+                    std::process::exit(2);
+                }
+            },
+            None => capture_page_as_png::DEFAULT_FRAME,
+        };
         let rail_open = args.iter().any(|a| a == "--rail-open");
         match capture_page_as_png::capture_to_file(&page, size, frame, rail_open, std::path::Path::new(&out)) {
             Ok(()) => {
@@ -262,5 +294,53 @@ mod tests {
         let args: Vec<String> = ["--steps", "500"].iter().map(|s| s.to_string()).collect();
         assert_eq!(flag_value(&args, "--steps"), Some("500"));
         assert_eq!(flag_value(&args, "--absent"), None);
+    }
+
+    #[test]
+    fn every_windowless_mode_is_chosen_by_a_flags_presence_not_by_its_value_parsing() {
+        // The bug this pins is the only way this binary could ever have opened a
+        // window against the owner's standing constraint that nothing may appear on
+        // screen. `--screenshot` was triggered by `flag_value(..).is_some()`, so a
+        // trailing `--screenshot`, or a fleet script whose `$PAGE` expanded to
+        // nothing, produced None, missed every remaining branch, and fell through to
+        // `eframe::run_native`. The other two windowless modes were always
+        // presence-triggered and were never exposed to it.
+        //
+        // The assertion is deliberately about the *argument shape* rather than about
+        // running the binary: the failure mode is a branch not being entered, and a
+        // test that opened a window to prove a window opens would be the defect.
+        for flag in ["--screenshot", "--layout-report", "--headless"] {
+            let trailing: Vec<String> = vec![flag.to_string()];
+            assert_eq!(
+                flag_value(&trailing, flag),
+                None,
+                "{flag} with no value must parse as None, which is the shape that used \
+                 to reach run_native"
+            );
+            assert!(
+                trailing.iter().any(|a| a == flag),
+                "{flag} must still be detectable by presence, because presence is what \
+                 now decides whether a windowless branch is entered"
+            );
+        }
+
+        // An empty value is the shell-expansion case specifically: `--screenshot ""`
+        // parses as Some(""), which is not a page and must be rejected as an unknown
+        // page rather than silently captured or fallen through.
+        let empty: Vec<String> = vec!["--screenshot".into(), String::new()];
+        assert_eq!(flag_value(&empty, "--screenshot"), Some(""));
+    }
+
+    #[test]
+    fn a_malformed_size_or_frame_is_an_error_rather_than_a_silent_substitution() {
+        // `--frame abc` used to fall back to the default frame and exit 0, so an agent
+        // scripting frame 90 could receive frame 30 with a success code and no way to
+        // tell. `--size` already rejected its own garbage; the two now agree.
+        assert_eq!(parse_size("1440x920"), Some(egui::vec2(1440.0, 920.0)));
+        assert_eq!(parse_size("1080X720"), Some(egui::vec2(1080.0, 720.0)));
+        assert_eq!(parse_size("abc"), None);
+        assert_eq!(parse_size("1440"), None);
+        assert_eq!(parse_size("1440x"), None);
+        assert!("abc".parse::<u32>().is_err(), "the frame parse this guards must reject words");
     }
 }

@@ -15,6 +15,7 @@
 
 use crate::design_tokens::{BLAZE, DIM, FLAME_1, HAIRLINE_BRIGHT, MUTED, STOCK_A, mono};
 use crate::draw_chart_primitives::{dashed_polyline, map_range, nice_tick_step};
+use crate::draw_letter_spaced_label::{draw_letter_spaced_text, em_spacing};
 use crate::simulate_race_from_measured_rates::RaceModel;
 use egui::{Align2, Painter, Pos2, Rect, Stroke};
 
@@ -27,12 +28,15 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64, horizon
         return;
     }
 
-    painter.text(
+    // `.ch-head h3{letter-spacing:.08em}`.
+    draw_letter_spaced_text(
+        painter,
         Pos2::new(area.left() + 46.0, area.top()),
         Align2::LEFT_TOP,
         "BLAZE VS THE BEST STOCK SETTING",
         mono(9.5),
         MUTED,
+        em_spacing(9.5, 0.08),
     );
     // The honesty contract for every jagged line in the app, painted on the chart
     // that carries the most of it. This chart plots a difference, so it wears two

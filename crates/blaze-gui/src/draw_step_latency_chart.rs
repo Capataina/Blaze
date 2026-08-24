@@ -23,6 +23,7 @@
 use crate::design_tokens::{DIM, MUTED, mono};
 use crate::draw_chart_primitives::map_range;
 use crate::draw_cumulative_race_chart::arm_colour;
+use crate::draw_letter_spaced_label::{draw_letter_spaced_text, em_spacing};
 use crate::simulate_race_from_measured_rates::{Arm, RaceModel};
 use egui::{Align2, Painter, Pos2, Rect, Stroke};
 
@@ -35,12 +36,17 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64, horizon
         return;
     }
 
-    painter.text(
+    // `.ch-head h3{letter-spacing:.08em}`, applied to every chart header for the
+    // same reason it applies to the first: consistency across three views that read
+    // as one card.
+    draw_letter_spaced_text(
+        painter,
         Pos2::new(area.left() + 46.0, area.top()),
         Align2::LEFT_TOP,
         "MILLISECONDS PER STEP",
         mono(9.5),
         MUTED,
+        em_spacing(9.5, 0.08),
     );
 
     // The domain covers every rate any arm ever runs at, including the sampling

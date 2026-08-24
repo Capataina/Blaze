@@ -15,7 +15,11 @@ use crate::design_tokens::{
     display, log_pane, mono,
 };
 use crate::draw_advantage_over_best_stock_chart;
+use crate::draw_badge::{BadgeTone, badge_size, draw_badge};
+use crate::draw_button::{ButtonKind, draw_button};
 use crate::draw_cumulative_race_chart::{self, arm_colour, forecast_horizon};
+use crate::draw_letter_spaced_label::{draw_letter_spaced_label, draw_letter_spaced_label_bounded, em_spacing};
+use crate::draw_speed_selector::draw_speed_selector;
 use crate::draw_step_latency_chart;
 use crate::place_row_with_left_and_right::{place_row, text_width};
 use crate::simulate_race_from_measured_rates::{
@@ -282,18 +286,27 @@ fn draw_one_column(
     let model = &state.model;
     let step = state.step;
 
-    let badge_width = text_width(ui, arm.badge(), mono(9.5));
+    let badge_dims = badge_size(ui, arm.badge());
+    // Mirrors `place_row`'s own internal clamp so the reserved title width agrees
+    // with the row it is actually about to share, rather than assuming the badge
+    // gets its full natural width. At the narrowest supported window the title is
+    // wider than what is left over, and a letter-spaced run cannot wrap the way a
+    // plain `ui.label` would have — so it is bounded and truncates instead of
+    // painting over the badge.
+    let right_width = badge_dims.x.clamp(0.0, (inner - 40.0).max(0.0));
+    let title_max_width = (inner - right_width - 6.0).max(0.0);
     place_row(
         ui,
         inner,
-        16.0,
-        badge_width,
+        badge_dims.y.max(16.0),
+        badge_dims.x,
         |ui: &mut Ui| {
-            ui.label(egui::RichText::new(arm.title()).font(mono(11.5)).color(TEXT));
+            // `.col .who{letter-spacing:.05em}`.
+            draw_letter_spaced_label_bounded(ui, arm.title(), mono(11.5), TEXT, em_spacing(11.5, 0.05), title_max_width);
         },
         |ui: &mut Ui| {
-            let colour = if arm == Arm::Blaze { BLAZE } else { DIM };
-            ui.label(egui::RichText::new(arm.badge()).font(mono(9.5)).color(colour));
+            let tone = if arm == Arm::Blaze { BadgeTone::Blaze } else { BadgeTone::Neutral };
+            draw_badge(ui, arm.badge(), tone);
         },
     );
 
@@ -404,7 +417,13 @@ fn draw_plan_strip(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) 
     let label_width = text_width(ui, &label, mono(10.0));
     let (response, painter) = ui.allocate_painter(Vec2::new(inner, height), Sense::hover());
     let rect = response.rect;
-    let strip_width = (inner - label_width - 8.0).clamp(24.0, inner);
+    // `clamp(24.0, inner)` panics the instant `inner` drops below 24pt, which a
+    // pathologically small capture (the offscreen instrument's own smoke test runs
+    // one at 320x240) does reach: three arm columns inside that width leave `inner`
+    // well under the floor. The floor is a legibility target, not a legal minimum, so
+    // its own upper bound is never allowed to exceed `inner`.
+    let inner_floor = inner.max(0.0);
+    let strip_width = (inner - label_width - 8.0).clamp(24.0_f32.min(inner_floor), inner_floor);
     let gap = 4.0;
 
     // Group consecutive operations between cuts into blocks.
@@ -518,11 +537,8 @@ fn draw_charts_and_controls(
             18.0,
             legend_width,
             |ui: &mut Ui| {
-                ui.label(
-                    egui::RichText::new("CUMULATIVE TRAINING TIME")
-                        .font(mono(11.0))
-                        .color(MUTED),
-                );
+                // `.ch-head h3{letter-spacing:.08em}`.
+                draw_letter_spaced_label(ui, "CUMULATIVE TRAINING TIME", mono(11.0), MUTED, em_spacing(11.0, 0.08));
             },
             |ui: &mut Ui| {
                 // In reading order, matching the order the three lines are introduced
@@ -613,22 +629,20 @@ fn draw_controls(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f32) 
         30.0,
         readout_width,
         |ui: &mut Ui| {
+            // `.controls .btn` for Pause/Restart, and `.speed` — one bordered
+            // container holding borderless segments — for the rate. Three separate
+            // `ui.button`/`ui.selectable_label` calls previously shared no border at
+            // all, which is not what the mock draws.
             let label = if state.playing { "Pause" } else { "Play" };
-            if ui.button(egui::RichText::new(label).font(body(13.0))).clicked() {
+            if draw_button(ui, label, ButtonKind::Compact).clicked() {
                 state.playing = !state.playing;
             }
-            ui.add_space(4.0);
-            for speed in [1.0, 5.0, 25.0] {
-                let selected = (state.speed - speed).abs() < f64::EPSILON;
-                let text = egui::RichText::new(format!("{speed:.0}x"))
-                    .font(mono(11.5))
-                    .color(if selected { BLAZE } else { MUTED });
-                if ui.selectable_label(selected, text).clicked() {
-                    state.speed = speed;
-                }
+            ui.add_space(8.0);
+            if let Some(speed) = draw_speed_selector(ui, &[(1.0, "1x"), (5.0, "5x"), (25.0, "25x")], state.speed) {
+                state.speed = speed;
             }
-            ui.add_space(4.0);
-            if ui.button(egui::RichText::new("Restart").font(body(13.0))).clicked() {
+            ui.add_space(8.0);
+            if draw_button(ui, "Restart", ButtonKind::Compact).clicked() {
                 state.restart();
             }
         },

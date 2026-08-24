@@ -8,11 +8,13 @@ cargo run -p blaze-gui --release
 
 This crate has **zero Burn dependencies** and must keep them. It depends on `eframe`, `egui`, `serde`, `serde_json`, `egui_kittest` and `image`, and nothing else. `cargo tree -p blaze-gui | grep -i burn` returning nothing is a standing check. The last two are the offscreen screenshot instrument's own: `egui_kittest`'s `wgpu` feature builds a `wgpu::Device` with no display handle and no surface (reusing the `wgpu` that `eframe`'s own `wgpu` feature already pulls in), and `image` is what turns its readback into a PNG on disk. Neither adds Burn to the tree, and both are already in the workspace lock via other members, so this cost no new dependency tree.
 
+**`design/gui-mock/blaze-gui-mockup.html` is the design authority.** When this crate's rendered output and the mock disagree, the mock wins — every colour, radius, spacing value and CSS class this crate's `design_tokens.rs` and component layer carry was read directly out of that file's stylesheet, cited by its own CSS rule where it matters. `--screenshot` (below) is how a page redesign checks the two against each other without ever putting a window on screen.
+
 ---
 
 ## Current state, 2026-08-24
 
-Two pages are fully built; four are honest stubs that say what will go in them.
+Two pages are fully built; four are honest stubs that say what will go in them. The shared component layer (its own section below) landed the same day, after the pages themselves, and every existing bare `ui.button`/`ui.label` call site the mock specifies a real component for has been migrated onto it.
 
 ```
 simulator core        ██████████  done, 30 tests
@@ -21,13 +23,21 @@ layout inspector      ██████████  every page at two window s
                                   scrolling pages again at full content height, PLUS
                                   edge-inset and card-gutter laws (2026-08-24) that
                                   catch a card with no breathing room, which overlap
-                                  and overflow checks structurally cannot see
+                                  and overflow checks structurally cannot see, PLUS a
+                                  clip-rect-aware collector and a letter-spaced-run
+                                  reconstruction pass (2026-08-24, component layer)
 design tokens         ██████████  done, glyphs verified against the font
 screenshot instrument ██████████  done: offscreen wgpu, every page, no window ever
                                   opens — the redesign fleet's whole feedback loop
 the flame             ██████████  the v11 corpus engine, 30 tests, equal
                                   to its spec cell for cell
-app shell + rail      ██████████  done
+component layer       ██████████  buttons, badges, the speed selector and
+                                  letter-spacing, built, tested and wired into every
+                                  existing call site the mock specifies one for
+                                  (2026-08-24) — see its own section below
+app shell + rail      ██████████  done, and re-measured against the mock's own CSS
+                                  (2026-08-24): eased width curve, a separate label-
+                                  fade curve, clipped labels, corrected geometry
 ignition              ██████████  done
 the headline lane     ██████████  done: three arm columns and three charts
 the research page     ██████████  done: ported to the approved mockup
@@ -35,7 +45,7 @@ step-time noise       ██████████  done, every line wobbles i
 four stub pages       ██░░░░░░░░  styled placeholders naming their planned contents
 ```
 
-164 tests pass as of the edge-inset and card-gutter checks (2026-08-24), including six that drive synthetic pointer presses through the real widget tree to prove a rail click changes the page and a transport click reaches the lane, and a PNG-capture path (`capture_page_as_png`, landed concurrently with the geometry work below) with its own tests. `cargo build` at the workspace root succeeds with this crate in it. **This count is a snapshot rather than an invariant** — it has moved twice in one day already and will keep moving; a stale figure here should be re-measured with `cargo test -p blaze-gui` rather than trusted.
+187 tests pass as of the component layer landing (2026-08-24), up from 164 before it: 20 new tests across the four component modules, plus a handful from concurrent work on the layout inspector and the screenshot instrument that landed the same day. This includes six tests that drive synthetic pointer presses through the real widget tree to prove a rail click changes the page and a transport click reaches the lane, and a PNG-capture path (`capture_page_as_png`) with its own tests. `cargo build` at the workspace root succeeds with this crate in it. **This count is a snapshot rather than an invariant** — it has moved several times in one day already and will keep moving; a stale figure here should be re-measured with `cargo test -p blaze-gui` rather than trusted.
 
 ---
 
@@ -80,9 +90,38 @@ blaze-gui/
    │                               catch a card with no breathing room against the
    │                               window edge, the rail, or a sibling card — the class
    │                               of defect overlap/overflow checks cannot see, since
-   │                               "flush against the edge" collides with nothing
+   │                               "flush against the edge" collides with nothing. ALSO
+   │                               since 2026-08-24 (component layer): every collected
+   │                               rect is intersected with its shape's own clip_rect,
+   │                               so a painter clipped to truncate (the letter-spaced
+   │                               label's bounded variant) is measured by what is
+   │                               actually visible rather than by its full logical
+   │                               extent; and a merge pass reassembles a letter-spaced
+   │                               run's scattered single-glyph shapes back into one
+   │                               string — spaces and `·` included — so `find()` and
+   │                               every check built on it still see the whole phrase
    ├─ design_tokens.rs             every colour, type role and glyph. Pages import
    │                               from here and never define a colour of their own
+   ├─ draw_button.rs               THE COMPONENT LAYER, part 1 of 4. `.btn`/`.btn.primary`/
+   │                               `.controls .btn` as one `draw_button(ui, label, kind)`.
+   │                               The primary variant tessellates its own rounded rect
+   │                               into a `Mesh` and colours each vertex by y, because
+   │                               `RectShape` has no gradient primitive to ask for
+   ├─ draw_badge.rs                THE COMPONENT LAYER, part 2 of 4. `.badge`: a bordered
+   │                               capsule, `draw_badge(ui, text, tone)`. Previously not a
+   │                               component at all — a bare `ui.label` where the mock
+   │                               draws a pill
+   ├─ draw_speed_selector.rs       THE COMPONENT LAYER, part 3 of 4. `.speed`: one bordered
+   │                               container holding borderless segments,
+   │                               `draw_speed_selector(ui, options, selected)`. Replaces
+   │                               three independent `ui.selectable_label` calls that
+   │                               shared no border
+   ├─ draw_letter_spaced_label.rs  THE COMPONENT LAYER, part 4 of 4. Stands in for CSS
+   │                               `letter-spacing`, which egui has no primitive for, by
+   │                               painting a string glyph by glyph with extra advance.
+   │                               `draw_letter_spaced_label`/`_bounded`, `em_spacing`,
+   │                               and the lower-level `draw_letter_spaced_text` a page
+   │                               can call directly from an existing `Painter`
    ├─ place_row_with_left_and_right.rs
    │                               one layout helper: a bounded row with content
    │                               pinned to each edge. Exists because egui's own
@@ -171,6 +210,63 @@ Permanent for the whole redesign fleet, per the owner's standing instruction: no
 
 ---
 
+## The component layer — the contract for page agents
+
+**Pages compose these. A page does not hand-draw a rounded rectangle, a bare `ui.button`, or a manually-spaced string.** That is the whole rule this section exists to state: every visual primitive the mock's CSS names as a reusable class (`.btn`, `.badge`, `.speed`, and anything using `letter-spacing`) now has exactly one Rust function that draws it, and a page redesign reaches for that function rather than reimplementing the mock's CSS by hand a second time. `design_tokens.rs` remains the rule for colour; this layer is the equivalent rule for these four shapes.
+
+Landed 2026-08-24, migrating every existing call site the mock specifies a component for: the research page's two calls to action, the lane's three arm-column badges and title labels, the lane's transport row (Pause/Restart/speed), the lane's three chart headers, and the rail's wordmark. Two things were deliberately **not** touched, because they are page composition rather than component-layer work: page layout and page content (`render_stub_page.rs`'s four placeholders, the research page's card grid, the fusion-concept panels) are untouched, and the two known edge-inset gaps recorded below `Gaps` are still there on purpose.
+
+### `draw_button.rs` — `draw_button(ui, label, kind) -> Response`
+
+```rust
+pub enum ButtonKind { Secondary, Primary, Compact }
+pub fn draw_button(ui: &mut Ui, label: &str, kind: ButtonKind) -> egui::Response
+```
+
+- `Secondary` — `.btn`: panel fill, hairline border that brightens to Blaze on hover, `TEXT`-coloured label. The default for anything that is not the one call to action a page most wants pressed.
+- `Primary` — `.btn.primary`: the vertical orange gradient (`BUTTON_PRIMARY_TOP` → `BUTTON_PRIMARY_BOTTOM`), transparent border, near-black bold text (`BUTTON_PRIMARY_TEXT`), plus an approximated hover glow. Reserve it for exactly one button per page-level decision — the mock never uses two on the same row.
+- `Compact` — `.controls .btn`: the same bordered treatment as `Secondary` at the transport row's tighter padding (`7px 14px`, `12.5px`).
+
+Returns a real `egui::Response`; read `.clicked()` exactly as from `ui.button()`. The primary variant's gradient is a tessellated `Mesh`, not a `RectShape` — `egui::RectShape` has no gradient primitive, so a solid-colour approximation is precisely the "the buttons all look weird" complaint surviving the port. The layout inspector's `collect()` reports an untextured `Mesh` as a `PlacedRect` (landed the same day by a reviewer pass), so a primary button is visible to the edge-inset and gutter laws exactly like any other card.
+
+### `draw_badge.rs` — `draw_badge(ui, text, tone) -> Response`, `badge_size(ui, text) -> Vec2`
+
+```rust
+pub enum BadgeTone { Neutral, Blaze }
+pub fn draw_badge(ui: &mut Ui, text: &str, tone: BadgeTone) -> egui::Response
+pub fn badge_size(ui: &Ui, text: &str) -> egui::Vec2
+```
+
+A bordered capsule (`.badge`): 9.5pt mono, `2px 8px` padding, radius clamped to half the badge's own height so it stays a true capsule at any size rather than only at the one height `PILL_RADIUS` was measured against. `Neutral` is a hairline border with dim text; `Blaze` is a translucent-orange border with Blaze-coloured text, for whichever badge belongs to the adaptive column. `badge_size` returns the footprint without drawing, for a caller (`place_row_with_left_and_right::place_row`, for instance) that needs to reserve the space before the badge itself is drawn.
+
+### `draw_speed_selector.rs` — `draw_speed_selector(ui, options, selected) -> Option<f64>`
+
+```rust
+pub fn draw_speed_selector(ui: &mut Ui, options: &[(f64, &str)], selected: f64) -> Option<f64>
+```
+
+One bordered container (`.speed`) holding borderless segments, rather than several independent buttons that happen to sit next to each other. `options` is `(value, label)` pairs in display order; returns `Some(value)` the frame a segment is clicked, `None` otherwise — the caller decides whether reselecting the already-active segment is a no-op. The selected segment gets `ACCENT_TINT_15` behind Blaze-coloured text; every other segment is transparent with muted text. **Known simplification**, recorded in the module doc: the container's rounded corners are not used to clip the selected segment's fill, so a fill on the outermost segment can draw a sliver past the corner — invisible at `BUTTON_RADIUS`'s 8pt, and not worth a general rounded-clip primitive for one component.
+
+### `draw_letter_spaced_label.rs` — the CSS `letter-spacing` stand-in
+
+```rust
+pub fn em_spacing(font_size: f32, em: f32) -> f32
+pub fn draw_letter_spaced_label(ui: &mut Ui, text: &str, font: FontId, colour: Color32, extra_spacing: f32) -> egui::Response
+pub fn draw_letter_spaced_label_bounded(ui: &mut Ui, text: &str, font: FontId, colour: Color32, extra_spacing: f32, max_width: f32) -> egui::Response
+pub fn draw_letter_spaced_text(painter: &Painter, pos: Pos2, anchor: Align2, text: &str, font: FontId, colour: Color32, extra_spacing: f32) -> f32
+pub fn letter_spaced_width(painter: &Painter, text: &str, font: FontId, extra_spacing: f32) -> f32
+```
+
+egui has no `letter-spacing` primitive, so this draws a string one glyph at a time with `extra_spacing` points of extra advance after each — `em_spacing(font_size, em)` converts the mock's `.22em`/`.14em`/`.08em`/`.05em` values into a point figure at whatever size the caller is drawing.
+
+- **`draw_letter_spaced_label`** — the default. Reserves and paints its full natural width, exactly like `ui.label` for an ordinary string. Use this unless the label sits in a row that is genuinely narrower than the label could need.
+- **`draw_letter_spaced_label_bounded`** — truncates to `max_width` rather than reserving its natural width. **A letter-spaced run cannot wrap the way a plain `ui.label` would**, so a label wider than its row will paint over whatever comes after it unless it is bounded — the lane's arm-column title does exactly that against its own badge at the narrowest supported window (1080×720, rail open), and this is the fix. Pass a real, already-known numeric bound (`inner - badge_width - gap`, mirroring whatever layout arithmetic placed the label), never `ui.max_rect()` — inside an auto-growing `Layout::top_down` container `max_rect()` can report a not-yet-grown placeholder, and clipping to that erases the label instead of merely truncating it. That was tried first and is recorded in Traps below.
+- **`draw_letter_spaced_text`** / **`letter_spaced_width`** — the primitives underneath both widgets, for a call site that already owns a `Painter` and a position (a chart header drawn with `painter.text`, for instance, rather than through a `Ui`). Both are already used this way in `draw_step_latency_chart.rs` and `draw_advantage_over_best_stock_chart.rs`.
+
+**A letter-spaced label is reconstructable by the layout inspector, and that took a companion fix.** `draw_letter_spaced_text` paints each glyph as its own `Shape::Text`, which without help fragments a phrase like `"STOCK · FULL FUSION"` into nineteen one-character strings — invisible to `find()` and to every test built on it. Two things in `inspect_layout_geometry.rs` fix this, and a page agent using this component gets the fix for free: `collect()`'s flame-glyph filter now also requires a small row height, so a `·` that is genuinely part of a label (this project's own `GLYPH_SEP`) survives instead of being dropped as flame decoration; and a merge pass (`merge_letter_spaced_runs`) walks the surviving single-character shapes in reading order and reassembles them, inserting a literal space wherever the gap between two glyphs is consistent with a skipped space character rather than ordinary letter-spacing. Nothing about this is opt-in — any future letter-spaced label is reconstructed the same way automatically.
+
+---
+
 ## The data contract
 
 `assets/measured_rates.json` is the only place a number enters this crate. Per architecture:
@@ -237,6 +333,10 @@ Each of these produced a plausible-looking result rather than an obvious failure
   - **The gutter law needs "same row" or "same column", not just proximity**, or two cards in different sections of a scrolling page that happen to share an x-range would read as a crushed column. `overlap_fraction()` requires the shorter card's own extent to overlap the other's by more than half before a gap between them counts as a gutter at all.
 
   **What this proved, the moment it ran on the real app rather than on synthetic tests:** the lane's third arm column sits at 0pt from the right window edge at every one of the four size/rail combinations this crate supports — the exact defect reported, reproduced and pinned as a regression test (`the_lane_reports_exactly_the_known_right_edge_defect_and_nothing_else_new`). It also found a second, independent instance of the same class on the research page's "no single rule survives all four" bar-magnitude grid: the rightmost (CNN) card sits 8pt from the right edge at 1440x920 with the rail expanded, and 2pt from the right edge at 1080 width regardless of rail state. Both are recorded in Gaps below, unfixed — fixing either would have destroyed the evidence that the law works, and page fixes are out of this change's scope.
+- **A letter-spaced label fragments into one `Shape::Text` per glyph, and two pre-existing filters in the layout instrument silently ate the fragments.** Building `draw_letter_spaced_text` (2026-08-24) exposed this in two separate ways, both against the exact string the acceptance tests search for, `"STOCK · FULL FUSION"`. First: `collect()`'s flame-glyph filter drops any single character that is both alone and a member of `FLAME_GLYPHS` — and `·` is `GLYPH_SEP`, this project's separator, used constantly in real copy. Filtering by *identity* alone conflated "this is a flame decoration cell" with "this is a punctuation character in a real label," so the `·` in every letter-spaced label that used one was silently dropped. Fixed by also requiring a small row height (`< 8.0`pt) — the flame paints its cells at `cell_h * 1.4`, a few points at most, and no real UI text runs that small. Second: a space character paints nothing, so its `Shape::Text` content trims to `""` and `collect()` drops it before it is ever recorded — meaning the gap where a space belongs is simply *missing* from the collected shapes, not merely invisible. `merge_letter_spaced_runs` reconstructs it from the gap's own size: a gap consistent with one glyph's own letter-spacing joins with nothing inserted, a wider gap (consistent with a dropped space's advance plus letter-spacing on both sides) joins with a literal `' '` inserted, and anything wider than that ends the run. Both fixes are general rather than aimed at `·` or at this one label — any future letter-spaced run using a `FLAME_GLYPHS` character or a space reconstructs correctly with no further work.
+- **A painter's `clip_rect` and a shape's own logical rect are different things, and the layout instrument used to only ever look at the second.** `draw_letter_spaced_label_bounded` truncates an overlong label by intersecting its painter's clip with a real bound — but `Shape::Text::pos` plus `galley.size()` still reports the glyph's *full* untruncated extent regardless of whether most of it was ever rasterised. `collect()` ignored the `ClippedShape`'s own `clip_rect` entirely, so a truncated label was measured (for overlap, for off-screen, for everything) as if the truncation had never happened — the very defect the bounded variant exists to prevent, invisible to the one instrument built to catch it. Fixed by intersecting every collected text rect with its shape's `clip_rect` before storing it, which is a strictly more correct general behaviour: every check downstream now reasons about what is genuinely visible, not what a shape's geometry merely claims to cover.
+- **`ui.max_rect()` is a layout bound, not a "what actually fits here" answer, and clipping to it can erase content instead of truncating it.** The first attempt at the previous trap's fix clipped every letter-spaced label to `ui.max_rect()` unconditionally. That is correct inside `place_row`'s `scope_builder`, which sets a concrete, already-resolved `max_rect`, but wrong inside `render_research_page::column`'s auto-growing `Layout::top_down` container (`allocate_ui_with_layout(Vec2::new(width, 0.0), ...)`): queried before any content has grown it, `max_rect()` there reports a placeholder far smaller than the column's real width, and clipping to it deleted the landing page's kicker entirely rather than merely truncating a too-wide label. The fix was to stop inferring a bound from the `Ui` at all — `draw_letter_spaced_label_bounded` takes a plain `f32` the caller already knows, computed from the same arithmetic that placed the label in the first place (`inner - badge_width - gap`), and the unbounded `draw_letter_spaced_label` (used everywhere a label is not fighting a neighbour for space) never clips at all.
+- **A hardcoded `clamp(min, max)` floor is a claim that the container is always at least that big, and the offscreen instrument's own smoke test exists specifically to violate that claim.** `draw_plan_strip`'s `strip_width` was `.clamp(24.0, inner)`, which panics the instant `inner` drops below 24pt. `capture_page_as_png`'s own `capturing_a_page_opens_no_window` test renders the lane at 320×240 — a size nothing in the app is meant to look good at, but one the offscreen path must survive without crashing — and at that size three arm columns leave `inner` under 24pt. The badge component's own padding (unrelated to the clamp) was what tipped an already-marginal number over the edge. Fixed by deriving the clamp's own lower bound from `inner` (`24.0.min(inner)`) rather than asserting it as a constant, so the floor can never exceed the ceiling it is paired with.
 
 ---
 
@@ -268,6 +368,12 @@ Each of these produced a plausible-looking result rather than an obvious failure
 | Two-column blocks stack below 980pt of content width | The mockup's own breakpoint, and it is load-bearing rather than cosmetic: at 1080pt with the rail open the hero's right column is 318pt and a fusion panel's title and tag need 347pt between them, measured drawn on top of each other | Panels whose copy fits in a third of a narrow window |
 | The landing page reports a navigation target instead of setting the page | It is drawn from inside a `match` on the field it would have to change. Returning a destination keeps routing in the shell, where it already lives | Page state moving out of the shell |
 | Crossover returns `Option` | On three of the four architectures the planner picks the same plan a lucky guess would, matches its rate exactly, and never repays the fee. Returning a number there is a division by roughly zero dressed as a forecast | Nothing |
+| The primary button's gradient is a tessellated `Mesh`, coloured per-vertex by `y` | `egui::RectShape` fills with one solid `Color32`; there is no gradient primitive to ask for. Fan triangulation from the rounded rect's centroid, with every vertex (including the centroid) coloured by the same `y`-affine function, produces an *exact* linear gradient rather than a banded approximation, because an affine function commutes with the barycentric interpolation a rasteriser uses inside a triangle | egui gaining a native gradient shape |
+| The speed selector does not clip its selected-segment fill to the container's rounded corners | The visible difference is under a point at `BUTTON_RADIUS`'s 8pt, and building a general rounded-clip primitive for one component's cosmetic sliver was not worth it | A future component that needs rounded clipping for a reason that actually shows, at which point building the primitive once serves both |
+| `draw_letter_spaced_label_bounded` takes an explicit `f32` bound rather than inferring one from `ui.max_rect()` | `ui.max_rect()` inside an auto-growing `Layout::top_down` container can report a not-yet-grown placeholder rather than the column's real width; clipping to it deleted the landing page's kicker outright instead of truncating an overlong label. A number the caller already computed cannot lie about the container's own layout state the way a queried `Ui` method can | egui exposing a reliably-settled `max_rect()` inside an auto-growing container, which would remove the need for callers to compute their own bound |
+| `collect()`'s flame-glyph filter gained a row-height floor | Filtering a `FLAME_GLYPHS` character by identity alone silently dropped every `·` in a real label (`GLYPH_SEP`, used constantly) as if it were flame decoration. The flame paints at a few points at most; no real UI text does, so size is a reliable second signal where identity alone was not | The flame ever being drawn at a size close to real UI text, which nothing in this app's design calls for |
+| Every collected text rect is intersected with its shape's own `clip_rect` | A painter clipped to truncate (the bounded letter-spaced label) still emits a shape carrying its *full* logical extent; without the intersection, the layout instrument measured what a shape claimed to cover rather than what actually reached the screen — invisible truncation, exactly the case the bounded variant exists to make visible | Nothing; this is a strictly more correct default for any future clipped painter, not a special case for one component |
+| `merge_letter_spaced_runs` infers a skipped space from gap size, in two tiers, rather than trying to make the space glyph itself survive `collect()` | A space paints nothing, so its content trims to empty and it is dropped before it is ever a `PlacedText` — there is no shape left to "make survive." The gap it leaves behind is real information: it is reliably wider than an ordinary letter-spacing gap and narrower than the distance between two genuinely unrelated pieces of UI (this app never places two such things closer than about a word apart on one row), which is what makes the two-tier threshold safe | A UI pattern that legitimately places two unrelated single-character shapes within one glyph's width of each other on the same row — nothing in this app does |
 
 ---
 
@@ -286,6 +392,8 @@ Each of these produced a plausible-looking result rather than an obvious failure
 - **The lane is fixed to attention.** The other three architectures are reachable headless through `--arch` but have no page.
 - **The candidate strip and the log narration rotate on different schedules.** The plan strip cycles its candidate cut sets every 40 steps (`render_lane_cockpit`), while the log's "trying [2 5]" lines land at evenly spaced points between the pilot's end and the settle step (`simulate_race_from_measured_rates`). Both are honest, neither is wrong, and they do not agree with each other: the strip can be showing one cut set while the log has just announced another. A polish pass should drive the strip from the same event timeline the log uses, so the two always say the same thing.
 - **Reduced motion is honoured but only lightly tested.** The flame holds still, ignition is skipped, the atmosphere stops, and the lane keeps advancing on a 200ms tick, which is asserted. Whether the result feels right to someone who needs that setting is unjudged.
+- **The arm-column title truncates at the narrowest supported window.** At 1080×720 with the rail expanded, "BLAZE · ADAPTIVE" clips to "BLAZE · ADAPTI" against its own badge — visible in `unit3-after/lane-1080x720-railopen.png` in the session scratchpad. `draw_letter_spaced_label_bounded` truncates rather than overlapping, which is the correct failure mode, but truncation mid-word is still a rough edge at the app's absolute floor size. Not fixed here because doing so would mean shrinking the badge, the title's own font, or the column proportions — page composition, out of this pass's scope. The bound is computed once in `render_lane_cockpit::draw_one_column` and is the first thing to revisit.
+- **Component-level visual fidelity against the mock was checked in this pass (2026-08-24); page-level composition was not, beyond what was already true.** Buttons, badges, the segmented speed control, the rail's easing and geometry, and letter-spacing were each compared against `design/gui-mock/blaze-gui-mockup.html`'s own CSS values and against rendered captures — see the component layer section above for what changed and why. Whether the *pages themselves* read as beautiful, beyond their components now being faithful, remains a human judgement nobody has made, unchanged from the line above.
 
 ## Place in the whole
 

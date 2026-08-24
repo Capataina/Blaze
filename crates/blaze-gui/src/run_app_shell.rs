@@ -8,9 +8,11 @@
 
 use crate::design_tokens::{
     self, BLAZE, DIM, HAIRLINE, ICON_DESIGNER, ICON_GUESSED_RIGHT, ICON_GUESSED_WRONG, ICON_LANE,
-    ICON_MATRIX, ICON_RESEARCH, MUTED, TEXT, body, mono,
+    ICON_MATRIX, ICON_RESEARCH, LABEL_FADE_EASING, MUTED, RAIL_EASING, RAIL_TRANSITION_SECONDS,
+    TEXT, body, ease, mono,
 };
 use crate::draw_atmosphere_layers::AtmosphereLayers;
+use crate::draw_letter_spaced_label::{draw_letter_spaced_text, em_spacing};
 use crate::draw_organic_ascii_flame::OrganicAsciiFlame;
 use crate::load_measured_rates::MeasuredRates;
 use crate::render_lane_cockpit::{self, LaneCockpitState};
@@ -20,8 +22,21 @@ use crate::show_ignition_overlay::IgnitionOverlay;
 use crate::simulate_race_from_measured_rates::RaceModel;
 use egui::{Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
-const RAIL_COLLAPSED: f32 = 56.0;
-const RAIL_EXPANDED: f32 = 240.0;
+/// `#rail{width:58px}`.
+const RAIL_COLLAPSED: f32 = 58.0;
+/// `#rail:hover{width:248px}`.
+const RAIL_EXPANDED: f32 = 248.0;
+/// `.navitem{padding:13px 0 13px 17px}` around a two-line label block: 26pt of
+/// vertical padding plus the label's own line-height gives roughly this, and it is
+/// what makes a row read as two lines of breathing room rather than one cramped one.
+/// `pub(crate)` so the layout inspector's click tests can derive a target position
+/// from it instead of hardcoding a pixel that silently goes stale the next time this
+/// number moves.
+pub(crate) const NAV_ROW_HEIGHT: f32 = 58.0;
+/// `#rail .mark{height:66px}`. Unchanged from the mock; recorded as a constant here
+/// (rather than left as the `66.0` literal below) only so the click-test derivation
+/// in the layout inspector has one thing to import instead of two.
+pub(crate) const WORDMARK_HEIGHT: f32 = 66.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -203,12 +218,26 @@ impl BlazeApp {
             .paint(&ctx.layer_painter(egui::LayerId::background()), screen, self.reduced_motion);
 
         // ── the rail ──────────────────────────────────────────────────────────
-        let expansion = ctx.animate_bool_with_time(
+        // `Context::animate_bool_with_time` only ever interpolates linearly; it has
+        // no way to take a timing function. The mock's own transition is
+        // `width .18s cubic-bezier(.4,0,.2,1)`, so the linear progress it returns is
+        // treated as the curve's own parameter `t` and run back through
+        // `design_tokens::ease` before it touches any geometry. This is the whole fix
+        // for "the left side hover menus animation isn't nice": same duration, same
+        // start and end width, a different curve in between. The eased midpoint
+        // (0.776) covers most of the move early and settles, where the un-eased
+        // linear ramp (0.5) arrives and departs at full speed.
+        let linear_t = ctx.animate_bool_with_time(
             egui::Id::new("rail-expansion"),
             self.rail_hovered,
-            if self.reduced_motion { 0.0 } else { 0.18 },
+            if self.reduced_motion { 0.0 } else { RAIL_TRANSITION_SECONDS },
         );
-        let rail_width = RAIL_COLLAPSED + (RAIL_EXPANDED - RAIL_COLLAPSED) * expansion;
+        let width_t = ease(RAIL_EASING, linear_t);
+        // The label fade uses CSS's *default* `ease` (`transition:opacity .18s` names
+        // no timing function), which is a different curve from the width's — two
+        // curves driven by the same linear clock, exactly as the mock runs them.
+        let label_t = ease(LABEL_FADE_EASING, linear_t);
+        let rail_width = RAIL_COLLAPSED + (RAIL_EXPANDED - RAIL_COLLAPSED) * width_t;
 
         let rail_frame = Frame::new()
             .fill(Color32::from_rgba_unmultiplied(0x0B, 0x0C, 0x0E, 0xF0))
@@ -221,7 +250,7 @@ impl BlazeApp {
             .show_separator_line(false)
             .frame(rail_frame)
             .show(ui, |ui| {
-                self.draw_rail(ui, expansion);
+                self.draw_rail(ui, label_t, rail_width);
             });
 
         let rail_rect = rail.response.rect;
@@ -283,25 +312,42 @@ impl BlazeApp {
 }
 
 impl BlazeApp {
-    fn draw_rail(&mut self, ui: &mut Ui, expansion: f32) {
+    /// `label_t` is the eased *opacity* progress (`LABEL_FADE_EASING`), already
+    /// separate from the width's own curve by the time it reaches here. `rail_width`
+    /// is the panel's current animated width, passed down explicitly rather than
+    /// read back from `ui.available_width()` so every label painter below can be
+    /// clipped to it directly.
+    fn draw_rail(&mut self, ui: &mut Ui, label_t: f32, rail_width: f32) {
         let width = ui.available_width();
+        // `#rail{overflow:hidden}`: nothing painted in this rail may spill past its
+        // own animated width. Without this, a label mid-collapse draws past the
+        // panel's edge for one frame before egui's own panel clip catches up, which
+        // is what made labels visibly "pop" rather than fade cleanly.
+        let rail_clip = Rect::from_min_size(ui.max_rect().min, Vec2::new(rail_width, ui.max_rect().height()));
 
         // ── wordmark ──────────────────────────────────────────────────────────
+        // `#rail .mark{height:66px}`.
         let (mark_response, mark_painter) =
-            ui.allocate_painter(Vec2::new(width, 66.0), Sense::hover());
+            ui.allocate_painter(Vec2::new(width, WORDMARK_HEIGHT), Sense::hover());
+        let mark_painter = mark_painter.with_clip_rect(rail_clip);
         let mark = mark_response.rect;
+        // `#rail .mark canvas{width:34px;height:42px}`, at `padding-left:11px`.
         let flame_rect = Rect::from_min_size(
             Pos2::new(mark.left() + 11.0, mark.top() + 12.0),
-            Vec2::new(24.0, 42.0),
+            Vec2::new(34.0, 42.0),
         );
         self.rail_flame.paint(&mark_painter, flame_rect);
-        if expansion > 0.02 {
-            mark_painter.text(
-                Pos2::new(mark.left() + 46.0, mark.center().y),
+        if label_t > 0.02 {
+            // `.mark .word{letter-spacing:.14em}`, at `gap:12px` past the canvas:
+            // 11 padding + 34 canvas width + 12 gap = 57.
+            draw_letter_spaced_text(
+                &mark_painter,
+                Pos2::new(mark.left() + 57.0, mark.center().y),
                 Align2::LEFT_CENTER,
                 "BLAZE",
                 design_tokens::display(17.0),
-                fade(TEXT, expansion),
+                fade(TEXT, label_t),
+                em_spacing(17.0, 0.14),
             );
         }
         mark_painter.line_segment(
@@ -314,7 +360,8 @@ impl BlazeApp {
         for entry in &NAV {
             let active = self.page == entry.page;
             let (response, painter) =
-                ui.allocate_painter(Vec2::new(width, 46.0), Sense::click());
+                ui.allocate_painter(Vec2::new(width, NAV_ROW_HEIGHT), Sense::click());
+            let painter = painter.with_clip_rect(rail_clip);
             let rect = response.rect;
             let hovered = response.hovered();
 
@@ -340,6 +387,7 @@ impl BlazeApp {
             } else {
                 MUTED
             };
+            // `.navitem .ic{width:22px}` at `padding-left:17px`: centre at 17+11=28.
             painter.text(
                 Pos2::new(rect.left() + 28.0, rect.center().y),
                 Align2::CENTER_CENTER,
@@ -348,21 +396,22 @@ impl BlazeApp {
                 icon_colour,
             );
 
-            if expansion > 0.02 {
+            if label_t > 0.02 {
                 let label_colour = if active || hovered { TEXT } else { MUTED };
+                // `padding-left:17px` + `.ic{width:22px}` + `gap:12px` = 51.
                 painter.text(
-                    Pos2::new(rect.left() + 50.0, rect.center().y - 8.0),
+                    Pos2::new(rect.left() + 51.0, rect.center().y - 9.0),
                     Align2::LEFT_CENTER,
                     entry.label,
                     body(13.5),
-                    fade(label_colour, expansion),
+                    fade(label_colour, label_t),
                 );
                 painter.text(
-                    Pos2::new(rect.left() + 50.0, rect.center().y + 8.0),
+                    Pos2::new(rect.left() + 51.0, rect.center().y + 9.0),
                     Align2::LEFT_CENTER,
                     entry.description,
                     mono(10.0),
-                    fade(DIM, expansion),
+                    fade(DIM, label_t),
                 );
             }
 
@@ -372,31 +421,40 @@ impl BlazeApp {
         }
 
         // ── provenance, pinned to the bottom ──────────────────────────────────
-        if expansion > 0.05 {
-            let remaining = ui.available_height();
-            if remaining > 80.0 {
-                ui.add_space(remaining - 78.0);
-            }
-            let (_, painter) = ui.allocate_painter(Vec2::new(width, 74.0), Sense::hover());
-            let rect = painter.clip_rect();
-            let mut y = rect.top() + 4.0;
-            // Exactly the four lines the brief specifies, in this order. The last one
-            // is the standing limitation and travels with every provenance block.
-            let lines: [(&str, Color32); 4] = [
+        if label_t > 0.05 {
+            // Five lines rather than the mock's four: the NVIDIA line is 50
+            // characters at 9.5pt mono, wider than the expanded rail's interior,
+            // and the mock itself wraps it onto two lines
+            // (`NVIDIA validation pending —<br>no card available yet`). Copying the
+            // em dash would violate this project's own copy rules, so the split
+            // point stays the same and the join becomes a comma instead.
+            const LINE_HEIGHT: f32 = 15.0;
+            const TOP_PAD: f32 = 4.0;
+            let lines: [(&str, Color32); 5] = [
                 ("simulated from measured rates", MUTED),
                 ("Apple M5 (base) · MacBook Pro", DIM),
                 ("Burn 0.22.0-pre.2 @ 2c06be35", DIM),
-                ("NVIDIA validation pending, no card available yet", DIM),
+                ("NVIDIA validation pending,", DIM),
+                ("no card available yet", DIM),
             ];
+            let block_height = TOP_PAD + LINE_HEIGHT * lines.len() as f32 + 6.0;
+            let remaining = ui.available_height();
+            if remaining > block_height + 4.0 {
+                ui.add_space(remaining - block_height);
+            }
+            let (_, painter) = ui.allocate_painter(Vec2::new(width, block_height), Sense::hover());
+            let painter = painter.with_clip_rect(rail_clip);
+            let rect = painter.clip_rect();
+            let mut y = rect.top() + TOP_PAD;
             for (line, colour) in lines {
                 painter.text(
                     Pos2::new(rect.left() + 14.0, y),
                     Align2::LEFT_TOP,
                     line,
                     mono(9.5),
-                    fade(colour, expansion),
+                    fade(colour, label_t),
                 );
-                y += 15.0;
+                y += LINE_HEIGHT;
             }
         }
     }

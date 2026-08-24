@@ -29,8 +29,10 @@
 use crate::design_tokens::{
     BLAZE, DIM, FLAME_1, GLYPH_SEP, MUTED, STOCK_A, TEXT, body, card, display, mono,
 };
+use crate::draw_button::{ButtonKind, draw_button};
 use crate::draw_diverging_bars::{BarScale, DivergingRow};
 use crate::draw_fusion_concept_panels::{self, PANELS};
+use crate::draw_letter_spaced_label::{draw_letter_spaced_label, em_spacing};
 use crate::load_measured_rates::MeasuredRates;
 use crate::simulate_race_from_measured_rates::{Arm, RaceModel};
 use egui::{Align, Layout, Ui, Vec2};
@@ -122,6 +124,11 @@ fn paragraph(
     });
 }
 
+/// A kicker line: uppercase mono at the mock's `.kick{letter-spacing:.22em}`.
+fn draw_kicker(ui: &mut Ui, text: &str) {
+    draw_letter_spaced_label(ui, text, mono(11.5), BLAZE, em_spacing(11.5, 0.22));
+}
+
 /// Draws the page. Returns the page a call-to-action asked to navigate to, if one was
 /// pressed: the shell owns routing, and a page that could set `self.page` directly
 /// would need a mutable borrow of the whole app while it is being drawn.
@@ -178,11 +185,9 @@ fn draw_hero(
         width,
         0.56,
         |ui: &mut Ui, left: f32| {
-            ui.label(
-                egui::RichText::new("A RESEARCH DEMO · SIMULATED FROM MEASURED RATES")
-                    .font(mono(11.5))
-                    .color(BLAZE),
-            );
+            // `.kick{letter-spacing:.22em}`. A bare `ui.label` cannot express that, so
+            // the kicker is measured and painted glyph by glyph.
+            draw_kicker(ui, "A RESEARCH DEMO · SIMULATED FROM MEASURED RATES");
             ui.add_space(14.0);
             ui.label(
                 egui::RichText::new("The compiler guesses.")
@@ -216,25 +221,15 @@ fn draw_hero(
             );
             ui.add_space(20.0);
             ui.horizontal(|ui| {
-                if ui
-                    .button(
-                        egui::RichText::new("Watch the plan Burn cannot pick")
-                            .font(display(14.5))
-                            .color(TEXT),
-                    )
-                    .clicked()
-                {
+                // `.btn.primary` for the one call to action this page most wants
+                // pressed; `.btn` for the alternative. Both are the shared component
+                // rather than a bare `ui.button`, which draws egui's own defaults
+                // (a translucent grey rectangle) and has no gradient primitive at all.
+                if draw_button(ui, "Watch the plan Burn cannot pick", ButtonKind::Primary).clicked() {
                     navigate = Some("lane");
                 }
-                ui.add_space(8.0);
-                if ui
-                    .button(
-                        egui::RichText::new("Design your own race")
-                            .font(display(14.5))
-                            .color(MUTED),
-                    )
-                    .clicked()
-                {
+                ui.add_space(12.0);
+                if draw_button(ui, "Design your own race", ButtonKind::Secondary).clicked() {
                     navigate = Some("designer");
                 }
             });

@@ -114,17 +114,145 @@ pub fn snapshot(page: &str, size: Vec2, frames: usize, rail_hovered: bool) -> La
         .min()
         .unwrap_or(std::time::Duration::MAX);
     for clipped in output.shapes {
-        collect(&clipped.shape, &mut texts, &mut rects);
+        collect(&clipped.shape, clipped.clip_rect, &mut texts, &mut rects);
     }
+    merge_letter_spaced_runs(&mut texts);
     let scrolls = !matches!(page, "lane" | "headline");
     LayoutSnapshot { page: page.to_string(), viewport, texts, rects, scrolls, repaint_delay }
 }
 
-fn collect(shape: &egui::Shape, texts: &mut Vec<PlacedText>, rects: &mut Vec<PlacedRect>) {
+/// Reassembles a letter-spaced label back into one string, spaces included.
+///
+/// **Why this exists.** `draw_letter_spaced_label` (the component standing in for
+/// CSS `letter-spacing`, which egui has no primitive for) paints a string one glyph
+/// at a time — the only way to insert extra space between characters egui's own text
+/// layout does not offer. Every glyph arrives here as its own single-character
+/// `Shape::Text`, and a space glyph paints nothing and is dropped by `collect`'s own
+/// empty-content check before it ever reaches this function. Without this pass a
+/// letter-spaced "STOCK · FULL FUSION" is a scatter of one-character strings with no
+/// spaces between them, and every content-presence check built on `find` — including
+/// this label's own presence test — finds nothing, even though the phrase is exactly
+/// what a viewer reads on screen.
+///
+/// **Why merging by "is this a single character" is safe rather than a guess.** The
+/// flame's own glyphs — the overwhelming majority of single-character shapes this app
+/// draws — are filtered out in `collect` by their own row height, not by identity, so
+/// a `·` that is genuinely part of a label (`GLYPH_SEP`, used constantly as this
+/// project's separator) survives to reach here. The remaining single-character
+/// `PlacedText` entries are therefore letter-spaced glyphs and the rail's nav icons —
+/// and a nav icon never sits within either gap tier below of another single-character
+/// shape, because the label beside it is a normal multi-character string that never
+/// enters `singles` at all. So the merge is scoped by construction to exactly the
+/// shapes that need it.
+///
+/// **Two gap tiers, not one, because a run has two different kinds of neighbour.**
+/// Two glyphs the label's own author put next to each other are separated by exactly
+/// `extra_spacing` — a fraction of a point at every size this app uses letter-spacing
+/// at. Two glyphs on either side of a space the author typed are separated by that
+/// same `extra_spacing` *twice*, plus the space character's own advance, because the
+/// space itself painted nothing and was dropped before it ever became a `PlacedText`.
+/// The first case joins with nothing inserted; the second inserts a literal `' '` so
+/// the reconstructed string matches the source rather than running every word
+/// together. A gap wider than either tier ends the run — that boundary is what stops
+/// this pass from ever reaching into an unrelated label.
+fn merge_letter_spaced_runs(texts: &mut Vec<PlacedText>) {
+    let mut singles: Vec<usize> = texts
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.text.chars().count() == 1)
+        .map(|(i, _)| i)
+        .collect();
+    // Reading order: top to bottom, then left to right, so a run's characters chain
+    // together in the order they were typed rather than the order egui painted them.
+    singles.sort_by(|&a, &b| {
+        texts[a]
+            .rect
+            .top()
+            .partial_cmp(&texts[b].rect.top())
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(texts[a].rect.left().partial_cmp(&texts[b].rect.left()).unwrap_or(std::cmp::Ordering::Equal))
+    });
+
+    let mut merged_away: Vec<bool> = vec![false; texts.len()];
+    let mut runs: Vec<(usize, String, Rect)> = Vec::new(); // (first index, joined text, union rect)
+    let mut current: Option<(usize, String, Rect)> = None;
+
+    for &i in &singles {
+        let t = &texts[i];
+        // `tight`: within one glyph's own letter-spacing of its neighbour, no space
+        // was skipped. `wide`: consistent with a dropped space glyph between them —
+        // its own advance plus letter-spacing on both sides — and inconsistent with
+        // two genuinely unrelated pieces of UI, which this app never places closer
+        // than about one whole word apart on the same row.
+        let tight = (t.row_height * 0.25).max(4.0);
+        let wide = t.row_height * 1.0;
+        let join_kind = current.as_ref().and_then(|(_, _, rect)| {
+            let same_row = (rect.top() - t.rect.top()).abs() < 1.5 && (rect.bottom() - t.rect.bottom()).abs() < 1.5;
+            if !same_row {
+                return None;
+            }
+            let gap = t.rect.left() - rect.right();
+            if gap < -1.0 {
+                None
+            } else if gap <= tight {
+                Some("")
+            } else if gap <= wide {
+                Some(" ")
+            } else {
+                None
+            }
+        });
+        match (&mut current, join_kind) {
+            (Some((first, joined, rect)), Some(separator)) => {
+                joined.push_str(separator);
+                joined.push_str(&t.text);
+                *rect = rect.union(t.rect);
+                merged_away[i] = true;
+                let _ = first;
+            }
+            _ => {
+                if let Some(run) = current.take() {
+                    runs.push(run);
+                }
+                current = Some((i, t.text.clone(), t.rect));
+            }
+        }
+    }
+    if let Some(run) = current.take() {
+        runs.push(run);
+    }
+
+    // A "run" of one glyph is just the glyph itself and needs no rewrite; only runs
+    // that actually absorbed a neighbour are worth touching.
+    for (first, joined, rect) in runs {
+        if joined.chars().count() > 1 {
+            texts[first].text = joined;
+            texts[first].rect = rect;
+        }
+    }
+    let mut kept = Vec::with_capacity(texts.len());
+    for (i, t) in texts.drain(..).enumerate() {
+        if !merged_away[i] {
+            kept.push(t);
+        }
+    }
+    *texts = kept;
+}
+
+/// `clip` is the `ClippedShape`'s own scissor rectangle — the region egui actually
+/// rasterises the shape into, as opposed to the shape's full logical extent. A
+/// painter with `with_clip_rect` set (the letter-spaced label component uses one so a
+/// run too wide for its row truncates instead of painting over its neighbour) still
+/// emits a shape at its untruncated size; only the paired `clip_rect` records that
+/// most of it never actually reaches the screen. Every rect this function stores is
+/// intersected with `clip` before it is kept, so every check built on `texts` and
+/// `rects` — overlap, off-screen, breathing room — reasons about what is genuinely
+/// visible rather than what the shape claims to cover.
+fn collect(shape: &egui::Shape, clip: Rect, texts: &mut Vec<PlacedText>, rects: &mut Vec<PlacedRect>) {
     match shape {
         egui::Shape::Vec(children) => {
             for child in children {
-                collect(child, texts, rects);
+                collect(child, clip, texts, rects);
             }
         }
         egui::Shape::Text(text) => {
@@ -133,18 +261,38 @@ fn collect(shape: &egui::Shape, texts: &mut Vec<PlacedText>, rects: &mut Vec<Pla
             if content.is_empty() {
                 return;
             }
+            let full_rect = Rect::from_min_size(text.pos, galley.size());
+            let visible_rect = full_rect.intersect(clip);
+            if !visible_rect.is_positive() {
+                return;
+            }
+            let row_height = galley.rows.first().map(|r| r.height()).unwrap_or(0.0);
             // The flame is thousands of single-glyph cells. They are decoration, they
             // are checked by their own tests, and including them here would bury every
             // real string under them.
+            //
+            // **The size guard is load-bearing, not decoration.** `·` is both a
+            // FLAME_GLYPHS member *and* the separator this app's copy uses everywhere
+            // (`GLYPH_SEP`), including inside labels the letter-spacing component now
+            // paints one glyph at a time. Filtering on glyph identity alone silently
+            // dropped every one of those `·` characters as if it were a flame cell,
+            // which broke substring search on any letter-spaced label that used one
+            // (`"STOCK · FULL FUSION"` among them). The flame paints its cells at
+            // `cell_h * 1.4`, a few points at most for any grid this app builds; real
+            // UI text never runs that small, so a size floor separates "this glyph is
+            // flame decoration" from "this glyph is one character of real content"
+            // without needing to know anything about where the shape came from.
+            const FLAME_GLYPH_MAX_ROW_HEIGHT: f32 = 8.0;
             if content.chars().count() == 1
                 && crate::design_tokens::FLAME_GLYPHS.contains(&content.chars().next().unwrap())
+                && row_height < FLAME_GLYPH_MAX_ROW_HEIGHT
             {
                 return;
             }
             texts.push(PlacedText {
                 text: content,
-                rect: Rect::from_min_size(text.pos, galley.size()),
-                row_height: galley.rows.first().map(|r| r.height()).unwrap_or(0.0),
+                rect: visible_rect,
+                row_height,
                 rows: galley.rows.len(),
             });
         }
@@ -161,6 +309,55 @@ fn collect(shape: &egui::Shape, texts: &mut Vec<PlacedText>, rects: &mut Vec<Pla
                     stroke_width: r.stroke.width,
                 });
             }
+        }
+        // **A gradient fill is a mesh, not a rect, and the fleet draws buttons this
+        // way.** egui's `RectShape` carries a single solid fill, so the only faithful
+        // way to render the mock's `linear-gradient(180deg,#F6821F,#DD5B1D)` primary
+        // button is to tessellate a rounded rectangle and recolour its vertices by y.
+        // That arrives here as `Shape::Mesh` and used to fall into the `_ => {}` arm
+        // below, which meant every gradient component in the app was invisible to the
+        // edge-inset law, the gutter law, and the pre-existing off-screen check. The
+        // laws were not wrong; they simply could not see the thing they were built to
+        // police. Found by a reviewer while the component layer was landing, so this
+        // is a present defect rather than a predicted one.
+        egui::Shape::Mesh(mesh) => {
+            if mesh.vertices.is_empty() {
+                return;
+            }
+            // A mesh with a texture is a glyph run or an image, not a painted surface,
+            // and folding those in here would double-count text that `Shape::Text`
+            // already reports with a far better rectangle.
+            if mesh.texture_id != egui::TextureId::default() {
+                return;
+            }
+            let bounds = mesh.calc_bounds();
+            if !bounds.is_positive() {
+                return;
+            }
+            // The fill is read from the vertex nearest the top-left, so a vertical
+            // gradient reports its starting colour. That is the value a card-class
+            // check should compare against, because it is the colour the design token
+            // names; averaging the vertices would produce a shade that matches no
+            // token and silently drop the component out of every fill-keyed check.
+            let first = mesh
+                .vertices
+                .iter()
+                .min_by(|a, b| {
+                    (a.pos.x + a.pos.y)
+                        .partial_cmp(&(b.pos.x + b.pos.y))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|v| v.color)
+                .unwrap_or(Color32::TRANSPARENT);
+            if first.a() == 0 {
+                return;
+            }
+            rects.push(PlacedRect {
+                rect: bounds,
+                fill: first,
+                stroke_color: Color32::TRANSPARENT,
+                stroke_width: 0.0,
+            });
         }
         _ => {}
     }
@@ -647,6 +844,54 @@ mod tests {
     /// The sizes the app actually gets used at: the default, and the enforced minimum.
     const SIZES: [(f32, f32); 2] = [(1440.0, 920.0), (1080.0, 720.0)];
 
+    #[test]
+    fn a_gradient_mesh_is_collected_as_a_painted_rectangle() {
+        // The regression this pins is a blind spot rather than a wrong answer. A
+        // gradient fill cannot be a RectShape, so the mock's primary button is a
+        // tessellated mesh, and `collect` used to drop every Shape::Mesh on the floor.
+        // The consequence was silent and total: a gradient button could sit half
+        // outside the window and every layout law would report the page clean.
+        let mut texts = Vec::new();
+        let mut rects = Vec::new();
+
+        let mut mesh = egui::Mesh::default();
+        let area = Rect::from_min_max(Pos2::new(40.0, 60.0), Pos2::new(240.0, 100.0));
+        mesh.add_colored_rect(area, design_tokens::BUTTON_PRIMARY_TOP);
+        collect(&egui::Shape::Mesh(mesh.into()), Rect::EVERYTHING, &mut texts, &mut rects);
+
+        assert_eq!(rects.len(), 1, "a painted mesh must arrive as one rectangle");
+        assert_eq!(rects[0].rect, area, "the mesh's bounds must be its rectangle");
+        assert_eq!(
+            rects[0].fill,
+            design_tokens::BUTTON_PRIMARY_TOP,
+            "the fill must be the top-left vertex's colour, so a vertical gradient \
+             reports the token it was built from rather than an averaged shade that \
+             matches no token and drops out of every fill-keyed check"
+        );
+
+        // A textured mesh is a glyph run, which Shape::Text already reports with a
+        // better rectangle. Counting it here would double-count every string.
+        // Built with UVs rather than `add_colored_rect`, which asserts the mesh has no
+        // texture assigned - a textured mesh is exactly what is under test here.
+        let mut glyphs = egui::Mesh::with_texture(egui::TextureId::Managed(1));
+        glyphs.add_rect_with_uv(
+            area,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            design_tokens::TEXT,
+        );
+        let mut more = Vec::new();
+        collect(&egui::Shape::Mesh(glyphs.into()), Rect::EVERYTHING, &mut texts, &mut more);
+        assert!(more.is_empty(), "a textured mesh is text, not a painted surface");
+
+        // A fully transparent mesh paints nothing, exactly as a transparent RectShape
+        // paints nothing, and must not be flagged as content with no breathing room.
+        let mut invisible = egui::Mesh::default();
+        invisible.add_colored_rect(area, Color32::TRANSPARENT);
+        let mut none = Vec::new();
+        collect(&egui::Shape::Mesh(invisible.into()), Rect::EVERYTHING, &mut texts, &mut none);
+        assert!(none.is_empty(), "a transparent mesh paints nothing");
+    }
+
     /// Heights tall enough to draw a scrolling page's whole content in one frame.
     ///
     /// **A scrolling page checked at window height is two thirds unchecked**, and the
@@ -774,31 +1019,41 @@ mod tests {
 
     #[test]
     fn clicking_a_rail_entry_actually_changes_the_page() {
-        // The nav rows start below the 66pt wordmark and are 46pt tall, so the second
-        // row's centre is about y=143 and the first about y=97. Both are inside the
-        // collapsed rail's 56pt width.
+        // Derived from the rail's own geometry constants rather than hardcoded, per
+        // this crate's own trap entry on the subject: a nav row's centre is the
+        // wordmark height plus half a row height into its own slot, so the first
+        // row's centre is `WORDMARK_HEIGHT + NAV_ROW_HEIGHT/2` and the second is a
+        // full row further down. Both x=28 lands inside the icon column at every
+        // rail width this crate supports (collapsed is the narrowest).
+        use crate::run_app_shell::{NAV_ROW_HEIGHT, WORDMARK_HEIGHT};
         let size = Vec2::new(1440.0, 920.0);
-        let landed = click_and_report_page("lane", Pos2::new(28.0, 97.0), size);
+        let first_row_centre = WORDMARK_HEIGHT + NAV_ROW_HEIGHT * 0.5;
+        let second_row_centre = WORDMARK_HEIGHT + NAV_ROW_HEIGHT * 1.5;
+
+        let landed = click_and_report_page("lane", Pos2::new(28.0, first_row_centre), size);
         assert_eq!(landed, "research", "clicking the first rail entry did not open the research page");
 
-        let back = click_and_report_page("research", Pos2::new(28.0, 143.0), size);
+        let back = click_and_report_page("research", Pos2::new(28.0, second_row_centre), size);
         assert_eq!(back, "lane", "clicking the second rail entry did not open the lane");
     }
 
     #[test]
     fn clicking_pause_and_the_speed_buttons_reaches_the_lane() {
-        // The controls sit on the last row of the cockpit. Coordinates come from the
-        // layout report rather than from guesswork: Pause at x=88..122, the speed
-        // buttons at 141, 170 and 199, all on y=874.
+        // The transport row moved when the shared button and speed-selector
+        // components replaced three bare `ui.button`/`ui.selectable_label` calls, so
+        // these coordinates are re-measured from `--layout-report --page lane` at
+        // 1440x920 rather than carried over from the old widgets' geometry: Pause's
+        // label centres at roughly x=117 y=885, "1x" at x=183, "25x" at x=266, all on
+        // the transport row's own y.
         let size = Vec2::new(1440.0, 920.0);
 
-        let (playing, _) = click_and_report_transport(Pos2::new(100.0, 880.0), size);
+        let (playing, _) = click_and_report_transport(Pos2::new(117.0, 885.0), size);
         assert!(!playing, "clicking Pause did not stop the run");
 
-        let (_, speed) = click_and_report_transport(Pos2::new(146.0, 880.0), size);
+        let (_, speed) = click_and_report_transport(Pos2::new(183.0, 885.0), size);
         assert_eq!(speed, 1.0, "clicking 1x did not change the speed");
 
-        let (_, speed) = click_and_report_transport(Pos2::new(205.0, 880.0), size);
+        let (_, speed) = click_and_report_transport(Pos2::new(266.0, 885.0), size);
         assert_eq!(speed, 25.0, "clicking 25x did not change the speed");
 
         // And a click that lands on nothing leaves the defaults alone.
