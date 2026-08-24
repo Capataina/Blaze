@@ -1,7 +1,7 @@
 //! Attention — nested matmuls around a reduction.
 //!
-//! The architecture the operator-fusion literature names as degrading under
-//! full fusion, and the one that produced this project's headline result: an
+//! The architecture posing a reduce-then-broadcast boundary between two
+//! matmuls, and the one that produced this project's headline result: an
 //! intermediate partition beating BOTH endpoints by 4.2%, reproduced, at 7-17x
 //! the noise band, and bit-identical to the framework's own pick.
 //!

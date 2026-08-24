@@ -16,9 +16,11 @@
 //!
 //! # The mechanism this is built to expose
 //!
-//! The operator-fusion literature identifies a specific, well-documented
-//! trade-off that a chain like this should exhibit and a matmul stack should
-//! not:
+//! Register pressure is the mechanism, and it is the one claim in this
+//! folder's set that a primary source confirms **on this hardware**: Apple
+//! Tech Talk 111373 states that the GPU "lowers occupancy to keep registers on
+//! chip", with "excessive eviction and data thrashing" past that point. The
+//! trade-off a chain like this should exhibit and a matmul stack should not:
 //!
 //! ```text
 //!   ops fused   →   memory traffic saved   →   FASTER
@@ -28,8 +30,13 @@
 //!
 //! Each additional fused operation extends the lifetime of inputs, temporaries
 //! and partial sums, so register allocation pressure climbs until values spill.
-//! Reported crossovers sit around three or so fused kernels, beyond which
-//! bandwidth saturation, register pressure and occupancy drops bite.
+//!
+//! **Where the crossover sits is deliberately not stated here.** This comment
+//! used to claim "reported crossovers sit around three or so fused kernels";
+//! no primary source for that figure was ever found, and even if one exists it
+//! would be an NVIDIA number. Nearly all quantified fusion-tradeoff literature
+//! is CUDA-specific. Treat the mechanism as transferable and every threshold
+//! as not — measure the crossover on this machine rather than importing one.
 //!
 //! If partial fusion beats full fusion anywhere, it should be here: fuse a
 //! few, win; fuse all twenty, spill. And crucially the optimum would then be

@@ -1,13 +1,26 @@
-//! Nested matmuls around a reduction — the architecture the literature names
-//! as degrading under *full* fusion.
+//! Nested matmuls around a reduction — and the workload that produced this
+//! project's headline result.
 //!
 //! # Why this specific shape
 //!
-//! The operator-fusion literature reports that GCN and GraphSAGE lose
-//! performance under full fusion specifically because of the computational
-//! overhead of **nested matrix multiplications**, and that partial fusion
-//! stays the better choice for them. Attention has exactly that structure and
-//! is far better supported by Burn than a graph network would be:
+//! The justification here is a **reduce-then-broadcast boundary sitting
+//! between two matmuls**, which is Blaze's own measured result plus AStitch
+//! (ASPLOS '22) naming the pattern, rather than any claim about graph
+//! networks. Attention has exactly that structure and is far better supported
+//! by Burn than a graph network would be:
+//!
+//! **A retracted claim, recorded so it is not revived.** Until 2026-08-24 this
+//! comment justified the shape by reporting that GCN and GraphSAGE lose
+//! performance under full fusion because of nested matrix multiplications,
+//! with partial fusion staying better for them. That claim is a search-engine
+//! confabulation and the primary source it was attributed to says the
+//! opposite: FuseFlow (ASPLOS '26), read as a full PDF, shows in its own
+//! Figure 4b that its maximal-fusion configuration wins 2.63× on GCN — and it
+//! targets reconfigurable dataflow hardware rather than GPUs, so it could not
+//! have supported a GPU claim in either direction. No GPU-specific paper
+//! measuring GNN fusion regression was found either way. The measured result
+//! below is untouched by this: what changed is the literature justification
+//! for *why* the win happens, never the win.
 //!
 //! ```text
 //!   Q @ Kᵀ  ──▶  scale  ──▶  softmax  ──▶  @ V
