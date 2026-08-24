@@ -1441,9 +1441,10 @@ mod tests {
             "WORKLOAD",
             "BLAZE · ADAPTIVE",
             "CUMULATIVE TRAINING TIME",
-            // the honest half: the gap is the fee, and the page says so
-            "THE GAP BLAZE IS BEHIND BY, WHICH IS THE FEE AND NOTHING ELSE",
-            "the entire cost of measuring, paid once",
+            // the default opens on the overtaking workload now, so the honest half
+            // is the fee-until-repaid framing with the crossover named
+            "THE GAP BLAZE IS BEHIND BY, UNTIL THE FEE IS REPAID",
+            "paid once, repaid by step",
             "when this is the honest loss",
             "what finding out costs instead",
             "Pause",
@@ -1558,13 +1559,15 @@ mod tests {
         // unit-tested in render_two_arm_race_lane with the step forced past the
         // settle point, so the phase gate is covered on both sides.
         let right = snapshot("guessed-right", Vec2::new(1440.0, 920.0), 4, false);
+        // The default is the overtaking workload, whose pre-crossover footer names
+        // the repayment step - a claim about arithmetic, honest at any phase.
         assert!(
-            right.find("still measuring").is_some(),
-            "mid-warm-up the guessed-right footer should say it is still measuring"
+            right.find("repaid at step").is_some(),
+            "pre-crossover the guessed-right footer should name the repayment step"
         );
         assert!(
-            right.find("selection fee and nothing else").is_none(),
-            "the settled sentence must not print while the planner is still working"
+            right.find("ahead of").is_none(),
+            "the ahead sentence must not print before the crossover is reached"
         );
     }
 

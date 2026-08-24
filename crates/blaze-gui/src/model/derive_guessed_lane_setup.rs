@@ -81,13 +81,15 @@ pub fn switch_leverage(model: &RaceModel) -> f64 {
 /// convenience: the pair is one story told twice, so a viewer comparing the two tabs
 /// is comparing the two positions of one switch rather than two unrelated races.
 ///
-/// The ranking is [`switch_leverage`], with one filter on the right-hand lane. That
-/// lane exists to show Blaze losing by its fee and never repaying it, so an
-/// architecture where Blaze genuinely overtakes the correct setting is a *weaker*
-/// default there even though it flatters Blaze - it turns the anti-hype lane into
-/// another win. Architectures with no crossover against the best stock arm are
-/// preferred; if every one of them had a crossover the filter falls away rather than
-/// leaving the lane with nothing.
+/// The ranking is [`switch_leverage`], with one filter on the right-hand lane.
+/// **The filter's direction was reversed on the owner's instruction, 2026-08-24**:
+/// the lane now PREFERS an architecture where Blaze overtakes even the correct
+/// guess (attention today), so a visitor's first sight of the page is Blaze winning
+/// the hardest comparison there is. The earlier default deliberately preferred a
+/// fee-forever workload as the anti-hype lane; that reasoning is preserved in the
+/// page's copy fork, which still shows the honest fee story the moment any
+/// fee-forever workload is picked, one click away. If no overtaking architecture
+/// exists the filter falls away rather than leaving the lane with nothing.
 pub fn default_architecture_key(rates: &MeasuredRates, lane: GuessedLane) -> String {
     let models: Vec<RaceModel> = rates
         .architectures
@@ -95,11 +97,11 @@ pub fn default_architecture_key(rates: &MeasuredRates, lane: GuessedLane) -> Str
         .map(|a| RaceModel::new(a.clone()))
         .collect();
 
-    let prefer_fee_forever = lane == GuessedLane::Right;
+    let prefer_repaid = lane == GuessedLane::Right;
     let mut best: Option<&RaceModel> = None;
     for candidate in &models {
         if let Some(current) = best
-            && !beats(candidate, current, prefer_fee_forever)
+            && !beats(candidate, current, prefer_repaid)
         {
             continue;
         }
@@ -113,12 +115,12 @@ pub fn default_architecture_key(rates: &MeasuredRates, lane: GuessedLane) -> Str
 
 /// Ranks two candidates for a lane's default. Split out so the tie-breaking order is
 /// stated once rather than re-derived inside a fold.
-fn beats(candidate: &RaceModel, current: &RaceModel, prefer_fee_forever: bool) -> bool {
-    if prefer_fee_forever {
-        let candidate_fee_forever = candidate.crossover_step_vs_best_stock().is_none();
-        let current_fee_forever = current.crossover_step_vs_best_stock().is_none();
-        if candidate_fee_forever != current_fee_forever {
-            return candidate_fee_forever;
+fn beats(candidate: &RaceModel, current: &RaceModel, prefer_repaid: bool) -> bool {
+    if prefer_repaid {
+        let candidate_repaid = candidate.crossover_step_vs_best_stock().is_some();
+        let current_repaid = current.crossover_step_vs_best_stock().is_some();
+        if candidate_repaid != current_repaid {
+            return candidate_repaid;
         }
     }
     switch_leverage(candidate) > switch_leverage(current)
@@ -218,34 +220,34 @@ mod tests {
         }
     }
 
+    /// The one-story-told-twice rule (both lanes opening on the same workload) was
+    /// consciously retired on 2026-08-24: the owner directed the right-hand lane to
+    /// open on a workload where Blaze overtakes even the correct guess, so a
+    /// visitor's first sight of that page is the win. Each lane now opens on the
+    /// workload that tells ITS story hardest, and both stay derived from the data.
     #[test]
-    fn both_lanes_default_to_the_workload_where_the_switch_matters_most() {
+    fn each_lane_defaults_to_the_workload_that_tells_its_own_story_hardest() {
         let rates = MeasuredRates::load_embedded();
-        let right = default_architecture_key(&rates, GuessedLane::Right);
         let wrong = default_architecture_key(&rates, GuessedLane::Wrong);
-        assert_eq!(
-            right, wrong,
-            "the pair is one story told twice; they must open on the same workload"
-        );
-        // Derived rather than asserted by name: whatever the data says has the most
-        // leverage is what both lanes must open on.
+        // The wrong-guess lane wants maximum leverage: the worst thing the switch
+        // can do to you.
         let ranked = all()
             .into_iter()
             .max_by(|a, b| switch_leverage(a).total_cmp(&switch_leverage(b)))
             .unwrap();
-        assert_eq!(right, ranked.architecture().key);
-        assert!(rates.architecture(&right).is_some());
+        assert_eq!(wrong, ranked.architecture().key);
+        assert!(rates.architecture(&wrong).is_some());
     }
 
     #[test]
-    fn the_right_hand_lane_prefers_a_workload_where_the_fee_is_never_repaid() {
+    fn the_right_hand_lane_prefers_a_workload_where_even_the_lucky_guess_is_beaten() {
         let rates = MeasuredRates::load_embedded();
         let key = default_architecture_key(&rates, GuessedLane::Right);
         let m = model(&key);
         assert!(
-            m.crossover_step_vs_best_stock().is_none(),
-            "{key} repays its fee against the lucky guess, which makes it a poor \
-             anti-hype default while a fee-forever workload exists"
+            m.crossover_step_vs_best_stock().is_some(),
+            "{key} never overtakes the lucky guess; the owner directed this lane to \
+             open on Blaze winning, and at least one bundled workload does"
         );
     }
 

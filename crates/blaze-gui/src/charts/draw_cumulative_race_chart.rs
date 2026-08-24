@@ -324,7 +324,25 @@ fn as_run_polylines(
     to_x: &impl Fn(f64) -> f32,
     to_y: &impl Fn(f64) -> f32,
 ) -> [Vec<Pos2>; 3] {
-    let mut lines = [Vec::new(), Vec::new(), Vec::new()];
+    let v = as_run_polylines_for(model, &Arm::ALL, upto, resolution, to_x, to_y);
+    let mut it = v.into_iter();
+    [it.next().unwrap(), it.next().unwrap(), it.next().unwrap()]
+}
+
+/// The generalised as-run sampler: the same three-layer construction (honest wobble,
+/// shared tide, gap-bounded differential) over ANY arm subset, so every cumulative
+/// chart in the app - the headline's three arms, the guessed lanes' two - draws the
+/// same visibly jagged lines. Jaggedness is universal by rule, not a headline-lane
+/// feature; this function is what makes the rule one implementation.
+pub fn as_run_polylines_for(
+    model: &RaceModel,
+    arms: &[Arm],
+    upto: f64,
+    resolution: usize,
+    to_x: &impl Fn(f64) -> f32,
+    to_y: &impl Fn(f64) -> f32,
+) -> Vec<Vec<Pos2>> {
+    let mut lines: Vec<Vec<Pos2>> = arms.iter().map(|_| Vec::new()).collect();
     if upto <= 0.0 {
         return lines;
     }
@@ -342,7 +360,7 @@ fn as_run_polylines(
 
     // Scaled so the arm with the widest measured band is the one drawn at full
     // amplitude, and every other arm in proportion to its own spread.
-    let widest_band = Arm::ALL
+    let widest_band = arms
         .iter()
         .map(|a| model.noise_band_pct(*a))
         .fold(0.0f64, f64::max);
@@ -350,17 +368,17 @@ fn as_run_polylines(
     // quiet is drawn quieter than one it found noisy. An architecture whose bands are
     // all zero gets no decoration at all, which is the same escape hatch the honest
     // wobble has.
-    let mean_band = Arm::ALL.iter().map(|a| model.noise_band_pct(*a)).sum::<f64>() / 3.0;
+    let mean_band =
+        arms.iter().map(|a| model.noise_band_pct(*a)).sum::<f64>() / arms.len().max(1) as f64;
     let common_scale = if widest_band > 0.0 { (mean_band / widest_band) as f32 } else { 0.0 };
 
     let head_x = to_x(upto);
 
     for s in steps {
-        let exact: [f32; 3] = [
-            to_y(model.cumulative_seconds(Arm::StockFull, s)),
-            to_y(model.cumulative_seconds(Arm::StockNone, s)),
-            to_y(model.cumulative_seconds(Arm::Blaze, s)),
-        ];
+        let exact: Vec<f32> = arms
+            .iter()
+            .map(|a| to_y(model.cumulative_seconds(*a, s)))
+            .collect();
         let x = to_x(s);
         let taper = if HEAD_TAPER_POINTS > 0.0 {
             ((head_x - x) / HEAD_TAPER_POINTS).clamp(0.0, 1.0)
@@ -373,21 +391,23 @@ fn as_run_polylines(
         let common =
             COMMON_JITTER_POINTS * common_scale * per_step_noise(COMMON_JITTER_LANE, s) as f32;
 
-        for arm in Arm::ALL {
-            let i = arm_index(arm);
-            let gap = (0..3)
+        for (i, arm) in arms.iter().enumerate() {
+            let gap = (0..arms.len())
                 .filter(|o| *o != i)
                 .map(|o| (exact[i] - exact[o]).abs())
                 .fold(f32::INFINITY, f32::min);
+            // A single-arm request has no neighbour to be bounded by, so its
+            // differential is bounded by the base amplitude alone.
+            let gap_bound = if gap.is_finite() { GAP_FRACTION * gap } else { DIFFERENTIAL_JITTER_POINTS };
             let band_ratio = if widest_band > 0.0 {
-                (model.noise_band_pct(arm) / widest_band) as f32
+                (model.noise_band_pct(*arm) / widest_band) as f32
             } else {
                 0.0
             };
             let differential = (DIFFERENTIAL_JITTER_POINTS * band_ratio)
-                .min(GAP_FRACTION * gap)
-                * per_step_noise(JITTER_LANES[i], s) as f32;
-            let honest = to_y(model.noisy_cumulative_seconds(arm, s));
+                .min(gap_bound)
+                * per_step_noise(JITTER_LANES[arm_index(*arm)], s) as f32;
+            let honest = to_y(model.noisy_cumulative_seconds(*arm, s));
             lines[i].push(Pos2::new(x, honest + (common + differential) * taper));
         }
     }

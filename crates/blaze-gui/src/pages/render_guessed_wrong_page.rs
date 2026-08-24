@@ -57,12 +57,16 @@ mod tests {
     }
 
     #[test]
-    fn both_guessed_lanes_open_on_the_same_workload_in_opposite_positions() {
+    fn each_lane_opens_on_its_own_stock_arm_of_its_own_story() {
+        // The same-workload pairing was retired 2026-08-24 by owner direction: the
+        // right lane opens on the overtaking workload, the wrong lane on maximum
+        // leverage. What must still hold: each lane races the stock arm its own
+        // story needs - the correct setting on the right, the wrong one on the left.
         let rates = MeasuredRates::load_embedded();
         let right = render_guessed_right_page::initial_state(&rates);
         let wrong = initial_state(&rates);
-        assert_eq!(right.arch_key, wrong.arch_key);
-        assert_ne!(right.stock_arm(), wrong.stock_arm());
+        assert_eq!(right.stock_arm(), right.model().best_stock_arm());
+        assert_ne!(wrong.stock_arm(), wrong.model().best_stock_arm());
     }
 
     /// The claim the page is built to make, on the page's own opening state: the gap

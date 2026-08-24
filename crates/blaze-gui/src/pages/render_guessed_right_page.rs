@@ -53,29 +53,44 @@ mod tests {
         assert_eq!(state.stock_arm(), state.model().best_stock_arm());
     }
 
-    /// The claim the page is built to make, checked against the page's own opening
-    /// state rather than against the derivation in the abstract: the gap a viewer
-    /// watches settle IS the selection fee, to the last significant figure.
+    /// The default opens on the OVERTAKING branch now (owner instruction,
+    /// 2026-08-24): the gap dives to the fee and then crosses zero at the predicted
+    /// step, because the winning plan beats even the correct guess. The fee-forever
+    /// flat-gap claim is still checked, on a fee-forever workload reached through
+    /// the picker, so both copy branches stay pinned.
     #[test]
-    fn the_gap_the_page_draws_settles_onto_exactly_the_selection_fee() {
+    fn the_default_gap_crosses_zero_and_a_fee_forever_pick_settles_onto_the_fee() {
         let rates = MeasuredRates::load_embedded();
         let state = initial_state(&rates);
         let model = state.model();
-        let GuessedRightOutcome::FeeForever { fee_seconds } = guessed_right_outcome(model) else {
-            panic!("the derived default for this lane must be a fee-forever workload");
+        let GuessedRightOutcome::Repaid { crossover_step, .. } = guessed_right_outcome(model)
+        else {
+            panic!("the derived default must be a workload where Blaze overtakes the lucky guess");
         };
-        let settle = model.architecture().blaze.settle_step as f64;
+        // Behind before the crossover, ahead after it.
+        assert!(gap_seconds(model, state.stock_arm(), crossover_step * 0.5) < 0.0);
+        assert!(gap_seconds(model, state.stock_arm(), crossover_step * 3.0) > 0.0);
+
+        // The honest-loss branch, on a workload that genuinely never repays.
+        let fee_forever = rates
+            .architectures
+            .iter()
+            .map(|a| crate::model::simulate_race_from_measured_rates::RaceModel::new(a.clone()))
+            .find(|m| m.crossover_step_vs_best_stock().is_none())
+            .expect("at least one bundled workload never repays its fee");
+        let fee = fee_forever.selection_fee_seconds_vs(fee_forever.best_stock_arm());
+        let settle = fee_forever.architecture().blaze.settle_step as f64;
         for step in [settle, settle + 10.0, 2_000.0, 200_000.0] {
-            let gap = gap_seconds(model, state.stock_arm(), step);
+            let gap = gap_seconds(&fee_forever, fee_forever.best_stock_arm(), step);
             assert!(
-                (gap + fee_seconds).abs() < 1e-9,
-                "at step {step} the drawn gap is {gap}, not the fee {fee_seconds}"
+                (gap + fee).abs() < 1e-9,
+                "at step {step} the fee-forever gap is {gap}, not the fee {fee}"
             );
         }
-        // And Blaze's settled rate matches rather than beats it, which is the reason
-        // the gap can be flat at all.
         assert!(
-            (model.rate_ms(Arm::Blaze) - model.rate_ms(state.stock_arm())).abs() < 1e-9,
+            (fee_forever.rate_ms(Arm::Blaze) - fee_forever.rate_ms(fee_forever.best_stock_arm()))
+                .abs()
+                < 1e-9,
             "a fee-forever lane requires the settled rate to match the correct setting"
         );
     }

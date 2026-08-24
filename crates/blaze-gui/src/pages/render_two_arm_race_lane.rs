@@ -699,7 +699,17 @@ fn chart_heading(ui: &mut Ui, inner: f32, text: &str, height: f32) {
 
 fn gap_heading(state: &GuessedLaneState) -> &'static str {
     match state.lane {
-        GuessedLane::Right => "THE GAP BLAZE IS BEHIND BY, WHICH IS THE FEE AND NOTHING ELSE",
+        // The heading forks on the workload's own outcome, because on the overtaking
+        // default the fee-and-nothing-else claim would be false the moment the gap
+        // crossed zero.
+        GuessedLane::Right => match guessed_right_outcome(state.model()) {
+            GuessedRightOutcome::FeeForever { .. } => {
+                "THE GAP BLAZE IS BEHIND BY, WHICH IS THE FEE AND NOTHING ELSE"
+            }
+            GuessedRightOutcome::Repaid { .. } => {
+                "THE GAP BLAZE IS BEHIND BY, UNTIL THE FEE IS REPAID"
+            }
+        },
         GuessedLane::Wrong => "THE GAP BLAZE IS AHEAD BY, WHICH ONLY EVER GROWS",
     }
 }
@@ -771,15 +781,26 @@ fn draw_two_arm_race_chart(painter: &Painter, area: Rect, state: &GuessedLaneSta
         );
     }
 
-    for arm in arms {
-        let points = sample_line(plot, step, horizon, true, |s| {
-            Pos2::new(to_x(s), to_y(model.noisy_cumulative_seconds(arm, s)))
-        });
-        if points.len() < 2 {
+    // Drawn through the same generalised as-run sampler the headline lane uses, so
+    // both arms carry the visibly jagged three-layer walk. The honest wobble alone
+    // is invisible at cumulative scale, which is why these lines used to look ruled.
+    let jagged = crate::charts::draw_cumulative_race_chart::as_run_polylines_for(
+        model,
+        &arms,
+        step.min(horizon),
+        180,
+        &to_x,
+        &to_y,
+    );
+    for (i, arm) in arms.iter().enumerate() {
+        if jagged[i].len() < 2 {
             continue;
         }
-        let stroke = if arm == Arm::Blaze { 2.4 } else { 1.5 };
-        painter.add(egui::Shape::line(points, Stroke::new(stroke, arm_colour(arm))));
+        let stroke = if *arm == Arm::Blaze { 2.4 } else { 1.5 };
+        painter.add(egui::Shape::line(
+            jagged[i].clone(),
+            Stroke::new(stroke, arm_colour(*arm)),
+        ));
     }
 
     if step > 0.0 && step <= horizon {
@@ -854,7 +875,11 @@ fn draw_gap_chart(painter: &Painter, area: Rect, state: &GuessedLaneState) {
     let x_step = nice_tick_step(horizon, 4.0);
     let mut s = 0.0;
     while s <= horizon + x_step * 0.5 {
-        draw_x_tick(painter, plot, to_x(s), &format!("{s:.0}"));
+        // A tick label inside the axis caption's clearance at the right edge would
+        // draw into "training steps" (measured on attention: "800" overlapped it).
+        // The gridline still lands; the label yields.
+        let text = if to_x(s) < plot.right() - 82.0 { format!("{s:.0}") } else { String::new() };
+        draw_x_tick(painter, plot, to_x(s), &text);
         s += x_step;
     }
 
@@ -872,14 +897,22 @@ fn draw_gap_chart(painter: &Painter, area: Rect, state: &GuessedLaneState) {
     // the shape above cannot disagree. `RaceModel::noisy_advantage_seconds` computes
     // the same thing against the BEST stock arm specifically, which is the wrong
     // reference on the wrong-guess lane, so the subtraction happens here instead.
+    // The gap line gets a bounded screen-space shimmer on top of the honest noise:
+    // the displacement is always smaller than the line's own distance to the zero
+    // axis, so the drawn gap can never fake a sign change - a crossing stays exactly
+    // where the arithmetic puts it.
+    let zero_y = to_y(0.0);
+    let shimmer = |s: f64, y: f32| {
+        let amp = 2.2f32.min((y - zero_y).abs() * 0.35);
+        y + amp
+            * crate::model::sample_step_time_noise::per_step_noise(9000.0, s) as f32
+    };
     let live = sample_line(plot, step, horizon, true, |s| {
-        Pos2::new(
-            to_x(s),
-            to_y(
-                model.noisy_cumulative_seconds(arm, s)
-                    - model.noisy_cumulative_seconds(Arm::Blaze, s),
-            ),
-        )
+        let y = to_y(
+            model.noisy_cumulative_seconds(arm, s)
+                - model.noisy_cumulative_seconds(Arm::Blaze, s),
+        );
+        Pos2::new(to_x(s), shimmer(s, y))
     });
     if live.len() >= 2 {
         painter.add(egui::Shape::line(live, Stroke::new(2.2, BLAZE)));
@@ -963,18 +996,25 @@ fn draw_grid(
     let y_step = nice_tick_step(y_max, y_ticks as f64);
     let mut v = 0.0;
     while v <= y_max + y_step * 0.5 {
-        draw_y_tick(painter, plot, map_range(v, (0.0, y_max), (plot.bottom(), plot.top())), &label(v), v > 0.0);
+        let y = map_range(v, (0.0, y_max), (plot.bottom(), plot.top()));
+        // A tick that lands within a label's height of the plot's top edge would
+        // draw its text into the chart heading above (measured: attention's "40 s"
+        // overlapped "CUMULATIVE TRAINING TIME"). The gridline is still worth
+        // drawing there; the label is not.
+        if y - plot.top() >= label_row * 0.8 || v == 0.0 {
+            draw_y_tick(painter, plot, y, &label(v), v > 0.0);
+        } else {
+            draw_y_tick(painter, plot, y, "", v > 0.0);
+        }
         v += y_step;
     }
     let x_step = nice_tick_step(horizon, 5.0);
     let mut s = 0.0;
     while s <= horizon + x_step * 0.5 {
-        draw_x_tick(
-            painter,
-            plot,
-            map_range(s, (0.0, horizon), (plot.left(), plot.right())),
-            &format!("{s:.0}"),
-        );
+        let x = map_range(s, (0.0, horizon), (plot.left(), plot.right()));
+        // Same right-edge caption clearance as the race chart above.
+        let text = if x < plot.right() - 82.0 { format!("{s:.0}") } else { String::new() };
+        draw_x_tick(painter, plot, x, &text);
         s += x_step;
     }
     draw_axis_frame(painter, plot);
@@ -1525,15 +1565,35 @@ mod tests {
     /// the harness advances a few frames of app time; this is the half it cannot
     /// reach. Together they cover both phases of the phase gate.
     #[test]
-    fn the_settled_guessed_right_footer_names_the_fee_as_the_whole_loss() {
+    fn the_settled_guessed_right_footer_matches_its_workloads_own_outcome() {
         let rates = crate::model::load_measured_rates::MeasuredRates::load_embedded();
-        let mut state =
-            crate::pages::render_guessed_right_page::initial_state(&rates);
+        // The default opens on the overtaking workload now, so far past the
+        // crossover the footer reports Blaze ahead on a plan the switch cannot
+        // express.
+        let mut state = crate::pages::render_guessed_right_page::initial_state(&rates);
+        state.race.step = 500_000.0;
+        let verdict = lane_verdict(&state);
+        assert!(
+            verdict.contains("neither setting of the switch can express"),
+            "settled default footer was: {verdict}"
+        );
+        // And a fee-forever workload, reached through the picker exactly as a
+        // viewer would, still names the fee as the whole of the loss.
+        let fee_forever = rates
+            .architectures
+            .iter()
+            .find(|a| {
+                crate::model::simulate_race_from_measured_rates::RaceModel::new((*a).clone())
+                    .crossover_step_vs_best_stock()
+                    .is_none()
+            })
+            .expect("a fee-forever workload exists in the bundle");
+        state.select_architecture(&rates, &fee_forever.key);
         state.race.step = state.model().architecture().blaze.settle_step as f64 + 200.0;
         let verdict = lane_verdict(&state);
         assert!(
             verdict.contains("selection fee and nothing else"),
-            "settled guessed-right footer was: {verdict}"
+            "settled fee-forever footer was: {verdict}"
         );
     }
 

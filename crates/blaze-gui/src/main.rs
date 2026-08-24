@@ -338,12 +338,9 @@ mod tests {
             let key = architecture_for_lane(lane).expect("lane must map");
             assert!(rates.architecture(&key).is_some(), "lane {lane} maps to missing {key}");
         }
-        // The two guessed lanes are one story told twice, so they must agree about
-        // the workload. The window derives the same pair through the same function.
-        assert_eq!(
-            architecture_for_lane("guessed-right"),
-            architecture_for_lane("guessed-wrong")
-        );
+        // The lanes open on different workloads by design since 2026-08-24: each
+        // tells its own story hardest (the right lane opens on the overtaking
+        // architecture, the wrong lane on maximum leverage). Both stay derived.
         assert!(architecture_for_lane("nonsense").is_none());
     }
 
