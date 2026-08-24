@@ -6,6 +6,10 @@ The rig that answered the v1 gate, and then survived it. It was written as a thr
 
 The measurement protocol is still the one thing that must not drift, because numbers taken under a different protocol cannot be compared with numbers taken under this one. **It no longer lives here.** It is `blaze-core/src/measure_candidate_plans.rs` (how a sample is taken) and `blaze-core/src/summarise_timing_samples.rs` (what a set of samples means).
 
+**Since 2026-08-24 the crate carries a second, differently-shaped thing: `src/training/`, the project's first backward pass.** Everything under `networks/` is a fusion *topology* — a forward graph on random weights, chosen for the fusion problem it poses, with no loss, no gradients and no optimiser. The training tree is three models that actually train, on real datasets, with cross-entropy, real gradients and a real Adam step. It is shared **by source** with `blaze-baseline` exactly as `networks/` is, and its loop is deliberately ordinary: nothing in it applies a candidate, times a plan or interleaves anything. That ordinariness *is* the product claim — the planner has to work inside a loop it does not control, and a loop written to help it would prove nothing about the case this project argues for.
+
+**All the forward-only numbers in this file are forward-only, and that qualifier now has teeth.** It used to read as a caveat about coverage — roughly a third of a training step. The training tree turned it into a statement about the *instrument*: adding a backward pass changes the merge decision set itself, on every architecture measured (see *What autodiff changes* below). Read every cell in the classification table as a property of the forward graph, never of the architecture.
+
 ## The map
 
 ```
@@ -13,13 +17,17 @@ blaze-bench/
 ├─ CLAUDE.md                        this file
 ├─ Cargo.toml                       path deps on vendor/burn-blaze — the PATCHED checkout,
 │                                   not burn-stock. `test-util` on burn-fusion exposes
-│                                   FusionInspector; optional `mnist` feature for the
-│                                   equivalence check, off by default
+│                                   FusionInspector. burn's `dataset` + `vision` are on
+│                                   UNCONDITIONALLY (MNIST, for the training tree), and the
+│                                   feature list must stay IDENTICAL to blaze-baseline's —
+│                                   see the traps. The old opt-in `mnist` feature is GONE
 └─ src/
-   ├─ main.rs                       the four branches and the whole env-var surface. Reads
+   ├─ main.rs                       the branches and the whole env-var surface. Reads
    │                                config and budget from the environment, builds one
    │                                workload, hands it to blaze-core. Also owns `forced`
-   │                                mode, the single fixed-plan arm branch 1 drives
+   │                                mode, the single fixed-plan arm branch 1 drives, and
+   │                                the `--train` dispatch, which is tried BEFORE
+   │                                BLAZE_BRANCH is read at all
    ├─ construct_bench_workloads.rs  turning an architecture choice into something
    │                                blaze-core can drive: one adapter per architecture,
    │                                `WorkloadConfig`, and the fixed WEIGHT_SEED
@@ -27,11 +35,35 @@ blaze-bench/
    │                                `blaze_plan_control`. Applies a candidate, bumps the
    │                                plan generation, runs, syncs, reports what fused
    ├─ render_terminal_output.rs     terminal presentation, treated as a deliverable
-   ├─ comparisons/                  the three benchmark branches — see its own CLAUDE.md
+   ├─ comparisons/                  the FOUR benchmark branches — see its own CLAUDE.md
    │  ├─ CLAUDE.md
    │  ├─ mod.rs
    │  ├─ explore_adaptive_selection.rs
-   │  └─ observe_adaptive_runtime.rs
+   │  ├─ observe_adaptive_runtime.rs
+   │  └─ train_real_workload.rs     branch 4's Blaze half: the observer that engages the
+   │                                planner, watches it decide and drives the equivalence
+   │                                gate. It lives HERE rather than under training/ because
+   │                                it is the one piece the stock arm cannot compile
+   ├─ training/                     the REAL TRAINING WORKLOADS — the project's first
+   │                                backward pass. Shared by source with blaze-baseline,
+   │                                so nothing here may name blaze-core, blaze-burn,
+   │                                burn_fusion or the patch — see its own CLAUDE.md
+   │  ├─ CLAUDE.md                  the folder's memory: the constraint, the three
+   │  │                             workloads, the two-phase run shape, its measurements
+   │  ├─ mod.rs                     the module contract, and run_training_job(), which both
+   │  │                             binaries call with different observers
+   │  ├─ parse_training_arguments.rs the shared flag CLI and the two run shapes
+   │  ├─ load_real_datasets.rs      MNIST via burn's MnistDataset, tiny-Shakespeare from
+   │  │                             data/, and DeterministicSampler — the seeded index
+   │  │                             stream that makes both arms train on the same examples
+   │  ├─ define_real_training_models.rs the three #[derive(Module)] models
+   │  ├─ build_trainable_workloads.rs one training step per architecture, the probe, and
+   │  │                             the two devices — the only file here that touches Burn
+   │  ├─ run_hand_rolled_training_loop.rs the ordinary loop, the two phases, and the
+   │  │                             TrainingObserver seam that keeps the planner out of it
+   │  └─ write_training_trace.rs    JSON Lines, hand-rolled rather than serde, because
+   │                                every dependency added here has to be added to the
+   │                                baseline's separate lockfile identically
    └─ networks/                     the FOURTEEN architectures under test, one subfolder
       │                             each — see its own CLAUDE.md for what each poses,
       │                             which mechanism it targets, and why they share one
@@ -74,6 +106,8 @@ smoke       does this architecture run, and are its outputs numbers? No planner,
             no timing — added 2026-08-24 as the gate a new network passes before
             it is allowed near a measurement
 ```
+
+**Branch 4 is not a sixth value here, and saying otherwise would be a lie of a subtler shape.** The real training mode is reached by the `--train` flag, parsed in `main.rs` *before* `BLAZE_BRANCH` is read at all; with no `--train`, the parser returns `Ok(None)` and every branch above runs exactly as it did. The reason it is a flag rather than an environment variable is that the same invocation has to drive **two binaries** — this crate and `blaze-baseline`, which shares the parser by source rather than by dependency — and a flag list is the surface a person drives by hand while reading a trace. See *Real training workloads* below.
 
 **`smoke` exists because timing does not check correctness.** A forward pass returning nothing but NaN produces a respectable median and a tight band, and every other branch here would report it as healthy. The smoke branch reads the output back to the host, inspects every value, and exits non-zero naming the first offender — which is the only cheap way to tell a new network apart from a broken one. Its wall-clock numbers are not measurements and must never be quoted as such.
 
@@ -187,6 +221,97 @@ The band did **not** tighten when the rounds were more than doubled — 0.31% �
 
 **The run carries its own validity check, and it is worth restating because the script does not perform it.** Within *each* binary separately, the forced `none` plan sat 3.4% above the forced `full` plan, matching attention's independently known +3.53% fused-versus-unfused gap. Had the two forced plans been indistinguishable inside one binary, the configuration would not have bound and the whole comparison would have been void while still printing a respectable overhead number. Check that column before reading the overhead column.
 
+## Real training workloads — branch 4, and what a backward pass changed
+
+Three models that actually train, added 2026-08-24. Each is the trainable counterpart of a cell this project already classified forward-only, so the categories stay comparable rather than starting from nothing:
+
+```
+arch       dataset             shape                              mirrors the cell
+─────────────────────────────────────────────────────────────────────────────────
+cnn        MNIST 28×28         batch 64 · 32 channels · depth 2   FULL fusion
+mlp        MNIST flattened     batch 256 · width 1025 · depth 8   NO fusion
+                                 · expansion 4                     (ALIGNMENT, not
+                                                                    oddness)
+attention  tiny-Shakespeare    batch 8 · seq 256 · dim 256        INTERMEDIATE — the
+             65-char vocab       · 4 blocks · CAUSAL mask          only interior optimum
+```
+
+Two honest divergences from the forward-only cells, both deliberate and both recorded in `define_real_training_models.rs`:
+
+- **The CNN's depth is 2, not the bench cell's 3.** Pooling halves each spatial dimension and MNIST is 28×28 against the cell's 64×64, so a third block would pool a 7×7 feature map.
+- **The language model's attention is causal and the bench's is not.** A next-character objective over bidirectional attention lets position *i* read its own target, so the loss would collapse toward zero and "a real gradient step is happening" would become trivially, falsely passable. The mask is an additive `[batch, seq, seq]` tensor, which makes this graph a **slight superset** of `networks/attention/` — one extra elementwise add per block. Any comparison between the two carries that caveat; they are not the same graph.
+
+**Width 1025 is not a typo and must not be rounded.** The residual MLP refuses fusion at 1025 and wants it at 1024, on alignment rather than oddness. A rounder width silently moves the model into the full-fusion category and nothing would report that it had happened.
+
+### What autodiff changes — the finding that reframes everything forward-only
+
+Merge boundaries discovered on the same architectures, forward-only against a real training step:
+
+```
+                forward-only    under autodiff
+cnn                        0              16     the merge axis was EMPTY and is not
+mlp                        5              51
+attention                5–8              99
+```
+
+The CNN row is the sharp one. Every claim in this file that Burn "accepts zero block merges on a convolutional graph" was a property of the *forward instrument*, not of the architecture: the backward pass alone puts sixteen decisions on an axis previously described as structurally empty. Nothing in the classification table is wrong — it was measured honestly under the protocol it names — but every one of its cells is now explicitly forward-only, and none of them can be quoted as a statement about training.
+
+### The headline is negative, and it is the most important thing in this section
+
+**On a real training step the planner keeps Burn's own plan on all three architectures.** Neither of the project's two forward-only wins reproduces: attention's −4.22% intermediate does not, and mlp@1025's −19% no-fusion does not. The plan space grew by an order of magnitude in every case and the planner still found nothing it could prove better.
+
+One consequence follows immediately and should not be softened: **the task-27 equivalence gate has never fired under autodiff.** It is built, wired and driven by `comparisons/train_real_workload.rs`, and a planner that keeps the reference plan has nothing to verify — the observer reports this as *"not exercised — the planner never settled on a plan of its own"*, phrased so that "not checked" and "checked and fine" cannot be read as the same thing. The gate's forward-only exercise on the bench is evidence about the bench.
+
+### The crate's own numbers, with their provenance
+
+Apple M5, macOS 26.5.2, Burn `0.22.0-pre.2` @ `2c06be35` + `patches/burn.patch`, 2026-08-24. Blaze arm, 10-second measurement window:
+
+```
+arch       settles at   fee       settled rate    accuracy
+cnn         step 190    3.94 s    12.58 ms/step   93.8% at 978 steps
+mlp         step 547   76.6 s    108.1  ms/step   99.6% at 627 steps
+attention   step 997   67.1 s     32.50 ms/step   —  (bits per character)
+```
+
+The smoke, 9/9 configurations, 30 steps each, ~51 s total. Loss falls on all three and is **identical across all three arms** — cnn 2.3197 → 2.2182, mlp 2.3512 → 0.3230, attention 4.1693 → 3.7835 over 20 steps. That identity is not a nice property, it is the *evidence the shared-by-source arrangement runs one program twice*: two binaries compiled against two different Burns, drawing the same batches from the same seeded sampler, producing the same trajectory. On the MLP and the language model it is identical to all six decimal places the trace records; on the CNN the two arms sharing a fusion plan agree exactly while `stock_none` differs in the seventh significant figure (`2.319740` against `2.319741`), which is the f32 accumulation-order signature of running unfused and the same ~1e-7 relative difference already recorded for the unfused endpoint. Identical where the plan is identical, machine epsilon apart where it is not. A divergence larger than that would mean the arms had stopped being comparable, and it would not otherwise announce itself.
+
+**Every per-step figure a smoke run prints is indicative only.** The first several steps of any run pay kernel compilation and autotune, no arm is warmed, and no arm has settled. They exist to size the real runs. The trace records `smoke`, and the driver prints the caveat, precisely because a number in a file gets quoted by the first reader who finds it.
+
+Anything that compares arms or makes a product claim belongs to the root `CLAUDE.md`, which owns it. **`src/training/CLAUDE.md` is the folder's own memory and owns the fuller set** — the fee ranges across repeats, the per-architecture run shapes, the trace's line kinds, and the hypotheses for why the forward-only wins do not reproduce. What is here is the crate-level summary; open that file before changing anything inside the tree.
+
+### Driving it
+
+The flag CLI is shared by source with `blaze-baseline`, so both binaries take exactly these:
+
+| Flag | Default | What it does |
+|---|---|---|
+| `--train <arch>` | — | `cnn`\|`conv`\|`convolutional`, `mlp`\|`mlp1025`\|`residual`, `attention`\|`attn`\|`lm`. **Its absence is what keeps every other branch untouched** — no `--train`, no training mode |
+| `--steps N` | — | run exactly N steps, no phases. Ad-hoc, and what `--smoke` uses |
+| `--window-seconds S` | 60 | the protocol shape: phase A until the arm's own condition, then S seconds of settled training. Mutually exclusive with `--steps`, and the parser rejects both together rather than honouring one silently |
+| `--smoke` | off | 30 steps, and marks the run as a smoke in the trace. Thirty rather than five, because a five-step mean is a measurement of the compiler |
+| `--trace <path>` | none | JSON Lines, written as the run happens: header, events, per-step lines, summary |
+| `--arm <label>` | `unlabelled` | recorded verbatim. The binary knows whether it is patched or stock; it cannot know which fusion setting `burn.toml` put stock Burn on, so the driver states it |
+| `--repeat N` | 1 | a label for the trace, not a loop |
+| `--lr` / `--seed` / `--data-dir` | 1e-4 / `0xB1A2E_5EED` / `data` | learning rate, sampler seed, tiny-Shakespeare's directory |
+
+Unknown arguments are **ignored rather than rejected**, because both binaries are also environment-driven and are launched by scripts that pass their own things.
+
+`../../scripts/run-real-workloads.sh` is the outer loop and owns everything the binaries cannot: `--fetch-only` verifies the datasets and stops, `--smoke` builds both arms and runs all nine configurations briefly, `--full` runs the 27-run protocol — 3 architectures × 3 arms × 3 repeats, with **arm order rotated between repeats** so no arm systematically occupies the coolest slot. It snapshots and restores `burn.toml` byte-for-byte, and unlike the three older drivers it **does** build both arms rather than assuming a build.
+
+### The two phases, and why the fee is timed rather than discarded
+
+```
+total(N) = fee  +  settled_rate × N
+           ^^^     ^^^^^^^^^^^^
+           once    every step, forever
+```
+
+**Phase A is the fee and is timed in full.** On the Blaze arm it runs until the planner reaches `Settled` with its verdict in; discovery, sampling under suboptimal candidates and the switches themselves are all selection's real cost, and a measurement that discarded any of it would report the flattering number. On a stock arm there is nothing to settle, so phase A is an *untimed* warm-up ending when step time stabilises. It gives up at 4,000 steps or 240 seconds, whichever comes first, and says so — a capped fee is reported as a lower bound rather than as a fee.
+
+The stock arm's stability rule is **borrowed rather than invented**: the mean of the last eight step intervals against the eight before them, within 10%, which is the same rule `blaze-burn`'s planner uses to leave its own warming state. Two arms deciding "warm" by different rules would not be comparing the same kind of span.
+
+**Phase B is the measurement window**, with every step's duration recorded at full resolution rather than summarised, because a mean cannot be un-averaged and the forecast's uncertainty envelope is the measured wobble. Readback is every 200 steps inside the window against every 10 outside it — a readback is a device round trip inside the timed region — and every step line carries `readback`, so the paying steps are excludable rather than invisible.
+
 ## Traps, every one of which actually bit
 
 - **Timing a dispatch measures the enqueue, not the work.** This one has now bitten twice, one layer apart. First as the original rule: closing a timer without a device sync times how fast Rust enqueues. Then again in the runtime planner, which timed intervals between *dispatched strategies* — also asynchronous, so the quantity simply was not in the data and no sample count could recover it. The hook moved to `FusionBackend::sync`, which blocks until the device is finished and is the closest thing Burn has to a step boundary (`a524711`).
@@ -199,11 +324,18 @@ The band did **not** tighten when the rounds were more than doubled — 0.31% �
 - **The shell redirect opens before the script's `mkdir` runs.** A driver script that creates its own output directory still fails if you redirect into that directory on the same command line.
 - **A boundary id is a stream position, not a place in the model — and the counter restarts every segment.** "b2" in one architecture and "b2" in another are the same integer and usually the same *kind* of decision (the Linear bias-add epilogue), but they are not the same graph location, and within a single graph one id can name different operations in different segments. Never attribute a mechanism from a cut id alone; dump the op stream and look. The section above shows the one-command way to do it, untimed.
 - **An arm-asymmetric noise band is contention, not a workload property.** One arm at a double-digit band while its siblings in the *same run* sit under 1% means something else was on the machine, and it is worth re-running before it is worth re-designing. `qk`'s baseline arm went from a 29.68% band to 0.27% on a quiet machine with no protocol change; a full session was nearly spent on autotune and warm-up hypotheses that the re-run excluded for free.
+- **A burn feature present on one arm only does not present as a compile error — it presents as patch overhead.** Both manifests now carry `dataset` and `vision`, and the lists must stay identical. Same failure family as the `PASSES_PER_ITERATION` mismatch: the two binaries still build, still run, still print plausible numbers, and are no longer the same program. The old opt-in `mnist` feature was deleted in the same change rather than kept as a switch, because nothing ever read `cfg(feature = "mnist")` and a capability behind a flag nobody remembers to pass is off in every run that matters.
+- **Nothing under `training/` may name `blaze-core`, `blaze-burn`, `burn_fusion` or the patch.** The whole tree is compiled into `blaze-baseline` against *pristine* Burn, which has none of them, so a single such reference breaks a build in a crate outside the workspace that `cargo build` at the root does not touch. The planner reaches the loop only through `TrainingObserver`; the Blaze half lives in `comparisons/train_real_workload.rs`, which the stock arm never compiles.
+- **`device.autodiff()` panics if called twice.** Autodiff in this Burn revision is a property of the device rather than a type parameter, so `build_trainable_workloads::build` derives the training device exactly once and hands it out — no caller is in a position to double-call it. The verification probe deliberately runs `model.valid()` on the *inner* device against inputs built on the plain one: a gradient graph for a frozen forward pass would be waste, and extra dispatches next to the tally that decides whether two plans were observed to execute differently.
+- **The probe's determinism is what stops the equivalence gate accusing the planner of something it never did.** `verify_settled_choice` runs the probe twice and attributes any difference to the fusion plan, so the probe holds a fixed batch uploaded once and runs models with no dropout and no stochastic layer. Its indices also come from a **separate sampler stream**, salted off the run's seed, so whether verification ever fires cannot change which examples training sees — sharing one stream would make the two arms diverge at exactly the moment the comparison is about.
+- **MNIST's loader panics rather than erroring, and its cache has no checksum.** `MnistDataset::train()` returns `Self` with no error channel, so a cold cache with no network is a panic; and the cache gate is existence-only, so an interrupted first download leaves a truncated file that passes forever and panics inside the header read on every later run — permanently poisoning `~/Library/Caches/burn-dataset/mnist`. **The crate does not check this; `scripts/run-real-workloads.sh` does**, by verifying the four files' exact byte counts before any binary starts, and removing and refetching anything that fails. Fetching inside the binary would also have put network I/O and a progress bar inside a timed region, which this project has already been bitten by once.
 - **Sizing a workload down to afford a sweep can push it under the resolution floor.** The lnseam occupancy sweep shrank its cells 16× to make five widths affordable and landed them at 70–160 ms, which is above the ~50 ms floor and still resolved only one cell of five once the machine got busy. Cost and resolution trade against each other directly, and the trade has to be made against the *effect size being hunted*, not against the floor.
 
 ## Current state — 2026-08-24
 
 Version 0.2.2. Builds and runs on Apple M5 / Metal against `vendor/burn-blaze` (Burn `0.22.0-pre.2` @ `2c06be35` + the Blaze patch). **Fourteen architectures, twelve classified** — `gemm_epilogue` is unclassifiable at both shapes tried and `shared_trunk` has never been timed; every other cell is in the table below.
+
+**The crate gained a backward pass on 2026-08-24.** `src/training/` and `comparisons/train_real_workload.rs` are new and uncommitted at the time of writing; branch 4 runs, its smoke passes 9/9, and its verdict is negative — the planner keeps Burn's own plan on all three real training workloads. That is the single most consequential thing this file now says, and the section above owns it.
 
 All five branches run. Branch 3 is the rig-local validation that matters: driving `blaze-core` across the four architectures, **all four of v1's hand-measured conclusions reproduce through the planner** (`979e021`) — which is simultaneously evidence the planner works and evidence the hand runs were right, since a disagreement would have implicated one of them.
 
@@ -220,6 +352,8 @@ All five branches run. Branch 3 is the rig-local validation that matters: drivin
 Taken 2026-08-24 in one sweep, so the cells are comparable with each other rather than assembled from sessions months apart.
 
 **Provenance, common to every row.** Apple M5, macOS 26.5.2, rustc 1.96.0. Burn `0.22.0-pre.2` @ `2c06be35` + `patches/burn.patch`. `CUBECL_AUTOTUNE_LEVEL` unset (default bucketing). Instrument `BLAZE_BRANCH=single` — blaze-core's protocol in-process: cut points discovered by instrumenting a real run, the confirm gate proving each candidate genuinely differs before anything is timed, an equivalence fingerprint on every candidate, then 3 interleaved rounds with warm-up and sample counts derived per workload from a pilot. Band is **half the p5–p95 spread**, never min/max. *Fusion worth* is the unfused endpoint against Burn's own pick, so a positive number means refusing to fuse costs that much.
+
+**Every cell below is FORWARD-ONLY, and that is now a scope statement rather than a coverage caveat.** These are properties of the forward graph on random weights, not of the architecture. A real training step changes the merge decision set itself — cnn 0 → 16 boundaries, mlp 5 → 51, attention 5–8 → 99 — and none of the winning plans here reproduces under autodiff. See *Real training workloads* above before quoting any row as a fact about training.
 
 ```
 architecture   shape                     fusion    best plan      margin    band     SNR   verdict
@@ -486,6 +620,8 @@ The chain row's ±14.33% band is contended and is quoted anyway, because its eff
 - **The `gemm` shape hunt, if the intermediate row is ever worth another attempt through it.** Two shapes were tried and neither classified: `b1024 w512 d2` has a fusion envelope inside its own band, and `b1024 w2048 d8` produced a reproducible winning cut at an irreducible ~1.0× signal-to-noise. The open question is whether a shape exists where this graph is matmul-dominated enough to keep its 21.5% mechanism and large enough to resolve it — those two pull in opposite directions, which is why it is recorded as an open question rather than as a run to schedule. Anyone picking it up should read the fusion-worth row first and stop if it is inside the band.
 - **The mlp unfused-rate anomaly, parked rather than claimed.** Blaze's settled unfused rate on mlp1025 (~85 ms/step marginal) looks *faster* than stock's `max_explorations=0` path (97.7 ms flat), possibly the hard-disable avoiding config-path overhead. Needs alternating runs before it is anything. Reopens the moment a branch-2 mlp number is quoted anywhere, because the arms may not be measuring the same thing.
 - **Five settled architectures are absent from `known_conclusions()`, and the branch's coverage has quietly fallen behind the repertoire.** `lnseam` (full, 16.1×), `lngelu` (full, 12.8×), `contrastive` (none, 1.9×), `moe` (intermediate, 9.9× on its reproduction) and `qk` (intermediate, 17.4×) all carry settled categories in the table above and none appears in `comparisons/explore_adaptive_selection.rs:47`, which still holds seven. The invariant that governs entry is *settled category*, and all five clear it. This is a source edit rather than a documentation one, so it is recorded here at execution granularity: add five `ExpectedOutcome` entries carrying each verdict **and the exact shape it was taken at** — `moe` and `qk` must carry their batch-2 shapes and round counts, not batch 1's polluted rows, and `lnseam` must carry the anchor shape rather than an occupancy-sweep cell. Then run `BLAZE_BRANCH=selection` on a quiet machine and expect twelve reproductions rather than seven. A failure on any of the five implicates the expectation plumbing before the measurement, since all five were measured through `run_one`.
+- **✓ `src/training/` has its own `CLAUDE.md`** as of 2026-08-24, and it owns the folder's planned work — running the 27-run protocol, answering why the forward-only wins do not reproduce, exercising the equivalence gate under autodiff, and the MLP's unexplained ±45.2% window band. Those are not restated here; that file is the queue.
+- **The full 27-run protocol has not been run.** Only the smoke has (9/9, 30 steps each) plus a handful of longer single-arm runs on the Blaze side. The settle steps, fees and settled rates recorded above therefore come from unreplicated runs, and the fee figures in particular deserve alternating repeats before anything rests on them — `--full` exists and rotates arm order for exactly that reason.
 - **Structured per-iteration records.** Still not shipped, and now partly superseded: `forced` emits one `RESULT` line and `adaptive` one `TOTAL` line, which is all the driver scripts consume. What is missing is per-iteration output for distribution analysis after the fact — worth doing only when a claim needs the shape of a distribution rather than its median.
 
 Struck, because they landed:
@@ -506,10 +642,13 @@ Struck, because they landed:
 ```
 blaze-core        ◀── this crate consumes it. All the deciding lives there
 blaze-burn        ◀── the adapter; `adaptive` mode observes its runtime planner
-blaze-baseline    ── the stock arm. Shares this crate's networks/ BY SOURCE via
-                     #[path], so the operation graph is identical by construction
+blaze-baseline    ── the stock arm. Shares this crate's networks/ AND training/ BY
+                     SOURCE via #[path], so the operation graph and the training
+                     loop are both identical by construction. Its burn feature
+                     list must mirror this crate's exactly
 vendor/burn-blaze ── the patched checkout this crate's path deps resolve against
-scripts/          ── the driver scripts for branches 1 and 2; see comparisons/CLAUDE.md
+scripts/          ── the driver scripts for branches 1, 2 and 4; see
+                     comparisons/CLAUDE.md and scripts/CLAUDE.md
 ```
 
 `crates/CLAUDE.md` owns the boundaries between the five crates and the workspace mechanics that keep `blaze-baseline` out of the workspace. The root `CLAUDE.md` owns every result number and the project's decision record.

@@ -154,6 +154,10 @@ Blaze/
 │  ├─ compare-adaptive-against-stock.sh   branch 2: the three-arm fair fight
 │  ├─ compare-patch-overhead.sh       prices the patch against pristine Burn
 │  ├─ measure-crossover.sh            the two-point fit for fee and settled rate
+│  ├─ measure-fusion-worth.sh         a screen: is fusion worth anything on this
+│  │                                  workload at all, before a plan is hunted on it
+│  ├─ screen-cut-count.sh             a screen, untimed: how many cut points even exist
+│  ├─ sweep-batch-size.sh             the third axis — shape rather than plan
 │  ├─ run-real-workloads.sh           BRANCH 4 — the same fight on a real training
 │  │                                  run. Fetches and SIZE-VERIFIES the datasets
 │  │                                  (Burn's MNIST loader has no checksum and its
@@ -755,13 +759,22 @@ What genuinely remains, in dependency order:
    has yet judged whether the result LOOKS right — the layout instrument can
    prove nothing collides and cannot prove anything is beautiful. The crate's
    own CLAUDE.md owns the page-by-page state and the test count
-6. REAL TRAINING WORKLOADS (task 21) — BUILT AND SMOKED 2026-08-24, and the
-   smoke returned a result nobody predicted. Three real models train on real
-   data with a backward pass: cnn and mlp@1025 on MNIST, an attention LM on
-   tiny-Shakespeare. All nine configurations run; the two MNIST arms reach
-   93.8% and 99.6% accuracy; the loss trajectory is IDENTICAL across all three
-   arms on all three architectures, which is what proves the shared-by-source
-   arrangement really does run one program twice.
+6. REAL TRAINING WORKLOADS (task 21) — BUILT AND SMOKED 2026-08-24, and it
+   returned a result nobody predicted. Three real models train on real data
+   with a backward pass: cnn and mlp@1025 on MNIST, an attention LM on
+   tiny-Shakespeare. All nine smoke configurations run; the loss trajectory
+   agrees across all three arms on all three architectures — identical to every
+   digit the trace records except on the CNN, where the two arms sharing a
+   fusion plan agree exactly and stock_none sits one unit in the seventh
+   significant figure away, which is the f32 accumulation-order signature of
+   running unfused. That is what proves the shared-by-source arrangement really
+   does run one program twice.
+   TWO RESULTS FROM TWO DIFFERENT RUNS, and the distinction matters because a
+   67-second selection fee cannot fit inside a nine-configuration smoke that
+   finished in 51 seconds. The BOUNDARY COUNTS are the smoke's, read off
+   discovery, which completes within a few steps. THE KEPT-PLAN VERDICT is from
+   longer single-arm runs, where the planner settles at steps 190-997 and
+   reaches 93.8% and 99.6% accuracy on the two MNIST workloads.
    THE FINDING: on a real training step the runtime planner KEEPS BURN'S OWN
    PLAN on all three — attention's forward-only −4.22% intermediate and the
    MLP's −19% no-fusion win both fail to reproduce. The mechanism is visible in
