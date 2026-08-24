@@ -339,13 +339,44 @@ fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
         }
     });
     ui.add_space(8.0);
-    paragraph(
-        ui,
-        content,
-        "What the framework's fuse-everything rule is worth, per architecture · measured, reproduced, same machine, same protocol",
-        mono(11.0),
-        DIM,
-    );
+    paragraph(ui, content, result_cards_caption(rates), mono(11.0), DIM);
+}
+
+/// What the four cards are a picture of, said accurately.
+///
+/// **The caption used to claim the cards were the fusion rule's worth, and for one of
+/// them that is false.** `headline_pct` and `fusion_worth_pct` are different fields
+/// answering different questions, and they disagree on attention: the rule itself is
+/// worth about +4% there, while the card leads with -4.2%, the distance below the
+/// framework's pick at which the intermediate plan sits. The card is right to lead with
+/// the second, which is the figure that makes the project's point, and the data file's
+/// own `fusion_worth_note` says so.
+///
+/// The caption survived on a technicality until this redesign: the magnitude bars below
+/// plotted the real `fusion_worth_pct` under a caption that genuinely was about the
+/// rule, so the page carried both claims. Removing those bars as duplicated material
+/// left this caption as the only one, describing a number one of its four cards does
+/// not show.
+///
+/// Derived rather than reworded, so it stays true as the bundle grows: it names
+/// whichever architectures actually disagree instead of hard-coding today's one.
+fn result_cards_caption(rates: &MeasuredRates) -> String {
+    let exceptions: Vec<String> = rates
+        .architectures
+        .iter()
+        .filter(|a| (a.headline_pct - a.fusion_worth_pct).abs() > 0.05)
+        .map(|a| short_label(&a.key))
+        .collect();
+    let provenance = "measured, reproduced, same machine, same protocol";
+    if exceptions.is_empty() {
+        return format!(
+            "What the framework's fuse-everything rule is worth, per architecture {GLYPH_SEP} {provenance}"
+        );
+    }
+    format!(
+        "What the framework's fuse-everything rule is worth, per architecture {GLYPH_SEP} on {} the card leads instead with how far below the framework's pick the intermediate plan sits, because that is the figure that makes the point {GLYPH_SEP} {provenance}",
+        exceptions.join(", ")
+    )
 }
 
 /// The honest headline: Blaze against the best stock setting, both directions.

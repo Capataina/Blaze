@@ -25,7 +25,7 @@
 //! reduced motion is a legal partition rather than a half-drawn one.
 
 use crate::design_tokens::{
-    BLAZE, DIM, FLAME_1, HAIRLINE, MUTED, PANEL2, STOCK_A, TEXT, card, ease, mono,
+    BLAZE, DIM, FLAME_1, HAIRLINE, HAIRLINE_BRIGHT, MUTED, PANEL2, STOCK_A, TEXT, card, ease, mono,
 };
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
@@ -134,47 +134,63 @@ pub const PANELS: [FusionPanel; 3] = [
 /// Draws one panel at exactly `width`. `time` is the app clock in seconds; pass a
 /// constant to freeze the animation.
 pub fn draw(ui: &mut Ui, width: f32, panel: &FusionPanel, time: f64) {
-    card().show(ui, |ui| {
-        let inner = width - 32.0;
-        ui.set_width(inner);
+    // `.fpanel:hover{border-color:var(--line2)}`: the panel's border brightens, over
+    // `.2s`. Read back through a stable id rather than from a rectangle reserved in
+    // advance, for the same reason the landing page's result cards do it that way: the
+    // card's rect is only known once its contents have been laid out.
+    let id = ui.id().with(("fusion-panel", panel.title));
+    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let warmth = ui
+        .ctx()
+        .animate_bool_with_time(id.with("warm"), hovered, PANEL_HOVER_SECONDS);
+    let response = card()
+        .stroke(Stroke::new(1.0, lerp_colour(HAIRLINE, HAIRLINE_BRIGHT, warmth)))
+        .show(ui, |ui| {
+            let inner = width - 32.0;
+            ui.set_width(inner);
 
-        // Title and tag on one painted row rather than two widgets in a horizontal
-        // layout. The tag is right-aligned, and right-alignment through egui's own
-        // layouts is the thing this crate has been bitten by repeatedly; painting
-        // both into a rectangle whose edges are known cannot go wrong.
-        let (response, painter) = ui.allocate_painter(Vec2::new(inner, 13.0), Sense::hover());
-        let row = response.rect;
-        painter.text(
-            Pos2::new(row.left(), row.center().y),
-            Align2::LEFT_CENTER,
-            panel.title,
-            mono(10.5),
-            MUTED,
-        );
-        painter.text(
-            Pos2::new(row.right(), row.center().y),
-            Align2::RIGHT_CENTER,
-            panel.tag,
-            mono(10.0),
-            match panel.style {
-                PanelStyle::NoFusion => STOCK_A,
-                PanelStyle::FullFusion => FLAME_1,
-                PanelStyle::Intermediate => BLAZE,
-            },
-        );
+            // Title and tag on one painted row rather than two widgets in a horizontal
+            // layout. The tag is right-aligned, and right-alignment through egui's own
+            // layouts is the thing this crate has been bitten by repeatedly; painting
+            // both into a rectangle whose edges are known cannot go wrong.
+            let (response, painter) = ui.allocate_painter(Vec2::new(inner, 13.0), Sense::hover());
+            let row = response.rect;
+            painter.text(
+                Pos2::new(row.left(), row.center().y),
+                Align2::LEFT_CENTER,
+                panel.title,
+                mono(10.5),
+                MUTED,
+            );
+            painter.text(
+                Pos2::new(row.right(), row.center().y),
+                Align2::RIGHT_CENTER,
+                panel.tag,
+                mono(10.0),
+                match panel.style {
+                    PanelStyle::NoFusion => STOCK_A,
+                    PanelStyle::FullFusion => FLAME_1,
+                    PanelStyle::Intermediate => BLAZE,
+                },
+            );
 
-        ui.add_space(8.0);
-        draw_operation_row(ui, inner, panel.style, time);
-        ui.add_space(7.0);
+            ui.add_space(8.0);
+            draw_operation_row(ui, inner, panel.style, time);
+            ui.add_space(7.0);
 
-        ui.label(
-            egui::RichText::new(panel.caption)
-                .font(mono(10.0))
-                .color(DIM),
-        );
-        let _ = TEXT;
-    });
+            ui.label(
+                egui::RichText::new(panel.caption)
+                    .font(mono(10.0))
+                    .color(DIM),
+            );
+            let _ = TEXT;
+        })
+        .response;
+    ui.interact(response.rect, id, Sense::hover());
 }
+
+/// `.fpanel{transition:border-color .2s}`.
+const PANEL_HOVER_SECONDS: f32 = 0.2;
 
 /// How lit one block is right now, in `0..=1`.
 ///
