@@ -135,7 +135,21 @@ Read by the **patched Burn**, not by this crate (`patches/burn.patch`), and set 
 
 `BLAZE_MERGE` is not an input — it is the prefix of the line `BLAZE_LOG_MERGES` prints.
 
-Everything unset must be bit-identical to stock Burn. That invariant is priced, not assumed: with the same plan forced in both builds and adaptive off, patch overhead measured 0.00% and 0.01% against bands of 1.57% and 0.07% (`9ab838d`), superseding the earlier and far looser ±1.67% check.
+Everything unset must be bit-identical to stock Burn. That invariant is priced, not assumed, and it is **re-priced whenever the patch changes** — the figure is a property of the patch in the tree, not a fact established once. Re-measured 2026-08-24 against the current patch, superseding the `9ab838d` figure that predated `a524711` and `5f62693`:
+
+```
+plan     stock        blaze        overhead   band     rounds
+full     43.244 ms    43.188 ms      −0.13%   0.31%    10
+none     44.720 ms    44.715 ms      −0.01%   0.46%    10
+full     43.138 ms    43.077 ms      −0.14%   0.32%    22
+none     44.912 ms    44.917 ms      +0.01%   0.52%    22
+```
+
+Two independent runs at 10 and 22 rounds agree to within 0.02 percentage points on both arms, which is a far tighter statement than either run's own band: the per-round band measures within-run dispersion, while the reproducibility of the *difference* across independent runs is the uncertainty that actually applies to the overhead figure. **The patch is free at |overhead| ≤ 0.14%**, an order of magnitude under the smallest effect the project claims (~1.5%).
+
+The band did **not** tighten when the rounds were more than doubled — 0.31% → 0.32% and 0.46% → 0.52%. That makes ~0.3% a resolution *floor* for this shape on this machine rather than a sampling artefact, so adding rounds is not the lever that would sharpen it; quieting the machine is.
+
+**The run carries its own validity check, and it is worth restating because the script does not perform it.** Within *each* binary separately, the forced `none` plan sat 3.4% above the forced `full` plan, matching attention's independently known +3.53% fused-versus-unfused gap. Had the two forced plans been indistinguishable inside one binary, the configuration would not have bound and the whole comparison would have been void while still printing a respectable overhead number. Check that column before reading the overhead column.
 
 ## Traps, every one of which actually bit
 
