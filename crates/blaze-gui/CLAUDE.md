@@ -27,7 +27,7 @@ the research page     ████░░░░░░  thin but real: claim, four
 four stub pages       ██░░░░░░░░  styled placeholders naming their planned contents
 ```
 
-82 tests pass. `cargo build` at the workspace root succeeds with this crate in it.
+86 tests pass, including three that drive synthetic pointer presses through the real widget tree to prove a rail click changes the page and a transport click reaches the lane. `cargo build` at the workspace root succeeds with this crate in it.
 
 ---
 
@@ -141,6 +141,7 @@ Each of these produced a plausible-looking result rather than an obvious failure
 - **egui's bundled fonts do not contain `★ ✂ ✓ ✗ ⚙`.** They render as empty boxes. The mockup this app is ported from uses all five. `design_tokens::verified_glyphs` and its tests are the guard; every glyph there was checked against the Hack cmap.
 - **`cos(FRAC_PI_2)` is about -4.4e-8 in f32, and a negative base under a fractional exponent is NaN.** NaN fails every comparison, so the flame's inside test was false for every cell in the tip row and the whole row painted solid. The taper is clamped at zero.
 - **epaint panics on drop if a font atlas update was never consumed.** The layout inspector has no renderer, so it clears `textures_delta` explicitly each frame.
+- **Reduced motion must still the decoration, never the content.** Skipping the repaint request entirely under reduced motion froze the race: clocks stopped, the planner never settled, and the app only advanced when the viewer happened to move the mouse. The lane now ticks at 200ms in that mode.
 - **Screenshots are not a layout instrument here.** Capturing the window from a terminal records whatever is actually in front, which is the terminal, and full-screen capture pulls in unrelated private content. `--layout-report` replaced this entirely and is both faster and exact.
 
 ---
@@ -166,6 +167,8 @@ Each of these produced a plausible-looking result rather than an obvious failure
 - **The fusion concept animation from the mockup is not ported** (the three looping op-block panels on the landing page). The lane's plan strip does the same job in the one place it currently matters.
 - **Visual quality is unverified.** Layout *correctness* is checked exhaustively by `--layout-report`; whether the result is beautiful is a human judgement nobody has made yet. Say so rather than implying a design review happened.
 - **The lane is fixed to attention.** The other three architectures are reachable headless through `--arch` but have no page.
+- **The candidate strip and the log narration rotate on different schedules.** The plan strip cycles its candidate cut sets every 40 steps (`render_lane_cockpit`), while the log's "trying [2 5]" lines land at evenly spaced points between the pilot's end and the settle step (`simulate_race_from_measured_rates`). Both are honest, neither is wrong, and they do not agree with each other: the strip can be showing one cut set while the log has just announced another. A polish pass should drive the strip from the same event timeline the log uses, so the two always say the same thing.
+- **Reduced motion is honoured but only lightly tested.** The flame holds still, ignition is skipped, the atmosphere stops, and the lane keeps advancing on a 200ms tick, which is asserted. Whether the result feels right to someone who needs that setting is unjudged.
 
 ## Place in the whole
 

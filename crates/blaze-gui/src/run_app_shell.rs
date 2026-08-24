@@ -147,6 +147,26 @@ impl BlazeApp {
         true
     }
 
+    /// The page currently showing, by the same name `show_page` accepts. Lets a test
+    /// assert that a synthetic click actually changed the page.
+    pub fn current_page_name(&self) -> &'static str {
+        match self.page {
+            Page::Research => "research",
+            Page::HeadlineLane => "lane",
+            Page::GuessedRight => "guessed-right",
+            Page::GuessedWrong => "guessed-wrong",
+            Page::Matrix => "matrix",
+            Page::Designer => "designer",
+        }
+    }
+
+    /// The lane's transport state, so a test can prove a click on Pause or a speed
+    /// button reached it.
+    #[cfg(test)]
+    pub fn lane_transport(&self) -> (bool, f64) {
+        (self.lane.playing, self.lane.speed)
+    }
+
     /// Sets whether the rail is drawn expanded, so the inspector can measure both
     /// states without simulating a pointer hover.
     pub fn set_rail_hovered(&mut self, hovered: bool) {

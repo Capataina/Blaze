@@ -41,6 +41,10 @@ pub struct LayoutSnapshot {
     pub viewport: Rect,
     pub texts: Vec<PlacedText>,
     pub rects: Vec<Rect>,
+    /// How long egui was asked to wait before the next frame. `ZERO` means a
+    /// continuous animation was requested; a very large value means the app went
+    /// fully idle and will not advance again on its own.
+    pub repaint_delay: std::time::Duration,
     /// Whether the page scrolls vertically.
     ///
     /// This changes what counts as a defect. On a scrolling page, content below the
@@ -82,11 +86,17 @@ pub fn snapshot(page: &str, size: Vec2, frames: usize, rail_hovered: bool) -> La
     let mut rects = Vec::new();
     let mut output = output.expect("at least one frame ran");
     output.textures_delta.clear();
+    let repaint_delay = output
+        .viewport_output
+        .values()
+        .map(|v| v.repaint_delay)
+        .min()
+        .unwrap_or(std::time::Duration::MAX);
     for clipped in output.shapes {
         collect(&clipped.shape, &mut texts, &mut rects);
     }
     let scrolls = !matches!(page, "lane" | "headline");
-    LayoutSnapshot { page: page.to_string(), viewport, texts, rects, scrolls }
+    LayoutSnapshot { page: page.to_string(), viewport, texts, rects, scrolls, repaint_delay }
 }
 
 fn collect(shape: &egui::Shape, texts: &mut Vec<PlacedText>, rects: &mut Vec<Rect>) {
@@ -333,6 +343,64 @@ fn short(text: &str) -> String {
     }
 }
 
+/// Drives the app through a synthetic pointer click and returns the page it ends on.
+///
+/// The window checks in the brief ("skip works, rail hovers, speed controls work")
+/// otherwise rest on a person clicking. This proves the plumbing end to end: a real
+/// press and release at a real widget's coordinates, through the real widget tree.
+#[cfg(test)]
+pub fn click_and_report_transport(at: Pos2, size: Vec2) -> (bool, f64) {
+    let (_, transport) = click_and_report(("lane", at, size));
+    transport
+}
+
+#[cfg(test)]
+pub fn click_and_report_page(start_page: &str, at: Pos2, size: Vec2) -> String {
+    click_and_report((start_page, at, size)).0
+}
+
+#[cfg(test)]
+fn click_and_report(args: (&str, Pos2, Vec2)) -> (String, (bool, f64)) {
+    let (start_page, at, size) = args;
+    use egui::{Event, PointerButton};
+
+    let ctx = Context::default();
+    design_tokens::install(&ctx);
+    let mut app = BlazeApp::new(&ctx, true);
+    assert!(app.show_page(start_page));
+    let viewport = Rect::from_min_size(Pos2::ZERO, size);
+
+    let frames: [Vec<Event>; 4] = [
+        vec![],
+        vec![Event::PointerMoved(at)],
+        vec![Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }],
+        vec![Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+    ];
+
+    for events in frames {
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+    }
+    (app.current_page_name().to_string(), app.lane_transport())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,6 +503,61 @@ mod tests {
             bottom > 920.0 * 0.92,
             "the lane stops at y={bottom:.0} in a 920pt window, leaving {:.0}pt of dead space",
             920.0 - bottom
+        );
+    }
+
+    #[test]
+    fn clicking_a_rail_entry_actually_changes_the_page() {
+        // The nav rows start below the 66pt wordmark and are 46pt tall, so the second
+        // row's centre is about y=143 and the first about y=97. Both are inside the
+        // collapsed rail's 56pt width.
+        let size = Vec2::new(1440.0, 920.0);
+        let landed = click_and_report_page("lane", Pos2::new(28.0, 97.0), size);
+        assert_eq!(landed, "research", "clicking the first rail entry did not open the research page");
+
+        let back = click_and_report_page("research", Pos2::new(28.0, 143.0), size);
+        assert_eq!(back, "lane", "clicking the second rail entry did not open the lane");
+    }
+
+    #[test]
+    fn clicking_pause_and_the_speed_buttons_reaches_the_lane() {
+        // The controls sit on the last row of the cockpit. Coordinates come from the
+        // layout report rather than from guesswork: Pause at x=88..122, the speed
+        // buttons at 141, 170 and 199, all on y=874.
+        let size = Vec2::new(1440.0, 920.0);
+
+        let (playing, _) = click_and_report_transport(Pos2::new(100.0, 880.0), size);
+        assert!(!playing, "clicking Pause did not stop the run");
+
+        let (_, speed) = click_and_report_transport(Pos2::new(146.0, 880.0), size);
+        assert_eq!(speed, 1.0, "clicking 1x did not change the speed");
+
+        let (_, speed) = click_and_report_transport(Pos2::new(205.0, 880.0), size);
+        assert_eq!(speed, 25.0, "clicking 25x did not change the speed");
+
+        // And a click that lands on nothing leaves the defaults alone.
+        let (playing, speed) = click_and_report_transport(Pos2::new(700.0, 700.0), size);
+        assert!(playing && speed == 5.0, "a click in the chart changed the transport");
+    }
+
+    #[test]
+    fn clicking_empty_space_changes_nothing() {
+        let size = Vec2::new(1440.0, 920.0);
+        let landed = click_and_report_page("lane", Pos2::new(700.0, 700.0), size);
+        assert_eq!(landed, "lane", "a click in the page body changed the page");
+    }
+
+    #[test]
+    fn reduced_motion_stills_the_decoration_without_stopping_the_race() {
+        // The defect this guards: skipping the repaint request under reduced motion
+        // froze the clocks and stopped the planner from ever settling, so the app sat
+        // still until the viewer moved the mouse. Reduced motion is about animation,
+        // never about content refusing to progress.
+        let snap = snapshot("lane", Vec2::new(1440.0, 920.0), 4, false);
+        assert!(
+            snap.repaint_delay <= std::time::Duration::from_millis(250),
+            "under reduced motion the lane asked to wait {:?} before the next frame, which stops the race",
+            snap.repaint_delay
         );
     }
 

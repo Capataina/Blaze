@@ -151,8 +151,18 @@ const CARD_PADDING: f32 = 32.0;
 pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
     let dt = ui.input(|i| i.stable_dt).min(0.25) as f64;
     state.advance(dt);
-    if state.playing && !reduced_motion {
-        ui.ctx().request_repaint();
+    if state.playing {
+        // Reduced motion stills the decoration, never the content. Skipping the
+        // repaint entirely here froze the race itself: the clocks stopped and the
+        // planner never settled until the viewer happened to move the mouse, which is
+        // a stopped app rather than a calm one. Under reduced motion the run still
+        // advances, just at a rate that reads as a ticking number instead of an
+        // animation.
+        if reduced_motion {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        } else {
+            ui.ctx().request_repaint();
+        }
     }
 
     // Measured once, here, where the surrounding layout is still top-down. Every
