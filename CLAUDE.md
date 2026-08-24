@@ -808,8 +808,13 @@ The device constructor, the network and the training loop are untouched. This is
 4. the guard layer                  DEFERRED to v3 — step 0 resolved favourably,
                                          so it stopped being a v2 blocker
 5. the 4/4/4 architecture sweep     OPEN — candidates and mechanisms gathered in
-                                         research/ (9688b56); the sweep itself
-                                         is not run
+                                         research/ (9688b56), and the two
+                                         strongest intermediate-category leads
+                                         BUILT and smoke-tested in 7762a67
+                                         (squeeze-excitation, group-norm tower).
+                                         Neither is classified, so the
+                                         intermediate row still has one member;
+                                         the sweep itself is not run
 ```
 
 Everything still open now lives in Next actions above, which is the single queue.
