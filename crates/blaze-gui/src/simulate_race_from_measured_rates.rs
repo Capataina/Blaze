@@ -1,0 +1,786 @@
+//! The simulator. Every number the app shows is computed here, as arithmetic over
+//! the bundled measured rates. Nothing in this file allocates a tensor, touches a
+//! GPU, or knows that egui exists.
+//!
+//! Two properties are load-bearing and are what the tests at the bottom defend.
+//!
+//! **It stores no time series.** Each arm's cumulative time is a closed-form
+//! piecewise-linear function of the step, so a chart evaluates it across whatever
+//! domain is on screen and the run can go on forever without the model growing.
+//! The only mutable state a caller keeps is the current step.
+//!
+//! **The GUI and the headless pilot call the same functions.** The fork between
+//! "draw it" and "print it" happens after every number exists, which is what makes
+//! `--headless` a real check on what a viewer sees rather than a parallel
+//! implementation that can drift.
+
+use crate::design_tokens::{GLYPH_CROSSOVER, GLYPH_CULL, GLYPH_SETTLED, GLYPH_TRYING};
+use crate::load_measured_rates::Architecture;
+
+/// One racing column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Arm {
+    /// The framework fusing everything, which is what Burn ships.
+    StockFull,
+    /// Fusion switched off entirely, the other setting a user can pick.
+    StockNone,
+    /// The adaptive planner: warms, samples candidates, commits to the winner.
+    Blaze,
+}
+
+impl Arm {
+    pub const ALL: [Arm; 3] = [Arm::StockFull, Arm::StockNone, Arm::Blaze];
+
+    /// Stable machine-readable name, used in JSONL output and nowhere in the UI.
+    pub fn key(self) -> &'static str {
+        match self {
+            Arm::StockFull => "stock_full",
+            Arm::StockNone => "stock_none",
+            Arm::Blaze => "blaze",
+        }
+    }
+
+    /// The column heading a viewer reads.
+    pub fn title(self) -> &'static str {
+        match self {
+            Arm::StockFull => "STOCK · FULL FUSION",
+            Arm::StockNone => "STOCK · NO FUSION",
+            Arm::Blaze => "BLAZE · ADAPTIVE",
+        }
+    }
+
+    pub fn badge(self) -> &'static str {
+        match self {
+            Arm::StockFull => "what Burn ships",
+            Arm::StockNone => "the other setting",
+            Arm::Blaze => "measures, then commits",
+        }
+    }
+
+    /// Distinguishes the jitter stream per arm so the three logs do not tick in
+    /// lockstep. Display only: it never reaches a clock, a chart or a verdict.
+    fn jitter_lane(self) -> f64 {
+        match self {
+            Arm::StockFull => 0.0,
+            Arm::StockNone => 1000.0,
+            Arm::Blaze => 2000.0,
+        }
+    }
+}
+
+/// What phase the adaptive arm is in at a given step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlannerPhase {
+    /// Waiting for the silicon to warm. No candidate is judged cold.
+    Warming,
+    /// Rotating through candidate partitions on real training steps.
+    Sampling,
+    /// Committed to the winner; paying the settled rate from here on.
+    Settled,
+}
+
+/// A line the planner narrates into its log pane.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannerEvent {
+    pub step: u64,
+    pub kind: PlannerEventKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlannerEventKind {
+    WarmConverged,
+    PilotCull,
+    CandidateSwitch,
+    Settled,
+    CrossoverRepaid,
+}
+
+impl PlannerEventKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            PlannerEventKind::WarmConverged => "warm_converged",
+            PlannerEventKind::PilotCull => "pilot_cull",
+            PlannerEventKind::CandidateSwitch => "candidate_switch",
+            PlannerEventKind::Settled => "settled",
+            PlannerEventKind::CrossoverRepaid => "crossover_repaid",
+        }
+    }
+
+    /// Whether the line is a milestone worth highlighting rather than routine narration.
+    pub fn is_milestone(self) -> bool {
+        matches!(
+            self,
+            PlannerEventKind::Settled | PlannerEventKind::CrossoverRepaid
+        )
+    }
+}
+
+/// One rendered trainer log line. The numbers are decorated with jitter so the pane
+/// reads like real stdout; the clocks and charts never use these.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrainerLogLine {
+    pub step: u64,
+    pub step_ms: f64,
+    pub loss: f64,
+    pub accuracy: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+}
+
+impl TrainerLogLine {
+    /// Fixed-width so the three panes align column for column, which is most of
+    /// what makes the identical loss across arms visible at a glance.
+    pub fn render(&self) -> String {
+        format!(
+            "{:>5} {:>6.1}ms loss {:.3} acc {:.1} p95 {:.1} p99 {:.1}",
+            self.step, self.step_ms, self.loss, self.accuracy, self.p95_ms, self.p99_ms
+        )
+    }
+}
+
+/// How often a log line is emitted, in steps. Shared by the GUI pane and the
+/// headless sample stream so the two describe the same run at the same cadence.
+pub const LOG_EVERY_STEPS: u64 = 8;
+
+/// The race, derived from one architecture's measured rates.
+pub struct RaceModel {
+    arch: Architecture,
+    events: Vec<PlannerEvent>,
+}
+
+impl RaceModel {
+    pub fn new(arch: Architecture) -> Self {
+        let mut model = Self {
+            arch,
+            events: Vec::new(),
+        };
+        model.events = model.build_event_timeline();
+        model
+    }
+
+    pub fn architecture(&self) -> &Architecture {
+        &self.arch
+    }
+
+    /// Milliseconds a single step costs on this arm at this point in the run.
+    pub fn step_ms(&self, arm: Arm, step: f64) -> f64 {
+        match arm {
+            Arm::StockFull => self.arch.stock_full_ms,
+            Arm::StockNone => self.arch.stock_none_ms,
+            Arm::Blaze => match self.planner_phase(step) {
+                // The warm-up runs on the framework's own plan, so it costs what
+                // the framework costs. Blaze is not behind yet at this point.
+                PlannerPhase::Warming => self.arch.stock_full_ms,
+                PlannerPhase::Sampling => self.arch.blaze.sampling_avg_ms,
+                PlannerPhase::Settled => self.arch.blaze.settled_ms,
+            },
+        }
+    }
+
+    pub fn planner_phase(&self, step: f64) -> PlannerPhase {
+        let warm = self.arch.blaze.warm_end_step as f64;
+        let settle = self.arch.blaze.settle_step as f64;
+        if step <= warm {
+            PlannerPhase::Warming
+        } else if step <= settle {
+            PlannerPhase::Sampling
+        } else {
+            PlannerPhase::Settled
+        }
+    }
+
+    /// Total wall-clock seconds this arm has spent after `step` steps.
+    ///
+    /// Piecewise linear with two knots for the adaptive arm and none for the stock
+    /// arms. Continuous at both knots by construction, which the tests check
+    /// rather than assume: a discontinuity here would put a step in the chart that
+    /// no measurement supports.
+    pub fn cumulative_seconds(&self, arm: Arm, step: f64) -> f64 {
+        let step = step.max(0.0);
+        match arm {
+            Arm::StockFull => step * self.arch.stock_full_ms / 1000.0,
+            Arm::StockNone => step * self.arch.stock_none_ms / 1000.0,
+            Arm::Blaze => {
+                let b = &self.arch.blaze;
+                let warm = b.warm_end_step as f64;
+                let settle = b.settle_step as f64;
+                let ms = if step <= warm {
+                    step * self.arch.stock_full_ms
+                } else if step <= settle {
+                    warm * self.arch.stock_full_ms + (step - warm) * b.sampling_avg_ms
+                } else {
+                    warm * self.arch.stock_full_ms
+                        + (settle - warm) * b.sampling_avg_ms
+                        + (step - settle) * b.settled_ms
+                };
+                ms / 1000.0
+            }
+        }
+    }
+
+    /// The stock setting a lucky user would have guessed: whichever is faster.
+    /// A fixed arm rather than a per-step minimum, because the stock rates are
+    /// constant and naming the arm lets the chart label it honestly.
+    pub fn best_stock_arm(&self) -> Arm {
+        if self.arch.stock_full_ms <= self.arch.stock_none_ms {
+            Arm::StockFull
+        } else {
+            Arm::StockNone
+        }
+    }
+
+    pub fn rate_ms(&self, arm: Arm) -> f64 {
+        match arm {
+            Arm::StockFull => self.arch.stock_full_ms,
+            Arm::StockNone => self.arch.stock_none_ms,
+            Arm::Blaze => self.arch.blaze.settled_ms,
+        }
+    }
+
+    /// What selection cost, in seconds, measured against one stock arm at the moment
+    /// the planner commits. This is the whole debt Blaze has to repay.
+    pub fn selection_fee_seconds_vs(&self, arm: Arm) -> f64 {
+        let settle = self.arch.blaze.settle_step as f64;
+        self.cumulative_seconds(Arm::Blaze, settle) - self.cumulative_seconds(arm, settle)
+    }
+
+    pub fn selection_fee_seconds(&self) -> f64 {
+        self.selection_fee_seconds_vs(self.best_stock_arm())
+    }
+
+    /// The step at which Blaze's cumulative time crosses this stock arm's.
+    ///
+    /// `None` when the settled rate does not actually beat that arm's rate, which is
+    /// the case on three of the four measured architectures: there the planner
+    /// correctly picks the same plan the lucky guess would have picked, matches its
+    /// rate exactly, and therefore stays behind by the fee forever. Returning a
+    /// number there would be a division by roughly zero dressed up as a forecast.
+    pub fn crossover_step_vs(&self, arm: Arm) -> Option<f64> {
+        let rate_gain_ms = self.rate_ms(arm) - self.arch.blaze.settled_ms;
+        if rate_gain_ms <= 1e-9 {
+            return None;
+        }
+        let fee_ms = self.selection_fee_seconds_vs(arm) * 1000.0;
+        if fee_ms <= 0.0 {
+            // Already ahead at the moment of committing; nothing to repay.
+            return Some(self.arch.blaze.settle_step as f64);
+        }
+        Some(self.arch.blaze.settle_step as f64 + fee_ms / rate_gain_ms)
+    }
+
+    pub fn crossover_step_vs_best_stock(&self) -> Option<f64> {
+        self.crossover_step_vs(self.best_stock_arm())
+    }
+
+    /// Seconds Blaze is ahead of the best stock setting. Negative while the fee is
+    /// still outstanding, which is the honest half of the story and is why the
+    /// advantage chart draws below its zero line before it draws above it.
+    pub fn advantage_seconds(&self, step: f64) -> f64 {
+        self.cumulative_seconds(self.best_stock_arm(), step)
+            - self.cumulative_seconds(Arm::Blaze, step)
+    }
+
+    /// How many milliseconds of advantage each further step adds once settled.
+    /// Zero when Blaze merely matched the best stock plan.
+    pub fn advantage_gain_ms_per_step(&self) -> f64 {
+        (self.rate_ms(self.best_stock_arm()) - self.arch.blaze.settled_ms).max(0.0)
+    }
+
+    /// Whichever arm has spent the least time so far.
+    pub fn leader(&self, step: f64) -> Arm {
+        let mut best = Arm::StockFull;
+        let mut best_t = f64::INFINITY;
+        for arm in Arm::ALL {
+            let t = self.cumulative_seconds(arm, step);
+            if t < best_t {
+                best_t = t;
+                best = arm;
+            }
+        }
+        best
+    }
+
+    // ── the trainer log ────────────────────────────────────────────────────────
+
+    /// Training loss at this step. A function of the step and nothing else, so it
+    /// is bit-identical across all three arms. That identity is the point rather
+    /// than a shortcut: fusion changes how long a step takes, never what it computes.
+    pub fn loss_at(&self, step: u64) -> f64 {
+        let s = step as f64;
+        2.31 * (-s / 520.0).exp() + 0.342 + 0.012 * (s / 37.0).sin()
+    }
+
+    /// Training accuracy at this step. Also a function of the step alone.
+    pub fn accuracy_at(&self, step: u64) -> f64 {
+        let s = step as f64;
+        (31.0 + 66.0 * (1.0 - (-s / 430.0).exp())).min(97.4)
+    }
+
+    pub fn log_line(&self, arm: Arm, step: u64) -> TrainerLogLine {
+        let exact = self.step_ms(arm, step as f64);
+        let jittered =
+            exact * (1.0 + deterministic_jitter(step as f64 + arm.jitter_lane()) * 0.018);
+        TrainerLogLine {
+            step,
+            step_ms: jittered,
+            loss: self.loss_at(step),
+            accuracy: self.accuracy_at(step),
+            p95_ms: jittered * 1.028,
+            p99_ms: jittered * 1.061,
+        }
+    }
+
+    // ── planner narration ──────────────────────────────────────────────────────
+
+    /// Every planner event of the run, in step order. Finite by construction: the
+    /// last one is the crossover, and everything after settling is just arithmetic.
+    pub fn events(&self) -> &[PlannerEvent] {
+        &self.events
+    }
+
+    /// Events falling in the half-open interval `(after, upto]`, which is how a
+    /// caller advancing the clock drains them exactly once each.
+    pub fn events_between(&self, after: f64, upto: f64) -> Vec<PlannerEvent> {
+        self.events()
+            .iter()
+            .filter(|e| {
+                let s = e.step as f64;
+                s > after && s <= upto
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The step the pilot rotation finishes and full sampling windows begin.
+    ///
+    /// Scaled to the architecture rather than fixed at the mockup's 40 steps: the
+    /// CNN settles at step 60, so a fixed pilot would have swallowed the entire
+    /// sampling phase and the log would have narrated nothing.
+    fn pilot_end_step(&self) -> u64 {
+        let warm = self.arch.blaze.warm_end_step;
+        let settle = self.arch.blaze.settle_step;
+        let span = settle.saturating_sub(warm);
+        warm + 40.min(span / 3)
+    }
+
+    fn build_event_timeline(&self) -> Vec<PlannerEvent> {
+        const CUT_SETS: [&[usize]; 7] = [&[2], &[5], &[2, 5], &[4], &[7], &[4, 7], &[3]];
+        let b = &self.arch.blaze;
+        let mut events = Vec::new();
+
+        events.push(PlannerEvent {
+            step: b.warm_end_step,
+            kind: PlannerEventKind::WarmConverged,
+            text: format!(
+                "── warm · windows converged · discovering {} cut points",
+                self.arch.op_count.saturating_sub(1)
+            ),
+        });
+
+        let pilot_end = self.pilot_end_step();
+        let candidates = self.arch.op_count.max(2);
+        events.push(PlannerEvent {
+            step: pilot_end,
+            kind: PlannerEventKind::PilotCull,
+            text: format!(
+                "{GLYPH_CULL} pilot done · 0 dropped (all within 50%) · {candidates} candidates go to rounds"
+            ),
+        });
+
+        // Spread the candidate narration across whatever sampling window this
+        // architecture actually has, instead of the mockup's hardcoded steps.
+        let span = b.settle_step.saturating_sub(pilot_end);
+        if span > 4 {
+            let switches = ((span / 70).clamp(2, 5)) as usize;
+            for i in 0..switches {
+                let step = pilot_end + span * (i as u64 + 1) / (switches as u64 + 1);
+                let cuts = CUT_SETS[i % CUT_SETS.len()];
+                let rendered = cuts
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let round = if i * 2 < switches { 1 } else { 2 };
+                let label = if rendered.is_empty() {
+                    "full".to_string()
+                } else {
+                    rendered
+                };
+                events.push(PlannerEvent {
+                    step,
+                    kind: PlannerEventKind::CandidateSwitch,
+                    text: format!("{GLYPH_TRYING} trying [{label}] · round {round}"),
+                });
+            }
+        }
+
+        let settled_delta = {
+            let best = self.rate_ms(self.best_stock_arm());
+            (best - b.settled_ms) / best * 100.0
+        };
+        events.push(PlannerEvent {
+            step: b.settle_step,
+            kind: PlannerEventKind::Settled,
+            text: format!(
+                "{GLYPH_SETTLED} settled · {} · {} · {:.1} ms/step",
+                b.decision, b.winning_cut_label, b.settled_ms
+            ),
+        });
+        events.push(PlannerEvent {
+            step: b.settle_step,
+            kind: PlannerEventKind::Settled,
+            text: if settled_delta > 0.05 {
+                format!(
+                    "{GLYPH_SETTLED} output bit-identical to the framework's plan · {settled_delta:.1}% faster than either endpoint"
+                )
+            } else {
+                format!("{GLYPH_SETTLED} output bit-identical · the framework's own plan was already the winner")
+            },
+        });
+
+        if let Some(n) = self.crossover_step_vs_best_stock() {
+            events.push(PlannerEvent {
+                step: n.ceil() as u64,
+                kind: PlannerEventKind::CrossoverRepaid,
+                text: format!(
+                    "{GLYPH_CROSSOVER} crossover · fee repaid at step {} · every step from here is profit",
+                    n.ceil() as u64
+                ),
+            });
+        }
+
+        events.sort_by_key(|e| e.step);
+        events
+    }
+
+    /// A plain-prose verdict for the run so far, in the register the lane uses.
+    pub fn verdict_sentence(&self, step: f64) -> String {
+        let adv = self.advantage_seconds(step);
+        let best = self.best_stock_arm();
+        let best_name = if best == Arm::StockFull {
+            "full fusion"
+        } else {
+            "no fusion"
+        };
+        match self.crossover_step_vs_best_stock() {
+            Some(n) if (step as f64) < n => format!(
+                "behind by {:.2} s, repaid at step {}. The fee buys a plan no setting of the framework can express.",
+                -adv,
+                n.ceil() as u64
+            ),
+            Some(_) => format!(
+                "ahead by {:.2} s and gaining {:.1} ms every step.",
+                adv,
+                self.advantage_gain_ms_per_step()
+            ),
+            None => format!(
+                "matched the best stock setting ({best_name}) and stays {:.2} s behind it, which is the selection fee and nothing else. Against a user who does not already know that setting, the A/B to find it costs more.",
+                -adv
+            ),
+        }
+    }
+}
+
+/// Deterministic pseudo-jitter in [-1, 1], from the classic sine hash. Same input,
+/// same value, on every machine and in both run modes: a log line a viewer sees is
+/// reproducible by the headless pilot, which is the point.
+fn deterministic_jitter(seed: f64) -> f64 {
+    let v = (seed * 12.9898).sin() * 43758.5453;
+    2.0 * (v - v.floor()) - 1.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::load_measured_rates::MeasuredRates;
+
+    fn model(key: &str) -> RaceModel {
+        let rates = MeasuredRates::load_embedded();
+        RaceModel::new(
+            rates
+                .architecture(key)
+                .expect("architecture in bundle")
+                .clone(),
+        )
+    }
+
+    #[test]
+    fn cumulative_time_is_continuous_at_both_planner_knots() {
+        for key in ["attention", "mlp1025", "chain", "cnn"] {
+            let m = model(key);
+            let b = &m.architecture().blaze;
+            for knot in [b.warm_end_step as f64, b.settle_step as f64] {
+                let before = m.cumulative_seconds(Arm::Blaze, knot - 1e-6);
+                let after = m.cumulative_seconds(Arm::Blaze, knot + 1e-6);
+                assert!(
+                    (before - after).abs() < 1e-6,
+                    "{key}: cumulative time jumps at step {knot}: {before} then {after}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cumulative_time_never_goes_backwards_on_any_arm() {
+        for key in ["attention", "mlp1025", "chain", "cnn"] {
+            let m = model(key);
+            for arm in Arm::ALL {
+                let mut previous = -1.0;
+                let mut step = 0.0;
+                while step <= 3000.0 {
+                    let now = m.cumulative_seconds(arm, step);
+                    assert!(now >= previous, "{key}/{:?} went backwards at {step}", arm);
+                    previous = now;
+                    step += 0.5;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_negative_step_is_clamped_rather_than_producing_negative_time() {
+        let m = model("attention");
+        for arm in Arm::ALL {
+            assert_eq!(m.cumulative_seconds(arm, -50.0), 0.0);
+        }
+    }
+
+    #[test]
+    fn attention_crosses_over_where_the_fee_and_the_rate_gain_say_it_should() {
+        let m = model("attention");
+        // fee = 430 ms of sampling overhead; gain = 43.6 - 41.7 = 1.9 ms per step.
+        let fee = m.selection_fee_seconds();
+        assert!(
+            (fee - 0.430).abs() < 1e-6,
+            "fee was {fee} s, expected 0.430 s"
+        );
+        let n = m
+            .crossover_step_vs_best_stock()
+            .expect("attention does cross over");
+        assert!(
+            (n - 672.3).abs() < 0.5,
+            "crossover was step {n}, expected about 672"
+        );
+        // And the definition holds: the two arms are level there.
+        let a = m.cumulative_seconds(Arm::Blaze, n);
+        let b = m.cumulative_seconds(m.best_stock_arm(), n);
+        assert!(
+            (a - b).abs() < 1e-6,
+            "arms not level at the crossover: {a} vs {b}"
+        );
+    }
+
+    #[test]
+    fn the_other_three_architectures_have_no_crossover_and_do_not_fake_one() {
+        // On these the planner picks the same plan the lucky guess would have, so it
+        // matches the rate exactly and never repays the fee. A number here would be
+        // a division by roughly zero presented as a forecast.
+        for key in ["mlp1025", "chain", "cnn"] {
+            let m = model(key);
+            assert!(
+                m.crossover_step_vs_best_stock().is_none(),
+                "{key} claimed a crossover it cannot have"
+            );
+            assert_eq!(
+                m.advantage_gain_ms_per_step(),
+                0.0,
+                "{key} claimed a per-step gain"
+            );
+            let late = m.advantage_seconds(100_000.0);
+            let fee = m.selection_fee_seconds();
+            assert!(
+                (late + fee).abs() < 1e-6,
+                "{key}: the gap should stay exactly the fee, was {late} against a fee of {fee}"
+            );
+        }
+    }
+
+    #[test]
+    fn blaze_is_never_slower_than_the_best_stock_arm_once_settled() {
+        for key in ["attention", "mlp1025", "chain", "cnn"] {
+            let m = model(key);
+            assert!(
+                m.rate_ms(Arm::Blaze) <= m.rate_ms(m.best_stock_arm()) + 1e-9,
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn loss_and_accuracy_are_identical_across_arms_because_fusion_changes_only_time() {
+        let m = model("attention");
+        for step in [0, 1, 7, 100, 446, 1999, 50_000] {
+            let lines: Vec<_> = Arm::ALL.iter().map(|a| m.log_line(*a, step)).collect();
+            for line in &lines[1..] {
+                assert_eq!(line.loss, lines[0].loss, "loss diverged at step {step}");
+                assert_eq!(
+                    line.accuracy, lines[0].accuracy,
+                    "accuracy diverged at step {step}"
+                );
+            }
+            // The step times, by contrast, must genuinely differ.
+            assert!(
+                (lines[0].step_ms - lines[1].step_ms).abs() > 1e-9,
+                "the two stock arms reported the same step time at {step}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_event_stream_is_deterministic_and_ordered() {
+        let a = model("attention");
+        let b = model("attention");
+        assert_eq!(a.events(), b.events());
+        assert!(a.events().windows(2).all(|w| w[0].step <= w[1].step));
+        // Drained exactly once each: the half-open windows must partition the run.
+        let mut drained = Vec::new();
+        let mut cursor = 0.0;
+        while cursor < 2000.0 {
+            drained.extend(a.events_between(cursor, cursor + 8.0));
+            cursor += 8.0;
+        }
+        assert_eq!(
+            drained.len(),
+            a.events().len(),
+            "an event was dropped or double-counted"
+        );
+    }
+
+    #[test]
+    fn every_architecture_narrates_something_between_warming_and_settling() {
+        // The CNN settles at step 60. A fixed 40-step pilot would have eaten the whole
+        // window and left the log silent, which is the degenerate case this guards.
+        for key in ["attention", "mlp1025", "chain", "cnn"] {
+            let m = model(key);
+            let b = &m.architecture().blaze;
+            assert!(
+                m.pilot_end_step() < b.settle_step,
+                "{key}: the pilot does not finish before the planner settles"
+            );
+            let kinds: Vec<_> = m.events().iter().map(|e| e.kind).collect();
+            for required in [
+                PlannerEventKind::WarmConverged,
+                PlannerEventKind::PilotCull,
+                PlannerEventKind::Settled,
+            ] {
+                assert!(
+                    kinds.contains(&required),
+                    "{key} never narrates {:?}",
+                    required
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_leader_changes_hands_on_attention_exactly_at_the_crossover() {
+        let m = model("attention");
+        let n = m.crossover_step_vs_best_stock().unwrap();
+        assert_ne!(
+            m.leader(n - 5.0),
+            Arm::Blaze,
+            "blaze led before it had repaid the fee"
+        );
+        assert_eq!(
+            m.leader(n + 5.0),
+            Arm::Blaze,
+            "blaze did not take the lead after crossing"
+        );
+    }
+
+    #[test]
+    fn jitter_is_bounded_reproducible_and_not_constant() {
+        let mut seen_low = false;
+        let mut seen_high = false;
+        for step in 0..500 {
+            let j = deterministic_jitter(step as f64);
+            assert!(
+                (-1.0..=1.0).contains(&j),
+                "jitter escaped its range at {step}: {j}"
+            );
+            if j < -0.2 {
+                seen_low = true;
+            }
+            if j > 0.2 {
+                seen_high = true;
+            }
+            assert_eq!(
+                j,
+                deterministic_jitter(step as f64),
+                "jitter is not reproducible"
+            );
+        }
+        assert!(
+            seen_low && seen_high,
+            "jitter never moved in both directions"
+        );
+    }
+
+    #[test]
+    fn a_zero_step_run_is_a_dead_heat_rather_than_a_panic() {
+        let m = model("attention");
+        for arm in Arm::ALL {
+            assert_eq!(m.cumulative_seconds(arm, 0.0), 0.0);
+        }
+        assert_eq!(m.advantage_seconds(0.0), 0.0);
+        assert!(!m.verdict_sentence(0.0).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod rendered_text_is_drawable_tests {
+    use super::*;
+    use crate::load_measured_rates::MeasuredRates;
+
+    /// egui's bundled fonts do not carry these, so any one of them reaching a string
+    /// the app draws is an empty box on screen. The mockup used all five.
+    const TOFU: [char; 5] = ['★', '✂', '✓', '✗', '⚙'];
+
+    /// Every non-ASCII character the log and verdict strings are allowed to contain.
+    const ALLOWED_NON_ASCII: [char; 6] = ['·', '─', '→', '◈', '◆', '»'];
+
+    #[test]
+    fn no_generated_string_contains_a_character_the_bundled_fonts_cannot_draw() {
+        let rates = MeasuredRates::load_embedded();
+        for arch in &rates.architectures {
+            let m = RaceModel::new(arch.clone());
+            let mut strings: Vec<String> = m.events().iter().map(|e| e.text.clone()).collect();
+            strings.push(m.verdict_sentence(50.0));
+            strings.push(m.verdict_sentence(100_000.0));
+            for arm in Arm::ALL {
+                strings.push(m.log_line(arm, 128).render());
+                strings.push(arm.title().to_string());
+                strings.push(arm.badge().to_string());
+            }
+            for s in strings {
+                for c in s.chars() {
+                    assert!(
+                        !TOFU.contains(&c),
+                        "{}: {s:?} contains tofu {c:?}",
+                        arch.key
+                    );
+                    assert!(
+                        c.is_ascii() || ALLOWED_NON_ASCII.contains(&c),
+                        "{}: {s:?} contains unvetted non-ASCII {c:?}",
+                        arch.key
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_generated_string_contains_an_em_dash() {
+        // A hard copy rule for this project, and the mockup this app is ported from
+        // is full of them.
+        let rates = MeasuredRates::load_embedded();
+        for arch in &rates.architectures {
+            let m = RaceModel::new(arch.clone());
+            for e in m.events() {
+                assert!(!e.text.contains('\u{2014}'), "em dash in {:?}", e.text);
+            }
+            assert!(!m.verdict_sentence(9000.0).contains('\u{2014}'));
+        }
+    }
+}

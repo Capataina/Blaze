@@ -1,0 +1,193 @@
+//! Blaze's interactive research platform.
+//!
+//! Two ways in, sharing one simulator:
+//!
+//! ```text
+//! cargo run -p blaze-gui --release
+//! cargo run -p blaze-gui -- --headless --lane headline --steps 2000
+//! ```
+//!
+//! The window and the headless pilot call the same `RaceModel`, so anything an agent
+//! can check on the command line is the same arithmetic a viewer is watching.
+
+mod design_tokens;
+mod draw_advantage_over_best_stock_chart;
+mod draw_atmosphere_layers;
+mod draw_chart_primitives;
+mod draw_cumulative_race_chart;
+mod draw_organic_ascii_flame;
+mod inspect_layout_geometry;
+mod load_measured_rates;
+mod place_row_with_left_and_right;
+mod render_lane_cockpit;
+mod render_research_page;
+mod render_stub_page;
+mod simulate_race_from_measured_rates;
+mod run_app_shell;
+mod run_headless_pilot;
+mod show_ignition_overlay;
+
+/// Maps a lane name to the architecture it races. Lanes are the viewer's vocabulary;
+/// architectures are the data file's.
+fn architecture_for_lane(lane: &str) -> Option<&'static str> {
+    match lane {
+        "headline" => Some("attention"),
+        "guessed-right" => Some("mlp1025"),
+        "guessed-wrong" => Some("chain"),
+        _ => None,
+    }
+}
+
+fn flag_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map(|s| s.as_str())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print_usage();
+        return;
+    }
+
+    // A text render of the flame field, so a change to its geometry can be looked at
+    // without opening a window. This is how the tip NaN and the invisible embers were
+    // both found.
+    if args.iter().any(|a| a == "--flame-preview") {
+        let seconds: f32 = flag_value(&args, "--seconds").and_then(|v| v.parse().ok()).unwrap_or(2.0);
+        print!("{}", draw_organic_ascii_flame::preview_as_text(46, 40, 0xB1A2E, seconds));
+        return;
+    }
+
+    // Prints where every string and rectangle actually landed, with no window and no
+    // GPU. This is how layout is checked: overlaps, overflow and bad wrapping are
+    // arithmetic on rectangles, not something to squint at in a screenshot.
+    if args.iter().any(|a| a == "--layout-report") {
+        let page = flag_value(&args, "--page").unwrap_or("lane").to_string();
+        let width: f32 = flag_value(&args, "--width").and_then(|v| v.parse().ok()).unwrap_or(1440.0);
+        let height: f32 = flag_value(&args, "--height").and_then(|v| v.parse().ok()).unwrap_or(920.0);
+        let rail = args.iter().any(|a| a == "--rail-open");
+        let snap = inspect_layout_geometry::snapshot(&page, egui::vec2(width, height), 4, rail);
+        let problems = snap.problems().len();
+        print!("{}", snap.report());
+        std::process::exit(if problems == 0 { 0 } else { 1 });
+    }
+
+    if args.iter().any(|a| a == "--headless") {
+        let steps: u64 = flag_value(&args, "--steps").and_then(|v| v.parse().ok()).unwrap_or(2000);
+        // `--arch` names a data-file key directly, which is how the three architectures
+        // with no lane of their own still get verified.
+        let architecture = match flag_value(&args, "--arch") {
+            Some(key) => key.to_string(),
+            None => {
+                let lane = flag_value(&args, "--lane").unwrap_or("headline");
+                match architecture_for_lane(lane) {
+                    Some(key) => key.to_string(),
+                    None => {
+                        eprintln!(
+                            "unknown lane {lane:?}. Known lanes: headline, guessed-right, guessed-wrong. \
+                             Use --arch to name an architecture directly."
+                        );
+                        std::process::exit(2);
+                    }
+                }
+            }
+        };
+        std::process::exit(run_headless_pilot::run(&architecture, steps));
+    }
+
+    let reduced_motion = args.iter().any(|a| a == "--reduced-motion") || prefers_reduced_motion();
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1440.0, 920.0])
+            .with_min_inner_size([1080.0, 720.0])
+            .with_title("Blaze · measured, not guessed"),
+        ..Default::default()
+    };
+
+    if let Err(error) = eframe::run_native(
+        "blaze-gui",
+        options,
+        Box::new(move |cc| Ok(Box::new(run_app_shell::BlazeApp::new(&cc.egui_ctx, reduced_motion)))),
+    ) {
+        eprintln!("could not open the window: {error}");
+        std::process::exit(1);
+    }
+}
+
+/// Honours the system's reduce-motion setting where the platform exposes one, and the
+/// `BLAZE_GUI_REDUCED_MOTION` environment variable everywhere. Failing to read the
+/// setting means motion stays on, which is the safe default: a missing preference is
+/// not a preference for stillness.
+fn prefers_reduced_motion() -> bool {
+    if let Ok(value) = std::env::var("BLAZE_GUI_REDUCED_MOTION") {
+        return value != "0" && !value.is_empty();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(output) = std::process::Command::new("defaults")
+            .args(["read", "com.apple.universalaccess", "reduceMotion"])
+            .output()
+        {
+            if output.status.success() {
+                return String::from_utf8_lossy(&output.stdout).trim() == "1";
+            }
+        }
+    }
+    false
+}
+
+fn print_usage() {
+    println!(
+        "blaze-gui · Blaze's interactive research platform
+
+  cargo run -p blaze-gui --release
+      Open the window.
+
+  cargo run -p blaze-gui -- --headless [--lane NAME | --arch KEY] [--steps N]
+      Run the same simulation with no window and print it as JSON Lines,
+      one object per line, ending in a single verdict object.
+      Lanes: headline, guessed-right, guessed-wrong.
+      Architectures: attention, mlp1025, chain, cnn.
+
+  cargo run -p blaze-gui -- --flame-preview [--seconds S]
+      Render the ignition flame as text, for checking its geometry.
+
+  cargo run -p blaze-gui -- --layout-report [--page NAME] [--width W] [--height H] [--rail-open]
+      Draw a page with no window and print where everything landed, then
+      list every overlap, overflow and badly wrapped label. Exits 1 if any
+      problem was found. Pages: research, lane, guessed-right,
+      guessed-wrong, matrix, designer.
+
+  --reduced-motion   hold every animation still.
+  --help             this message."
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_lane_maps_to_an_architecture_that_exists_in_the_bundle() {
+        let rates = load_measured_rates::MeasuredRates::load_embedded();
+        for lane in ["headline", "guessed-right", "guessed-wrong"] {
+            let key = architecture_for_lane(lane).expect("lane must map");
+            assert!(rates.architecture(key).is_some(), "lane {lane} maps to missing {key}");
+        }
+        assert!(architecture_for_lane("nonsense").is_none());
+    }
+
+    #[test]
+    fn flag_parsing_handles_a_missing_value_at_the_end_of_the_arguments() {
+        let args: Vec<String> = ["--steps"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(flag_value(&args, "--steps"), None);
+        let args: Vec<String> = ["--steps", "500"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(flag_value(&args, "--steps"), Some("500"));
+        assert_eq!(flag_value(&args, "--absent"), None);
+    }
+}

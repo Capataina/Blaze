@@ -1,0 +1,184 @@
+//! The second chart: one line, showing what Blaze is actually worth against the best
+//! stock setting.
+//!
+//! **This replaces a "gap behind the leader" design that was rejected**, and the
+//! reason is worth keeping. That chart drew all three arms as distance behind
+//! whichever was currently ahead, so every line was non-negative, the leader sat
+//! pinned at zero, and a change of leader made two lines swap places for reasons the
+//! chart itself could not show. It measured the wrong thing and confused people.
+//!
+//! This one plots a single quantity: `best_stock_time - blaze_time`, in seconds.
+//! Below the line, Blaze is behind and is still repaying the selection fee. Above it,
+//! Blaze is ahead. The zero crossing is the fee being repaid, and it is the same
+//! event the main chart marks with a diamond, which is the point: one number, two
+//! views, and the viewer can tie them together.
+
+use crate::design_tokens::{BLAZE, DIM, FLAME_1, HAIRLINE_BRIGHT, MUTED, STOCK_A, mono};
+use crate::draw_chart_primitives::{dashed_polyline, map_range, nice_tick_step};
+use crate::simulate_race_from_measured_rates::RaceModel;
+use egui::{Align2, Painter, Pos2, Rect, Stroke};
+
+pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64, horizon: f64) {
+    let plot = Rect::from_min_max(
+        Pos2::new(area.left() + 46.0, area.top() + 14.0),
+        Pos2::new(area.right() - 12.0, area.bottom() - 4.0),
+    );
+    if plot.width() < 40.0 || plot.height() < 24.0 {
+        return;
+    }
+
+    painter.text(
+        Pos2::new(area.left() + 46.0, area.top()),
+        Align2::LEFT_TOP,
+        "BLAZE VS THE BEST STOCK SETTING",
+        mono(9.5),
+        MUTED,
+    );
+
+    // The domain is symmetric about zero so that "ahead" and "behind" are read at the
+    // same scale. A viewer comparing a 0.4 s debt against a 2 s lead on two different
+    // scales would draw the wrong conclusion from the picture.
+    let extreme = (0..=48)
+        .map(|i| model.advantage_seconds(horizon * i as f64 / 48.0).abs())
+        .fold(0.05f64, f64::max)
+        * 1.2;
+
+    let to_x = |s: f64| map_range(s, (0.0, horizon), (plot.left(), plot.right()));
+    let to_y = |v: f64| map_range(v, (-extreme, extreme), (plot.bottom(), plot.top()));
+
+    // ── the zero line, which is the whole reference ───────────────────────────
+    let zero_y = to_y(0.0);
+    painter.line_segment(
+        [Pos2::new(plot.left(), zero_y), Pos2::new(plot.right(), zero_y)],
+        Stroke::new(1.0, HAIRLINE_BRIGHT),
+    );
+    painter.text(
+        Pos2::new(plot.left() - 6.0, zero_y),
+        Align2::RIGHT_CENTER,
+        "even",
+        mono(9.5),
+        MUTED,
+    );
+
+    let tick = nice_tick_step(extreme, 2.0);
+    for sign in [-1.0, 1.0] {
+        let v = tick * sign;
+        if v.abs() <= extreme {
+            painter.text(
+                Pos2::new(plot.left() - 6.0, to_y(v)),
+                Align2::RIGHT_CENTER,
+                format!("{v:+.1}"),
+                mono(9.0),
+                DIM,
+            );
+        }
+    }
+    painter.text(
+        Pos2::new(plot.right() - 2.0, plot.top() + 1.0),
+        Align2::RIGHT_TOP,
+        "ahead, seconds saved",
+        mono(9.0),
+        BLAZE.gamma_multiply(0.8),
+    );
+    painter.text(
+        Pos2::new(plot.right() - 2.0, plot.bottom() - 1.0),
+        Align2::RIGHT_BOTTOM,
+        "behind, fee not yet repaid",
+        mono(9.0),
+        STOCK_A.gamma_multiply(0.8),
+    );
+
+    let sample = |from: f64, to: f64| -> Vec<Pos2> {
+        if to <= from {
+            return Vec::new();
+        }
+        (0..=80)
+            .map(|i| {
+                let s = from + (to - from) * i as f64 / 80.0;
+                Pos2::new(to_x(s), to_y(model.advantage_seconds(s)))
+            })
+            .collect()
+    };
+
+    // Forecast first, so the live line draws over it.
+    let ahead = sample(step, horizon);
+    dashed_polyline(painter, &ahead, Stroke::new(1.3, BLAZE.gamma_multiply(0.5)), 5.0, 5.0);
+
+    let live = sample(0.0, step.min(horizon));
+    if live.len() >= 2 {
+        painter.add(egui::Shape::line(live.clone(), Stroke::new(2.0, BLAZE)));
+        if let Some(head) = live.last() {
+            painter.circle_filled(*head, 3.0, BLAZE);
+        }
+    }
+
+    // The zero crossing, labelled where it happens rather than in a caption.
+    if let Some(n) = model.crossover_step_vs_best_stock() {
+        if n <= horizon {
+            let x = to_x(n);
+            crate::draw_cumulative_race_chart::draw_diamond(
+                painter,
+                Pos2::new(x, zero_y),
+                4.0,
+                FLAME_1,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::load_measured_rates::MeasuredRates;
+    use crate::simulate_race_from_measured_rates::RaceModel;
+
+    fn model(key: &str) -> RaceModel {
+        let r = MeasuredRates::load_embedded();
+        RaceModel::new(r.architecture(key).unwrap().clone())
+    }
+
+    #[test]
+    fn the_plotted_quantity_starts_at_zero_dips_negative_then_turns_positive() {
+        // The shape of this line is the argument the chart makes, so it is asserted
+        // rather than left to the eye.
+        let m = model("attention");
+        assert_eq!(m.advantage_seconds(0.0), 0.0);
+        let during_sampling = m.advantage_seconds(300.0);
+        assert!(during_sampling < 0.0, "blaze was not behind while sampling: {during_sampling}");
+        let n = m.crossover_step_vs_best_stock().unwrap();
+        assert!(m.advantage_seconds(n - 20.0) < 0.0, "already ahead before the crossover");
+        assert!(m.advantage_seconds(n + 20.0) > 0.0, "still behind after the crossover");
+        assert!((m.advantage_seconds(n)).abs() < 1e-6, "the line does not touch zero at the crossover");
+    }
+
+    #[test]
+    fn on_an_architecture_with_no_crossover_the_line_never_rises_above_zero() {
+        // The honest case. mlp1025, chain and cnn all end with Blaze matching the best
+        // stock rate, so the line flattens at minus the fee and stays there. A chart
+        // that curved upward here would be inventing a win.
+        for key in ["mlp1025", "chain", "cnn"] {
+            let m = model(key);
+            for step in [0.0, 50.0, 500.0, 20_000.0, 5_000_000.0] {
+                assert!(
+                    m.advantage_seconds(step) <= 1e-9,
+                    "{key} claimed to be ahead by {} at step {step}",
+                    m.advantage_seconds(step)
+                );
+            }
+            // And it flattens rather than sinking forever.
+            let a = m.advantage_seconds(100_000.0);
+            let b = m.advantage_seconds(200_000.0);
+            assert!((a - b).abs() < 1e-6, "{key}: the gap kept growing after settling");
+        }
+    }
+
+    #[test]
+    fn the_line_is_finite_across_a_very_long_run() {
+        for key in ["attention", "mlp1025", "chain", "cnn"] {
+            let m = model(key);
+            for i in 0..200 {
+                let v = m.advantage_seconds(i as f64 * 100_000.0);
+                assert!(v.is_finite(), "{key} produced {v}");
+            }
+        }
+    }
+}

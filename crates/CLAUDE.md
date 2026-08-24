@@ -15,8 +15,11 @@ crates/
 │                    See its own CLAUDE.md
 ├─ blaze-bench/      the measurement rig and the core's first consumer.
 │                    See its own CLAUDE.md
-└─ blaze-baseline/   the stock arm — same workloads, pristine Burn.
-                     EXCLUDED from the workspace. See its own CLAUDE.md
+├─ blaze-baseline/   the stock arm — same workloads, pristine Burn.
+│                    EXCLUDED from the workspace. See its own CLAUDE.md
+└─ blaze-gui/        the interactive research platform: an arithmetic simulator that
+                     replays the measured rates as a live race. ZERO Burn dependencies,
+                     by design. See its own CLAUDE.md
 ```
 
 ## How the four fit together
@@ -46,6 +49,18 @@ The arrows are the whole architecture, and every one of them is a decision recor
             └─────────────────┘
                     ▲
                     └── networks/ shared BY SOURCE via #[path], never as a crate
+
+            ┌─────────────────┐
+            │    blaze-gui    │──────▶  eframe · egui · serde     and NOTHING else
+            │  the simulator  │
+            └────────┬────────┘
+                     ▼
+            assets/measured_rates.json     a COMMITTED FILE, not a crate
+
+    The gui has no arrow into Burn, into vendor/, or into any Blaze crate. It
+    consumes numbers the other crates measured, but it consumes them from a file
+    checked into the repository. That is what lets the app run on a machine with
+    no GPU, no Burn checkout, and no build of anything else here.
 ```
 
 Read left to right, that is one claim per crate:
@@ -56,6 +71,7 @@ Read left to right, that is one claim per crate:
 | `blaze-burn` | translating core's candidates into Burn's fusion controls | how a candidate was chosen |
 | `blaze-bench` | workloads, timing protocol, the comparison arms | how a plan is applied |
 | `blaze-baseline` | running the same workloads against unpatched Burn | every Blaze crate — that absence is what makes it a baseline |
+| `blaze-gui` | replaying measured rates as a live race, and drawing it | Burn, GPUs, and how any number was obtained — it reads a committed file |
 
 Two of those boundaries are load-bearing rather than tidy.
 
@@ -94,7 +110,9 @@ Both directories are gitignored; the patch is the only tracked copy of the Burn-
 
 ## What is still ahead
 
-`blaze-gui` is the one planned crate that does not exist. It is **not** a runner: settled 2026-08-24, it is an arithmetic simulator that computes every column from the project's already-measured rates and fees and draws them as if running, so three lanes race at zero GPU cost with speed control and pausing. The root `CLAUDE.md`'s *"the GUI is an interactive research platform, not a dashboard"* entry owns the design, the lightweight constraint, and the agent-pilotable requirement; it is not restated here.
+`blaze-gui` **now exists**, as of 2026-08-24: the simulator core, the headless pilot, the app shell, the ignition screen and one full lane page. Four of its six pages are still styled stubs, and its own `CLAUDE.md` owns what remains. The root `CLAUDE.md`'s *"the GUI is an interactive research platform, not a dashboard"* entry owns the design, the lightweight constraint, and the agent-pilotable requirement; neither is restated here.
+
+Two things about it belong at this level rather than inside it. **It is the only member with no path into `vendor/`**, which is deliberate and is what the dependency diagram above records. And **the agent-pilotable requirement is met by two flags rather than one**: `--headless` prints the same race the window draws, and `--layout-report` draws a page with no window and reports where every string landed, so both the numbers and the layout are checkable without a screen.
 
 Nothing else in the folder is pending. The `blaze-core` / `blaze-burn` split that earlier revisions of this file listed as future v2 work has landed: `blaze-core` in `ea0c318`, then `blaze-burn` and `blaze-baseline` together in `9ab838d`, which is also where the adaptive runtime path started running and the patch was first priced against stock Burn. `blaze-bench` became the core's consumer as planned rather than being replaced.
 
@@ -104,6 +122,7 @@ Nothing else in the folder is pending. The `blaze-core` / `blaze-burn` split tha
 - **The measurement protocol is a stable interface.** Anything that changes how a sample is taken invalidates comparison with every number already recorded, so it changes with the same care as a public API.
 - **Every number carries its provenance** — machine, Burn revision, autotune level, sample count, and the noise band it was measured against. A figure without those is not a measurement. The numbers themselves live in the root `CLAUDE.md`, not here.
 - **The dependency arrow never reverses.** Burn takes no path dependency on any Blaze crate, and `blaze-core` takes no dependency on anything. A change that adds either is a change to the architecture, not a convenience.
+- **`blaze-gui` stays free of Burn.** `cargo tree -p blaze-gui | grep -i burn` returning nothing is a standing check. The moment it links Burn it stops being runnable by a stranger with no GPU, which is the only reason it exists.
 
 ## Place in the whole
 

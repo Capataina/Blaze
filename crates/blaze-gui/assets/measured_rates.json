@@ -1,0 +1,79 @@
+{
+  "provenance": {
+    "machine": "Apple M5 (base), MacBook Pro",
+    "burn_rev": "2c06be35",
+    "burn_version": "0.22.0-pre.2",
+    "measured": "2026-08-24",
+    "note": "Rates and fees replayed from branch 2 bench runs. Nothing in this file is simulated; the simulation is what the app does with it."
+  },
+  "architectures": [
+    {
+      "key": "attention",
+      "label": "attention stack",
+      "shape": "attention · batch 8 · seq 256 · dim 256",
+      "op_count": 9,
+      "stock_full_ms": 43.6,
+      "stock_none_ms": 45.9,
+      "blaze": {
+        "warm_end_step": 16,
+        "settle_step": 446,
+        "sampling_avg_ms": 44.6,
+        "settled_ms": 41.7,
+        "decision": "intermediate",
+        "winning_cut_label": "cut at the softmax boundary",
+        "winning_cuts": [4]
+      }
+    },
+    {
+      "key": "mlp1025",
+      "label": "residual MLP w1025",
+      "shape": "residual MLP · batch 256 · width 1025 · depth 8",
+      "op_count": 9,
+      "stock_full_ms": 120.9,
+      "stock_none_ms": 97.3,
+      "blaze": {
+        "warm_end_step": 16,
+        "settle_step": 121,
+        "sampling_avg_ms": 108.0,
+        "settled_ms": 97.3,
+        "decision": "no fusion",
+        "winning_cut_label": "every operation left alone",
+        "winning_cuts": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    },
+    {
+      "key": "chain",
+      "label": "elementwise chain",
+      "shape": "elementwise chain · batch 512 · width 4096 · depth 48",
+      "op_count": 9,
+      "stock_full_ms": 3.14,
+      "stock_none_ms": 45.1,
+      "blaze": {
+        "warm_end_step": 16,
+        "settle_step": 96,
+        "sampling_avg_ms": 8.0,
+        "settled_ms": 3.14,
+        "decision": "kept full fusion",
+        "winning_cut_label": "one welded kernel, the framework was right",
+        "winning_cuts": []
+      }
+    },
+    {
+      "key": "cnn",
+      "label": "convolutional net",
+      "shape": "convolutional net · batch 64 · 64x64 · 32 channels · depth 3",
+      "op_count": 9,
+      "stock_full_ms": 15.3,
+      "stock_none_ms": 36.1,
+      "blaze": {
+        "warm_end_step": 16,
+        "settle_step": 60,
+        "sampling_avg_ms": 18.0,
+        "settled_ms": 15.3,
+        "decision": "kept full fusion",
+        "winning_cut_label": "one welded kernel, the framework was right",
+        "winning_cuts": []
+      }
+    }
+  ]
+}

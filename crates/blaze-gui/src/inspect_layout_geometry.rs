@@ -1,0 +1,459 @@
+//! Runs the real interface with no window and reports where everything landed.
+//!
+//! **Why this exists.** Every layout defect this crate has had was a geometry
+//! mistake: two strings drawn over each other, a row of cards wider than the column
+//! that was supposed to contain them, a wrapping label given no width to wrap inside.
+//! None of those needs an eye to detect. They are arithmetic on rectangles, and a
+//! screenshot is a slow, unreliable and privacy-invading way to do arithmetic.
+//!
+//! `egui::Context::run_ui` produces a full frame of shapes on the CPU, with the real
+//! fonts, the real layout code and the real widget tree, and no GPU anywhere. This
+//! module drives it, collects every drawn string and rectangle with its position, and
+//! answers the questions a person would otherwise squint at:
+//!
+//! ```text
+//! do any two strings overlap?          text rect intersection
+//! is anything off the edge?            bounds against the viewport
+//! did a column overflow its parent?    child extent against parent extent
+//! is a label wrapping too narrow?      rect height against its font height
+//! is there a huge dead gap?            vertical distance between neighbours
+//! ```
+
+use crate::design_tokens;
+use crate::run_app_shell::BlazeApp;
+use egui::{Context, Pos2, RawInput, Rect, Vec2};
+
+/// One string as it was actually drawn.
+#[derive(Debug, Clone)]
+pub struct PlacedText {
+    pub text: String,
+    pub rect: Rect,
+    /// Height of one line in this string's font, used to tell a wrapped label from a
+    /// single-line one.
+    #[allow(dead_code, reason = "read by the report and by future layout checks")]
+    pub row_height: f32,
+    pub rows: usize,
+}
+
+/// Everything drawn in one frame.
+pub struct LayoutSnapshot {
+    pub page: String,
+    pub viewport: Rect,
+    pub texts: Vec<PlacedText>,
+    pub rects: Vec<Rect>,
+    /// Whether the page scrolls vertically.
+    ///
+    /// This changes what counts as a defect. On a scrolling page, content below the
+    /// fold is the page working; on the cockpit, which is a fixed single screen, it is
+    /// content the viewer can never reach. Horizontal overflow is a defect on both,
+    /// because nothing here scrolls sideways.
+    pub scrolls: bool,
+}
+
+/// Draws `page` at the given size and collects the result.
+///
+/// Several frames are run because egui is immediate mode with one-frame-late sizing:
+/// a panel's width, a wrapped label's height and any animated value all settle after
+/// the first pass. Measuring frame one measures a transient.
+pub fn snapshot(page: &str, size: Vec2, frames: usize, rail_hovered: bool) -> LayoutSnapshot {
+    let ctx = Context::default();
+    design_tokens::install(&ctx);
+    let mut app = BlazeApp::new(&ctx, true);
+    assert!(app.show_page(page), "unknown page {page:?}");
+    app.set_rail_hovered(rail_hovered);
+
+    let viewport = Rect::from_min_size(Pos2::ZERO, size);
+    let mut output: Option<egui::FullOutput> = None;
+    for _ in 0..frames.max(1) {
+        let input = RawInput {
+            screen_rect: Some(viewport),
+            ..Default::default()
+        };
+        app.set_rail_hovered(rail_hovered);
+        if let Some(mut previous) = output.take() {
+            // epaint panics on drop if a font atlas update was never consumed. There is
+            // no renderer here to consume it, so it is discarded explicitly.
+            previous.textures_delta.clear();
+        }
+        output = Some(ctx.run_ui(input, |ui| app.draw(ui)));
+    }
+
+    let mut texts = Vec::new();
+    let mut rects = Vec::new();
+    let mut output = output.expect("at least one frame ran");
+    output.textures_delta.clear();
+    for clipped in output.shapes {
+        collect(&clipped.shape, &mut texts, &mut rects);
+    }
+    let scrolls = !matches!(page, "lane" | "headline");
+    LayoutSnapshot { page: page.to_string(), viewport, texts, rects, scrolls }
+}
+
+fn collect(shape: &egui::Shape, texts: &mut Vec<PlacedText>, rects: &mut Vec<Rect>) {
+    match shape {
+        egui::Shape::Vec(children) => {
+            for child in children {
+                collect(child, texts, rects);
+            }
+        }
+        egui::Shape::Text(text) => {
+            let galley = &text.galley;
+            let content = galley.text().trim().to_string();
+            if content.is_empty() {
+                return;
+            }
+            // The flame is thousands of single-glyph cells. They are decoration, they
+            // are checked by their own tests, and including them here would bury every
+            // real string under them.
+            if content.chars().count() == 1
+                && crate::design_tokens::FLAME_GLYPHS.contains(&content.chars().next().unwrap())
+            {
+                return;
+            }
+            texts.push(PlacedText {
+                text: content,
+                rect: Rect::from_min_size(text.pos, galley.size()),
+                row_height: galley.rows.first().map(|r| r.height()).unwrap_or(0.0),
+                rows: galley.rows.len(),
+            });
+        }
+        egui::Shape::Rect(r) => {
+            // Only rectangles that actually paint something. egui emits invisible
+            // bookkeeping rectangles for panels and frames, and flagging those as
+            // overflow would bury the visible card that genuinely escaped its column.
+            let paints = r.fill.a() > 0 || (r.stroke.width > 0.0 && r.stroke.color.a() > 0);
+            if paints {
+                rects.push(r.rect);
+            }
+        }
+        _ => {}
+    }
+}
+
+impl LayoutSnapshot {
+    /// Rectangles drawn outside the window. Panels and cards are the things that
+    /// overflow first, and they overflow silently: a card whose right edge is past the
+    /// window simply loses its border, which looks like a design choice.
+    pub fn rects_out_of_bounds(&self) -> Vec<Rect> {
+        let allowed = self.bounds();
+        self.rects
+            .iter()
+            .filter(|r| r.is_positive() && !allowed.contains_rect(**r))
+            .copied()
+            .collect()
+    }
+
+    /// The rectangle content must stay inside, which is the window horizontally and,
+    /// on a scrolling page, unbounded below.
+    fn bounds(&self) -> Rect {
+        let mut allowed = self.viewport.expand(1.0);
+        if self.scrolls {
+            allowed.max.y = f32::INFINITY;
+        }
+        allowed
+    }
+
+    /// Strings drawn wholly or partly outside the window.
+    pub fn out_of_bounds(&self) -> Vec<&PlacedText> {
+        // A one pixel tolerance: a glyph's reported box routinely sits a hair outside
+        // its layout box without anything being visibly clipped. Below the fold on a
+        // scrolling page is not out of bounds, it is the page scrolling.
+        let allowed = self.bounds();
+        self.texts
+            .iter()
+            .filter(|t| !allowed.contains_rect(t.rect))
+            .collect()
+    }
+
+    /// Pairs of strings that are drawn on top of each other.
+    ///
+    /// The threshold is a fraction of the smaller rectangle rather than any overlap at
+    /// all, because adjacent glyph boxes touch constantly and a shared edge is not a
+    /// collision.
+    pub fn overlapping_text(&self) -> Vec<(&PlacedText, &PlacedText)> {
+        let mut found = Vec::new();
+        for (i, a) in self.texts.iter().enumerate() {
+            for b in self.texts.iter().skip(i + 1) {
+                let overlap = a.rect.intersect(b.rect);
+                if !overlap.is_positive() {
+                    continue;
+                }
+                let area = overlap.width() * overlap.height();
+                let smaller = (a.rect.width() * a.rect.height())
+                    .min(b.rect.width() * b.rect.height())
+                    .max(1.0);
+                if area / smaller > 0.30 {
+                    found.push((a, b));
+                }
+            }
+        }
+        found
+    }
+
+    /// Labels that wrapped so tightly they are taller than they are wide, which is the
+    /// signature of a wrapping label given no width to wrap inside.
+    pub fn shredded_labels(&self) -> Vec<&PlacedText> {
+        self.texts
+            .iter()
+            .filter(|t| {
+                t.rows >= 3 && t.rect.height() > t.rect.width() && t.text.chars().count() > 12
+            })
+            .collect()
+    }
+
+    /// The lowest point anything was drawn at, which says whether the page fills the
+    /// window or leaves a dead band at the bottom.
+    pub fn content_bottom(&self) -> f32 {
+        self.texts
+            .iter()
+            .map(|t| t.rect.bottom())
+            .chain(self.rects.iter().map(|r| r.bottom()))
+            .fold(0.0f32, f32::max)
+    }
+
+    pub fn content_right(&self) -> f32 {
+        self.texts
+            .iter()
+            .map(|t| t.rect.right())
+            .chain(self.rects.iter().map(|r| r.right()))
+            .fold(0.0f32, f32::max)
+    }
+
+    /// Used by the tests that assert a page actually contains what it claims to.
+    #[cfg(test)]
+    pub fn find(&self, needle: &str) -> Option<&PlacedText> {
+        self.texts.iter().find(|t| t.text.contains(needle))
+    }
+
+    /// A human-readable dump, printed by `--layout-report`.
+    pub fn report(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!(
+            "page {} at {:.0}x{:.0}\n  {} strings, {} rectangles\n  content extends to x={:.0} y={:.0}\n\n",
+            self.page,
+            self.viewport.width(),
+            self.viewport.height(),
+            self.texts.len(),
+            self.rects.len(),
+            self.content_right(),
+            self.content_bottom(),
+        ));
+
+        let mut sorted: Vec<&PlacedText> = self.texts.iter().collect();
+        sorted.sort_by(|a, b| {
+            a.rect
+                .top()
+                .partial_cmp(&b.rect.top())
+                .unwrap()
+                .then(a.rect.left().partial_cmp(&b.rect.left()).unwrap())
+        });
+        out.push_str("  y      x      w     h   rows  text\n");
+        for t in sorted {
+            let mut text = t.text.replace('\n', "\\n");
+            if text.chars().count() > 62 {
+                text = text.chars().take(59).collect::<String>() + "...";
+            }
+            out.push_str(&format!(
+                "  {:6.0} {:6.0} {:5.0} {:4.0} {:5}  {}\n",
+                t.rect.top(),
+                t.rect.left(),
+                t.rect.width(),
+                t.rect.height(),
+                t.rows,
+                text
+            ));
+        }
+
+        let problems = self.problems();
+        out.push('\n');
+        if problems.is_empty() {
+            out.push_str("  no geometry problems found\n");
+        } else {
+            out.push_str(&format!("  {} GEOMETRY PROBLEMS\n", problems.len()));
+            for p in problems {
+                out.push_str(&format!("    {p}\n"));
+            }
+        }
+        out
+    }
+
+    /// Every geometry problem, as sentences. This is what the tests assert on.
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        for t in self.out_of_bounds() {
+            problems.push(format!(
+                "off screen: {:?} at x={:.0}..{:.0} y={:.0}..{:.0}, window is {:.0}x{:.0}",
+                short(&t.text),
+                t.rect.left(),
+                t.rect.right(),
+                t.rect.top(),
+                t.rect.bottom(),
+                self.viewport.width(),
+                self.viewport.height()
+            ));
+        }
+        for r in self.rects_out_of_bounds() {
+            problems.push(format!(
+                "rectangle off screen: x={:.0}..{:.0} y={:.0}..{:.0}, window is {:.0}x{:.0}",
+                r.left(),
+                r.right(),
+                r.top(),
+                r.bottom(),
+                self.viewport.width(),
+                self.viewport.height()
+            ));
+        }
+        for (a, b) in self.overlapping_text() {
+            problems.push(format!(
+                "overlap: {:?} and {:?} both occupy x={:.0} y={:.0}",
+                short(&a.text),
+                short(&b.text),
+                a.rect.left().max(b.rect.left()),
+                a.rect.top().max(b.rect.top())
+            ));
+        }
+        for t in self.shredded_labels() {
+            problems.push(format!(
+                "shredded: {:?} wrapped into {} rows in a {:.0}pt wide box",
+                short(&t.text),
+                t.rows,
+                t.rect.width()
+            ));
+        }
+        problems
+    }
+}
+
+fn short(text: &str) -> String {
+    let flat = text.replace('\n', " ");
+    if flat.chars().count() > 40 {
+        flat.chars().take(37).collect::<String>() + "..."
+    } else {
+        flat
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sizes the app actually gets used at: the default, and the enforced minimum.
+    const SIZES: [(f32, f32); 2] = [(1440.0, 920.0), (1080.0, 720.0)];
+
+    /// Every page, so a page nobody is currently looking at cannot rot quietly.
+    const PAGES: [&str; 6] = [
+        "research",
+        "lane",
+        "guessed-right",
+        "guessed-wrong",
+        "matrix",
+        "designer",
+    ];
+
+    #[test]
+    fn no_page_draws_anything_outside_the_window_at_any_supported_size() {
+        for page in PAGES {
+            for (w, h) in SIZES {
+                for rail in [false, true] {
+                let snap = snapshot(page, Vec2::new(w, h), 4, rail);
+                let escaped = snap.out_of_bounds();
+                assert!(
+                    escaped.is_empty(),
+                    "{page} at {w}x{h} drew {} strings off screen, first: {:?} at {:?}",
+                    escaped.len(),
+                    short(&escaped[0].text),
+                    escaped[0].rect
+                );
+                let boxes = snap.rects_out_of_bounds();
+                assert!(
+                    boxes.is_empty(),
+                    "{page} at {w}x{h} (rail open: {rail}) drew a visible rectangle off screen: {:?}",
+                    boxes[0]
+                );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_page_draws_two_strings_on_top_of_each_other() {
+        for page in PAGES {
+            for (w, h) in SIZES {
+                for rail in [false, true] {
+                    let snap = snapshot(page, Vec2::new(w, h), 4, rail);
+                    let collisions = snap.overlapping_text();
+                    assert!(
+                        collisions.is_empty(),
+                        "{page} at {w}x{h} (rail open: {rail}): {:?} overlaps {:?}",
+                        short(&collisions[0].0.text),
+                        short(&collisions[0].1.text)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_label_is_shredded_into_a_vertical_column_of_words() {
+        for page in PAGES {
+            for (w, h) in SIZES {
+                let snap = snapshot(page, Vec2::new(w, h), 4, false);
+                let shredded = snap.shredded_labels();
+                assert!(
+                    shredded.is_empty(),
+                    "{page} at {w}x{h}: {:?} wrapped into {} rows in {:.0}pt",
+                    short(&shredded[0].text),
+                    shredded[0].rows,
+                    shredded[0].rect.width()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_expanded_rail_does_not_collide_with_the_page_beside_it() {
+        for page in ["research", "lane"] {
+            let snap = snapshot(page, Vec2::new(1440.0, 920.0), 4, true);
+            assert!(
+                snap.overlapping_text().is_empty(),
+                "{page}: expanded rail overlaps the page"
+            );
+            assert!(
+                snap.find("simulated from measured rates").is_some(),
+                "{page}: the expanded rail is missing its provenance block"
+            );
+        }
+    }
+
+    #[test]
+    fn the_lane_actually_fills_the_window_rather_than_stopping_halfway_down() {
+        // Dead space at the bottom of a cockpit is the defect that makes an app look
+        // unfinished even when every element is individually correct.
+        let snap = snapshot("lane", Vec2::new(1440.0, 920.0), 4, false);
+        let bottom = snap.content_bottom();
+        assert!(
+            bottom > 920.0 * 0.92,
+            "the lane stops at y={bottom:.0} in a 920pt window, leaving {:.0}pt of dead space",
+            920.0 - bottom
+        );
+    }
+
+    #[test]
+    fn the_lane_shows_all_three_arms_and_both_charts() {
+        let snap = snapshot("lane", Vec2::new(1440.0, 920.0), 4, false);
+        for required in [
+            "STOCK · FULL FUSION",
+            "STOCK · NO FUSION",
+            "BLAZE · ADAPTIVE",
+            "CUMULATIVE TRAINING TIME",
+            "BLAZE VS THE BEST STOCK SETTING",
+            "The plan Burn cannot pick",
+            "SIMULATED from rates measured",
+        ] {
+            assert!(
+                snap.find(required).is_some(),
+                "the lane is missing {required:?}"
+            );
+        }
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "blaze-gui"
+version = "0.1.0"
+edition = "2024"
+description = "The interactive research platform: an arithmetic simulator that replays Blaze's measured rates as a live race."
+
+# Deliberately no Burn, no blaze-core, no vendor path dependency. This crate
+# renders arithmetic over a bundled measurements file; it never runs a kernel.
+# `cargo tree -p blaze-gui | grep -i burn` returning nothing is a standing check.
+[dependencies]
+eframe = { version = "0.36", default-features = false, features = ["default_fonts", "wgpu"] }
+egui = "0.36"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

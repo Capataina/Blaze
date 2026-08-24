@@ -127,8 +127,13 @@ Blaze/
 │  ├─ blaze-core/     The planner. ZERO dependencies — see its own CLAUDE.md
 │  ├─ blaze-burn/     The adapter, and the only crate that knows both sides
 │  ├─ blaze-bench/    The v1 feasibility rig — see its own CLAUDE.md
-│  └─ blaze-baseline/ The stock arm: the same workloads against PRISTINE Burn, so the
+│  ├─ blaze-baseline/ The stock arm: the same workloads against PRISTINE Burn, so the
 │                     patch itself can be priced. Excluded from the workspace
+│  └─ blaze-gui/      The interactive research platform: an arithmetic simulator that
+│                     replays the measured rates as a live race, with ZERO Burn
+│                     dependencies. `cargo run -p blaze-gui --release`. Also runs
+│                     headless (`--headless`, JSON Lines) and reports its own layout
+│                     with no window (`--layout-report`) — see its own CLAUDE.md
 └─ vendor/           GITIGNORED ENTIRELY. Reconstructed by scripts/setup-burn.sh
    ├─ burn-stock/    PRISTINE at the pinned revision. The BASELINE, never edited —
    │                 setup-burn.sh refuses to proceed if it has local modifications
