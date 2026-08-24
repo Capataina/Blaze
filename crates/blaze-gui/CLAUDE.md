@@ -200,6 +200,14 @@ blaze-gui/
    │                               `draw_letter_spaced_label`/`_bounded`, `em_spacing`,
    │                               and the lower-level `draw_letter_spaced_text` a page
    │                               can call directly from an existing `Painter`
+   ├─ draw_scroll_edge_fades.rs      soft gradient edges for EVERY scroll container -
+   │                               a fade appears only on an edge with content beyond
+   │                               it, so its absence is information too. Applied at
+   │                               all five scroll sites by rule
+   ├─ fade_content_on_change.rs      the app-wide no-snap rule: any region keyed on
+   │                               state gets an eased fade-in when the key changes.
+   │                               Wired at page navigation, workload switches and
+   │                               designer shape changes; one 0.24s tempo everywhere
    ├─ place_row_with_left_and_right.rs
    │                               one layout helper: a bounded row with content
    │                               pinned to each edge. Exists because egui's own
