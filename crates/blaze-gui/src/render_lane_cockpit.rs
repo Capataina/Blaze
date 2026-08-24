@@ -156,8 +156,25 @@ impl LaneCockpitState {
 const COLUMN_HEIGHT: f32 = 300.0;
 const CONTROLS_HEIGHT: f32 = 40.0;
 const COLUMN_GAP: f32 = 13.0;
-/// Left and right inner margin of a card, from `design_tokens::card`.
-const CARD_PADDING: f32 = 32.0;
+
+/// What a `design_tokens` frame costs horizontally beyond the content inside it: its
+/// two 1pt strokes.
+///
+/// **A frame's rect includes its stroke, and every width reserve in this page used to
+/// ignore that.** It is small and it compounds: the log pane reserved `inner - 22` for
+/// a frame whose margin is `symmetric(11, 8)`, which comes back as `inner + 2` once the
+/// stroke is counted, growing the column's content past the width it was given, which
+/// in turn grew the arm card by another 2. Three columns each 4pt over budget put the
+/// row 12pt past a content area that genuinely had a 28pt right inset to give.
+const FRAME_STROKE: f32 = 2.0;
+
+/// Left and right inner margin of a card plus its stroke, from `design_tokens::card`
+/// (`Margin::symmetric(16, 14)` and a 1pt stroke).
+const CARD_PADDING: f32 = 32.0 + FRAME_STROKE;
+
+/// Left and right inner margin of the log pane plus its stroke, from
+/// `design_tokens::log_pane` (`Margin::symmetric(11, 8)` and a 1pt stroke).
+const LOG_PANE_PADDING: f32 = 22.0 + FRAME_STROKE;
 
 pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
     let dt = ui.input(|i| i.stable_dt).min(0.25) as f64;
@@ -261,7 +278,23 @@ fn draw_arm_columns(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f3
     let unit = (content_width - COLUMN_GAP * 2.0) / 3.22;
     let widths = [unit, unit, unit * 1.22];
 
+    let inherited_spacing = ui.spacing().item_spacing;
     ui.horizontal_top(|ui| {
+        // **The row places its own gaps, so egui must not add any of its own.**
+        //
+        // This is what put the third arm column flush against the right window edge at
+        // every supported size and rail state, and it is the same defect class the
+        // legend row already carries a note about: egui inserts `item_spacing.x`
+        // between *every* pair of items, and `add_space` is itself an item. So each
+        // 13pt `COLUMN_GAP` was actually costing 8 + 13 + 8 = 29pt, the three columns
+        // consumed about 58pt more than the `content_width` they were sized to fill,
+        // and the overflow ran straight past the content area's own 28pt right inset.
+        //
+        // Measured rather than reasoned: the content area is x=86..1412 in a 1440pt
+        // window, so the inset genuinely exists and the columns were escaping it. The
+        // widths below are computed to sum to `content_width` exactly, which is only
+        // true if nothing else is inserted between them.
+        ui.spacing_mut().item_spacing.x = 0.0;
         for (i, arm) in Arm::ALL.into_iter().enumerate() {
             let is_leader = leader == Some(arm);
             let frame = if is_leader { card_warm(0.75) } else { card() };
@@ -273,9 +306,18 @@ fn draw_arm_columns(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f3
                 Vec2::new(width, COLUMN_HEIGHT),
                 Layout::top_down(Align::LEFT),
                 |ui| {
+                    // Zeroed on the row so the three columns sum to `content_width`
+                    // exactly; restored here so the zero never reaches a column's own
+                    // internals, where the ordinary rhythm between a clock and its
+                    // caption is wanted.
+                    ui.spacing_mut().item_spacing = inherited_spacing;
                     ui.set_width(width);
                     frame.show(ui, |ui| {
-                        let inner = width - CARD_PADDING;
+                        // Floored at zero rather than assumed positive: the offscreen
+                        // instrument's own smoke test renders this page at 320x240,
+                        // where three columns leave less width than one card's padding,
+                        // and egui panics outright on a negative width.
+                        let inner = (width - CARD_PADDING).max(0.0);
                         ui.set_width(inner);
                         ui.set_min_height(COLUMN_HEIGHT - 28.0);
                         draw_one_column(ui, state, arm, is_leader, inner, log_height);
@@ -487,7 +529,7 @@ fn draw_plan_strip(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) 
 fn draw_log_pane(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32, log_height: f32) {
     let entries = &state.logs[LaneCockpitState::slot(arm)];
     log_pane().show(ui, |ui| {
-        ui.set_width(inner - 22.0);
+        ui.set_width((inner - LOG_PANE_PADDING).max(0.0));
         ui.set_height(log_height);
         egui::ScrollArea::vertical()
             .max_height(140.0)

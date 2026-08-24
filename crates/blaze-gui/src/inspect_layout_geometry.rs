@@ -913,7 +913,11 @@ mod tests {
     /// Every size a page should be checked at, which depends on whether it scrolls.
     fn sizes_for(page: &str) -> Vec<(f32, f32)> {
         let mut sizes = SIZES.to_vec();
-        if !matches!(page, "lane" | "headline") {
+        // The two guessed lanes are cockpits like the headline lane: a fixed vertical
+        // budget with the transport pinned at the bottom, no scroll area. Checking
+        // them at 1800pt would measure a page that cannot exist, and would also skip
+        // the bottom-edge law, which is exactly the law a fixed-height page needs.
+        if !matches!(page, "lane" | "headline" | "guessed-right" | "guessed-wrong") {
             sizes.extend(SCROLLING_PAGE_HEIGHTS);
         }
         sizes
@@ -1167,11 +1171,14 @@ mod tests {
             // the honest headline, both directions
             "Against a user who already guessed right",
             "the fee, once",
-            // the spread, and the honesty lists
-            "No single rule survives all four",
-            "Bar length is log magnitude",
+            // The two verdict columns. "No single rule survives all four" and its
+            // logarithmic magnitude bars used to sit beside them and are gone: that
+            // section asked its question of the same four architectures the headline
+            // bars ask theirs of, in the same shape, immediately below them. The four
+            // result cards still carry every figure it drew.
             "Blaze wins when",
             "Blaze loses when",
+            "that is the whole list",
             // the limitation the owner asked to be stated plainly
             "no NVIDIA card in it",
         ] {
@@ -1271,31 +1278,32 @@ mod tests {
     }
 
     /// The owner's own words, reproduced as a regression test on the actual defect
-    /// rather than a paraphrase of it. The report used to pass this page 24/24; it
-    /// must now fail, and fail naming the right edge.
+    /// rather than a paraphrase of it.
+    ///
+    /// **This assertion was inverted once the lane's redesign pass fixed the defect**,
+    /// and the history is worth keeping because the cause was not the one the report
+    /// suggested. "Blaze adaptive touching the right side border" looked like a missing
+    /// right inset, and the lane's content area turned out to have a perfectly good
+    /// 28pt one all along (measured: x=86..1412 in a 1440pt window). The columns were
+    /// escaping it two ways at once, both of them arithmetic rather than design:
+    /// `horizontal_top` inserted `item_spacing.x` around every explicit `COLUMN_GAP`,
+    /// so each 13pt gap really cost 29pt; and every frame's rect includes its 1pt
+    /// strokes, which no width reserve in the page had counted, putting each column a
+    /// further 4pt over. A right inset added on top of that would have hidden both.
     #[test]
-    fn the_lane_reports_exactly_the_known_right_edge_defect_and_nothing_else_new() {
+    fn the_lane_keeps_its_right_edge_clear_at_every_size_and_rail_state() {
         for (w, h) in SIZES {
             for rail in [false, true] {
                 let snap = snapshot("lane", Vec2::new(w, h), 4, rail);
                 let inset_problems = snap.edge_inset_violations();
-                assert_eq!(
-                    inset_problems.len(),
-                    1,
-                    "lane at {w}x{h} (rail open: {rail}): expected exactly the known \
-                     right-edge defect, got {inset_problems:?}"
-                );
                 assert!(
-                    inset_problems[0].contains("right window edge"),
-                    "lane at {w}x{h} (rail open: {rail}): the known defect is on the \
-                     right edge, got {:?}",
-                    inset_problems[0]
+                    inset_problems.is_empty(),
+                    "lane at {w}x{h} (rail open: {rail}): the arm columns are back \
+                     against a window edge: {inset_problems:?}"
                 );
-                // No other new class of problem rides along with it. Overlap,
-                // off-screen and shredded labels are unaffected by this change and
-                // were already asserted clean elsewhere; this confirms the gutter law
-                // specifically stays silent on the plan strip's 3pt-apart blocks and
-                // the leader column's 13pt gutters.
+                // The gutter law must stay silent on the plan strip's closely spaced
+                // blocks and the leader column's 13pt gutters, which are correct by
+                // design rather than crushed.
                 assert!(
                     snap.card_gutter_violations().is_empty(),
                     "lane at {w}x{h} (rail open: {rail}): the gutter law fired on the \
@@ -1312,7 +1320,7 @@ mod tests {
     /// buries the one real finding under false ones on a page that is actually fine.
     #[test]
     fn a_page_with_real_breathing_room_reports_no_edge_or_gutter_problems() {
-        for page in ["guessed-right", "guessed-wrong", "matrix", "designer"] {
+        for page in ["matrix", "designer"] {
             for (w, h) in sizes_for(page) {
                 for rail in [false, true] {
                     let snap = snapshot(page, Vec2::new(w, h), 4, rail);
@@ -1329,6 +1337,123 @@ mod tests {
                         snap.card_gutter_violations()
                     );
                 }
+            }
+        }
+    }
+
+    /// The two guessed-a-setting lanes are cockpits with real cards in them, so they
+    /// are held to both geometry laws rather than exempted from them the way an empty
+    /// stub page was. This is the regression that stops either page acquiring the
+    /// lane's own recorded right-edge defect: it fired on the explanation card at
+    /// 1080x720 rail-open, 8pt from the window edge against a 20pt floor, and the fix
+    /// was to cap the page's content width against the window rather than trusting
+    /// `available_width`.
+    #[test]
+    fn both_guessed_lanes_keep_every_card_clear_of_the_window_edges_and_of_each_other() {
+        for page in ["guessed-right", "guessed-wrong"] {
+            for (w, h) in sizes_for(page) {
+                for rail in [false, true] {
+                    let snap = snapshot(page, Vec2::new(w, h), 4, rail);
+                    assert!(
+                        snap.edge_inset_violations().is_empty(),
+                        "{page} at {w}x{h} (rail open: {rail}): {:?}",
+                        snap.edge_inset_violations()
+                    );
+                    assert!(
+                        snap.card_gutter_violations().is_empty(),
+                        "{page} at {w}x{h} (rail open: {rail}): {:?}",
+                        snap.card_gutter_violations()
+                    );
+                }
+            }
+        }
+    }
+
+    /// Each guessed lane says the thing it exists to say, at the size a viewer opens
+    /// it at. Both columns, the workload picker, the transport, and the one sentence
+    /// that carries the lane's whole claim.
+    #[test]
+    fn each_guessed_lane_carries_the_blocks_its_own_argument_needs() {
+        let right = snapshot("guessed-right", Vec2::new(1440.0, 920.0), 4, false);
+        for required in [
+            "You guessed right",
+            "WORKLOAD",
+            "BLAZE · ADAPTIVE",
+            "CUMULATIVE TRAINING TIME",
+            // the honest half: the gap is the fee, and the page says so
+            "THE GAP BLAZE IS BEHIND BY, WHICH IS THE FEE AND NOTHING ELSE",
+            "the entire cost of measuring, paid once",
+            "when this is the honest loss",
+            "what finding out costs instead",
+            "Pause",
+            "Restart",
+        ] {
+            assert!(
+                right.find(required).is_some(),
+                "the guessed-right lane is missing {required:?}"
+            );
+        }
+
+        let wrong = snapshot("guessed-wrong", Vec2::new(1440.0, 920.0), 4, false);
+        for required in [
+            "You guessed wrong",
+            "WORKLOAD",
+            "BLAZE · ADAPTIVE",
+            "CUMULATIVE TRAINING TIME",
+            "THE GAP BLAZE IS AHEAD BY, WHICH ONLY EVER GROWS",
+            "how you would have known",
+            "and the gap has no ceiling",
+        ] {
+            assert!(
+                wrong.find(required).is_some(),
+                "the guessed-wrong lane is missing {required:?}"
+            );
+        }
+    }
+
+    /// The two lanes must be visibly opposite. The right-hand lane's badge says the
+    /// guess was correct and the wrong-hand lane's says it was not, and neither page
+    /// may carry the other's.
+    #[test]
+    fn the_two_guessed_lanes_never_show_each_others_verdict() {
+        let right = snapshot("guessed-right", Vec2::new(1440.0, 920.0), 4, false);
+        let wrong = snapshot("guessed-wrong", Vec2::new(1440.0, 920.0), 4, false);
+        assert!(right.find("your guess, correct").is_some());
+        assert!(right.find("your guess, wrong").is_none());
+        assert!(wrong.find("your guess, wrong").is_some());
+        assert!(wrong.find("your guess, correct").is_none());
+    }
+
+    /// The research page's own recorded edge-inset defect, now pinned as fixed.
+    ///
+    /// It was previously reported as a property of the "no single rule survives all
+    /// four" magnitude grid; it was not. The rect the law named is the **four result
+    /// cards**, and its cause was the recorded legend-row trap in a second location:
+    /// the row placed three explicit `CARD_GAP`s and derived its four card widths from
+    /// the total, while egui inserted `item_spacing.x` between every adjacent pair on
+    /// top of that. The unreserved surplus widened the row past its content column
+    /// rather than clipping, so the rightmost card's right edge tracked out towards the
+    /// window. Measured before the fix: 4pt at 1440x920 rail-open, 2pt at 1080x1200
+    /// both rail states, clean at 1080x720 because the cards are below the fold there.
+    ///
+    /// All three heights are checked, because the two that were clean were clean by
+    /// accident: a single-size check reports this page fine, which is exactly how the
+    /// figure in `628788a` came to overstate what it had measured.
+    #[test]
+    fn the_research_pages_result_card_row_no_longer_reaches_the_window_edge() {
+        for (w, h) in [(1440.0, 920.0), (1080.0, 720.0), (1080.0, 1200.0)] {
+            for rail in [false, true] {
+                let snap = snapshot("research", Vec2::new(w, h), 4, rail);
+                assert!(
+                    snap.edge_inset_violations().is_empty(),
+                    "research at {w}x{h} (rail open: {rail}): {:?}",
+                    snap.edge_inset_violations()
+                );
+                assert!(
+                    snap.card_gutter_violations().is_empty(),
+                    "research at {w}x{h} (rail open: {rail}) crushed a card gutter: {:?}",
+                    snap.card_gutter_violations()
+                );
             }
         }
     }
