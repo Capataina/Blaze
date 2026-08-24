@@ -174,6 +174,16 @@ impl BlazeApp {
         self.rail_hovered = hovered;
     }
 
+    /// Jumps the ignition overlay straight to its finished state.
+    ///
+    /// The overlay covers the entire window for its first few seconds, so a
+    /// screenshot of a page wants the page underneath, not the launch moment — the
+    /// offscreen capture instrument calls this before drawing every page except the
+    /// one request that deliberately names "ignition" and wants the overlay itself.
+    pub fn skip_ignition(&mut self) {
+        self.ignition.skip_immediately();
+    }
+
     /// The whole frame, separated from the `eframe::App` impl so it can be driven by
     /// `Context::run_ui` with no window, no GPU and no screenshot. Every layout defect
     /// this crate has had was a geometry mistake, and geometry is checkable.

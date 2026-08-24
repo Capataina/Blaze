@@ -12,3 +12,12 @@ eframe = { version = "0.36", default-features = false, features = ["default_font
 egui = "0.36"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The offscreen screenshot instrument. wgpu is already pulled in by eframe's own
+# "wgpu" feature above; egui_kittest's own "wgpu" feature reuses it to build a
+# `wgpu::Device` with no display handle and no surface, which is what lets
+# `--screenshot` render a real frame with no window ever created. `image` is the
+# same crate egui_kittest returns its readback in, added directly so this crate can
+# call `.save()` on it; both `image` and `png` are already in the workspace lock via
+# other members, so this costs no new dependency tree.
+egui_kittest = { version = "0.36", default-features = false, features = ["wgpu"] }
+image = { version = "0.25", default-features = false, features = ["png"] }

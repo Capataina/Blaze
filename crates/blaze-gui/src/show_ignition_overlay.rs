@@ -47,6 +47,19 @@ impl IgnitionOverlay {
         self.dismissed = true;
     }
 
+    /// Jumps straight to the finished state, bypassing both the settling line and the
+    /// fade. `advance` only ever moves state by a clamped `dt`, so reaching "finished"
+    /// through it costs dozens of calls; this is the O(1) version, for a caller that
+    /// wants the page underneath rather than the launch moment. The offscreen
+    /// screenshot instrument is the only caller: every page capture except one
+    /// deliberately named "ignition" calls this before drawing a single frame.
+    pub fn skip_immediately(&mut self) {
+        self.elapsed = IGNITION_SECONDS;
+        self.dismissed = true;
+        self.fade = 0.0;
+        self.settling_ms = 41.9 - 0.2;
+    }
+
     pub fn advance(&mut self, dt: f32, reduced_motion: bool) {
         let dt = dt.clamp(0.0, 0.1);
         if reduced_motion {
@@ -237,5 +250,17 @@ mod tests {
         let mut ig = IgnitionOverlay::new();
         ig.advance(1_000.0, false);
         assert!((0.0..=1.0).contains(&ig.progress()));
+    }
+
+    #[test]
+    fn skip_immediately_finishes_in_one_call_with_no_fade() {
+        let mut ig = IgnitionOverlay::new();
+        assert!(!ig.finished(), "a fresh overlay must not already be finished");
+        ig.skip_immediately();
+        assert!(ig.finished(), "skip_immediately did not reach the finished state");
+        // A further advance must not un-finish it, the same guarantee the natural
+        // path already carries.
+        ig.advance(1.0 / 60.0, false);
+        assert!(ig.finished());
     }
 }

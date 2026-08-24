@@ -6,7 +6,7 @@ A stranger clones Blaze, runs one command, and watches three training arms race.
 cargo run -p blaze-gui --release
 ```
 
-This crate has **zero Burn dependencies** and must keep them. It depends on `eframe`, `egui`, `serde` and `serde_json`, and nothing else. `cargo tree -p blaze-gui | grep -i burn` returning nothing is a standing check.
+This crate has **zero Burn dependencies** and must keep them. It depends on `eframe`, `egui`, `serde`, `serde_json`, `egui_kittest` and `image`, and nothing else. `cargo tree -p blaze-gui | grep -i burn` returning nothing is a standing check. The last two are the offscreen screenshot instrument's own: `egui_kittest`'s `wgpu` feature builds a `wgpu::Device` with no display handle and no surface (reusing the `wgpu` that `eframe`'s own `wgpu` feature already pulls in), and `image` is what turns its readback into a PNG on disk. Neither adds Burn to the tree, and both are already in the workspace lock via other members, so this cost no new dependency tree.
 
 ---
 
@@ -23,6 +23,8 @@ layout inspector      ██████████  every page at two window s
                                   catch a card with no breathing room, which overlap
                                   and overflow checks structurally cannot see
 design tokens         ██████████  done, glyphs verified against the font
+screenshot instrument ██████████  done: offscreen wgpu, every page, no window ever
+                                  opens — the redesign fleet's whole feedback loop
 the flame             ██████████  the v11 corpus engine, 30 tests, equal
                                   to its spec cell for cell
 app shell + rail      ██████████  done
@@ -57,8 +59,15 @@ blaze-gui/
 │                                  itself in node. The flame's port test asserts equality
 │                                  against them, cell for cell
 └─ src/
-   ├─ main.rs                      argument parsing and the four entry points:
-   │                               window, --headless, --layout-report, --flame-preview
+   ├─ main.rs                      argument parsing and the five entry points:
+   │                               window, --headless, --layout-report, --screenshot,
+   │                               --flame-preview
+   ├─ capture_page_as_png.rs       the offscreen screenshot instrument: renders any page
+   │                               to a real PNG with no window, no surface, no display
+   │                               handle. `egui_kittest::wgpu::WgpuTestRenderer`, driven
+   │                               by hand rather than through its own `Harness`, so
+   │                               `RawInput::time`/`predicted_dt` stay under this
+   │                               module's own control for deterministic `--frame N`
    ├─ load_measured_rates.rs       serde types over the data file, plus lookup
    ├─ simulate_race_from_measured_rates.rs
    │                               THE HEART. Cumulative time, the crossover, the
@@ -140,11 +149,25 @@ cargo run -p blaze-gui -- --layout-report --page lane
     --page research | lane | guessed-right | guessed-wrong | matrix | designer
     --width, --height, --rail-open
 
+cargo run -p blaze-gui -- --screenshot lane --out /path/to/lane.png --size 1440x920 --frame 30 --rail-open
+    Render one page offscreen to a real PNG. No window, no surface, no display
+    handle anywhere in the call path — see the no-window contract below.
+    Pages: research | lane | guessed-right | guessed-wrong | matrix |
+    designer | ignition (the launch overlay itself, mid-fade).
+    --size defaults to 1440x920. --frame defaults to 30 (half a second of
+    simulated time) and must stay there or higher for a page carrying an
+    `egui::Area` — see capture_page_as_png's own module doc and the trap
+    below for why. Exit 2 on an unknown page or a write failure.
+
 cargo run -p blaze-gui -- --flame-preview --seconds 3
     Render the ignition flame as text.
 
 cargo test -p blaze-gui
 ```
+
+### The no-window contract
+
+Permanent for the whole redesign fleet, per the owner's standing instruction: nothing in this crate may open a visible window, steal focus, or appear in the dock, on a machine in active personal use. `--screenshot` is built to that contract rather than around it. `egui_kittest::wgpu::WgpuTestRenderer` builds its `wgpu::Device` through `WgpuSetupCreateNew::without_display_handle()` — no surface is ever requested, and adapter selection is sorted to prefer a software rasteriser over any GPU (read directly from `egui_kittest-0.36.1/src/wgpu.rs` at the pinned version, not assumed from its name). Nothing in `capture_page_as_png.rs`, or in anything it calls, constructs a winit event loop or invokes `eframe::run_native` — the only place in this crate that does either is `main.rs`'s window entry point, which `--screenshot` never reaches. `capture_page_as_png::tests::capturing_a_page_opens_no_window` is the acceptance test.
 
 ---
 
@@ -203,7 +226,8 @@ Each of these produced a plausible-looking result rather than an obvious failure
 - **A scrolling page checked at window height is mostly unchecked, and nothing says so.** egui culls a widget whose rectangle falls outside the clip rectangle, so a `Label` below the fold is laid out and never painted, and an instrument that collects painted shapes cannot see it. Measured on the landing page: 54 strings at a 920pt frame against 65 at 1800pt, the missing eleven being a whole section heading, its lede, its caption and both honest cards. What made it easy to miss is that `allocate_painter` bypasses the visibility check, so the *bar charts* inside that section were present and only the prose around them was absent - the report looked plausible. Scrolling pages are now checked at 1800pt as well, and a test asserts that an even taller frame finds nothing more.
 - **A row that reserves its own width by formula under-reserves it, and the overflow expands the card instead of clipping.** The chart card's legend reserved `13 + 10 + 8` per entry and needed `13 + spacing + label + spacing`, because egui inserts `item_spacing.x` between *every* pair of widgets and each entry is two of them. It was 22pt short and had been for as long as the legend existed; it fitted only because the heading beside it had slack. Renaming one entry from "forecast" to "exact model" spent the last of that slack, and the result was not a clipped legend: the overflow widened the card to 1363pt inside a 1326pt column and put its right border 7pt outside a 1440pt window, so the border simply was not drawn. Reserve by summing what each widget actually consumes, spacing included, and read `spacing` from the `Ui` rather than hard-coding the token's value.
 - **The lane has no spare row, and the thing that proves it is the 1080x720 rail-open case.** Adding a single 12pt line of provenance text fitted at 1440x920 and pushed the transport controls off the bottom at the enforced minimum size with the rail expanded. A claim that belongs to a chart gets *painted* on the chart, where it costs no layout; a third chart goes inside the card the other two already share, by re-apportioning a height that exists. Check every size and both rail states, not the default one.
-- **Screenshots are not a layout instrument here.** Capturing the window from a terminal records whatever is actually in front, which is the terminal, and full-screen capture pulls in unrelated private content. `--layout-report` replaced this entirely and is both faster and exact.
+- **A desktop screenshot was never a layout instrument here, and still is not — but an offscreen render now is.** This trap used to end the sentence at "`--layout-report` replaced this entirely and is both faster and exact," which was true and is now also incomplete: it described *desktop capture* (a terminal command grabbing whatever is actually on screen, or a full-screen capture pulling in unrelated private content), and `--layout-report` is still the right tool for *geometry* — overlap, overflow, wrapping. What changed on 2026-08-24 is that a second, different need appeared: the redesign fleet needs to *look at* a page, not just verify its rectangles, and geometry correctness says nothing about whether a page is beautiful. `--screenshot` answers that need without touching a desktop screenshot at all: `capture_page_as_png.rs` renders offscreen through `egui_kittest::wgpu::WgpuTestRenderer` — no window, no surface, no display handle, so none of the original trap's problems (the terminal in the frame, private content in a full-screen grab) can occur, because there is no screen being captured in the first place. The two tools stay complementary rather than either replacing the other: `--layout-report` for provable geometry, `--screenshot` for a real image to compare against `design/gui-mock/blaze-gui-mockup.html`.
+- **Frame 0 of a freshly shown `egui::Area` is invisible, and frame 3 is still translucent — both look like plausible captures.** Found while building `--screenshot ignition`, which draws the launch overlay inside an `Area`. At `--frame 0` egui runs the area's first-ever appearance as an invisible **sizing pass** (`Prepared::content_ui` sets `.sizing_pass().invisible()` because the content's size isn't known yet, and `Painter::add` turns every shape the pass emits into `Shape::Noop` — `egui-0.36.1/src/containers/area.rs` and `src/painter.rs`), so the capture was byte-identical to the page underneath with no overlay at all: no panic, no blank file, a completely plausible-looking wrong image. Resolving the sizing pass is not the same as being opaque, either: `Area` defaults to `fade_in(true)`, ramping its own opacity in over `ctx.global_style().animation_time` (0.2s by default) through `Ui::multiply_opacity`, independently of any fade the app itself manages — at `--frame 3` (0.05s) a card the overlay should fully hide still read through at roughly half strength. `DEFAULT_FRAME` (30, half a second) is comfortably past both, which is why every capture in this crate that wants a *settled* frame uses it rather than an early one, and why the default is 30 rather than something smaller that would have looked fine on every page except the one that carries an `Area`. Pinned by `capture_page_as_png::tests::the_ignition_overlay_is_invisible_on_its_own_first_frame_and_visible_by_the_next` and `...the_areas_own_fade_in_needs_the_animation_time_to_fully_elapse_not_just_one_frame`.
 - **A defect can be inside the window, collide with nothing, and still be wrong — the instrument reported 24/24 clean on a page the owner could see was broken.** "Blaze adaptive touching the right side border" on the lane was invisible to overlap, overflow and shredded-label checks because a card flush against the window edge is none of those; it is inside the viewport and touches no other shape. The fix (2026-08-24) is two more laws on `LayoutSnapshot`, `edge_inset_violations()` and `card_gutter_violations()`, both gated on a new **card-class** classification rather than on raw geometry, because a naive "nothing within 20pt of the edge" rule fires constantly on things that are correct by design:
   - **Card-class** means filled with `design_tokens::PANEL` or `PANEL2` (the only fills `card()`, `card_warm()` and the lane's arm-column frame use) **and** at least 40pt tall and 60pt wide. The size floor is deliberately generous on both sides: the plan-strip and fusion-diagram operation blocks are drawn with the same `PANEL2` fill, at 15-18pt tall, specifically so a viewer reads them as part of the surrounding card rather than as chips — without the size floor, every one of those blocks would be graded as an independent card and the gutter law would fire on their 1-3pt internal spacing, exactly the false positive the brief for this change called out by name.
   - **Exempt: the full-viewport atmosphere paint.** A rect the size of the whole window is the dot grid / furnace glow background, edge-flush on all four sides by design; `is_full_viewport()` excludes anything within 2pt of the viewport's own width and height before it ever reaches the card-class test.

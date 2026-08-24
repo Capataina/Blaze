@@ -11,6 +11,7 @@
 //! can check on the command line is the same arithmetic a viewer is watching.
 
 mod build_flame_eigenbasis;
+mod capture_page_as_png;
 mod design_tokens;
 mod draw_advantage_over_best_stock_chart;
 mod draw_atmosphere_layers;
@@ -43,6 +44,15 @@ fn architecture_for_lane(lane: &str) -> Option<&'static str> {
         "guessed-wrong" => Some("chain"),
         _ => None,
     }
+}
+
+/// Parses a `WxH` size specifier, as `--screenshot` and nothing else in this binary
+/// accepts. `--layout-report` takes `--width`/`--height` separately instead; this is
+/// a distinct flag with its own format, matched to the invocation the brief asked for
+/// rather than reused for consistency's own sake.
+fn parse_size(spec: &str) -> Option<egui::Vec2> {
+    let (w, h) = spec.split_once(['x', 'X'])?;
+    Some(egui::vec2(w.trim().parse().ok()?, h.trim().parse().ok()?))
 }
 
 fn flag_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -81,6 +91,45 @@ fn main() {
         let problems = snap.problems().len();
         print!("{}", snap.report());
         std::process::exit(if problems == 0 { 0 } else { 1 });
+    }
+
+    // Renders one page to a real PNG with no window, no surface, no display handle —
+    // see capture_page_as_png's own module note for why that guarantee holds. This is
+    // the whole feedback loop for the redesign fleet that runs after this instrument:
+    // it is how a page gets compared against the approved mockup at all.
+    if let Some(page) = flag_value(&args, "--screenshot") {
+        let page = page.to_string();
+        let out = match flag_value(&args, "--out") {
+            Some(path) => path.to_string(),
+            None => {
+                eprintln!("--screenshot requires --out <path.png>");
+                std::process::exit(2);
+            }
+        };
+        let size = match flag_value(&args, "--size") {
+            Some(spec) => match parse_size(spec) {
+                Some(size) => size,
+                None => {
+                    eprintln!("--size expects WxH, e.g. 1440x920, got {spec:?}");
+                    std::process::exit(2);
+                }
+            },
+            None => egui::vec2(1440.0, 920.0),
+        };
+        let frame: u32 = flag_value(&args, "--frame")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(capture_page_as_png::DEFAULT_FRAME);
+        let rail_open = args.iter().any(|a| a == "--rail-open");
+        match capture_page_as_png::capture_to_file(&page, size, frame, rail_open, std::path::Path::new(&out)) {
+            Ok(()) => {
+                println!("wrote {out} ({}x{})", size.x as u32, size.y as u32);
+                return;
+            }
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(2);
+            }
+        }
     }
 
     if args.iter().any(|a| a == "--headless") {
@@ -169,6 +218,14 @@ fn print_usage() {
       problem was found. Pages: research, lane, guessed-right,
       guessed-wrong, matrix, designer.
 
+  cargo run -p blaze-gui -- --screenshot NAME --out PATH.png [--size WxH] [--frame N] [--rail-open]
+      Render one page to a real PNG with no window, no surface and no
+      display handle anywhere in the call path. Pages: research, lane,
+      guessed-right, guessed-wrong, matrix, designer, ignition (the launch
+      overlay itself, mid-fade). --size defaults to 1440x920; --frame
+      defaults to 30 (half a second of simulated time, past the rail's own
+      hover-expansion fade). Exits 2 on an unknown page or a write failure.
+
   --reduced-motion   hold every animation still.
   --help             this message."
     );
@@ -186,6 +243,16 @@ mod tests {
             assert!(rates.architecture(key).is_some(), "lane {lane} maps to missing {key}");
         }
         assert!(architecture_for_lane("nonsense").is_none());
+    }
+
+    #[test]
+    fn size_specifiers_parse_both_case_and_reject_garbage() {
+        assert_eq!(parse_size("1440x920"), Some(egui::vec2(1440.0, 920.0)));
+        assert_eq!(parse_size("1080X720"), Some(egui::vec2(1080.0, 720.0)));
+        assert_eq!(parse_size(" 320 x 240 "), Some(egui::vec2(320.0, 240.0)));
+        assert_eq!(parse_size("not-a-size"), None);
+        assert_eq!(parse_size("1440"), None);
+        assert_eq!(parse_size(""), None);
     }
 
     #[test]

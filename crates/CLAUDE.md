@@ -51,10 +51,10 @@ The arrows are the whole architecture, and every one of them is a decision recor
                     └── networks/ shared BY SOURCE via #[path], never as a crate
 
             ┌─────────────────┐
-            │    blaze-gui    │──────▶  eframe · egui · serde     and NOTHING else
-            │  the simulator  │
-            └────────┬────────┘
-                     ▼
+            │    blaze-gui    │──────▶  eframe · egui · serde · serde_json ·
+            │  the simulator  │         egui_kittest · image     and NOTHING else
+            └────────┬────────┘         (the last two are the offscreen screenshot
+                     ▼                   instrument's own — no Burn either way)
             assets/measured_rates.json     a COMMITTED FILE, not a crate
 
     The gui has no arrow into Burn, into vendor/, or into any Blaze crate. It
@@ -112,7 +112,7 @@ Both directories are gitignored; the patch is the only tracked copy of the Burn-
 
 `blaze-gui` **now exists**, as of 2026-08-24: the simulator core, the headless pilot, the layout instrument, the app shell, the ignition screen, the landing page and the headline lane. Two of its six pages are fully built and four are still styled stubs, and its own `CLAUDE.md` owns what remains. The root `CLAUDE.md`'s *"the GUI is an interactive research platform, not a dashboard"* entry owns the design, the lightweight constraint, and the agent-pilotable requirement; neither is restated here.
 
-Two things about it belong at this level rather than inside it. **It is the only member with no path into `vendor/`**, which is deliberate and is what the dependency diagram above records. And **the agent-pilotable requirement is met by two flags rather than one**: `--headless` prints the same race the window draws, and `--layout-report` draws a page with no window and reports where every string landed, so both the numbers and the layout are checkable without a screen.
+Two things about it belong at this level rather than inside it. **It is the only member with no path into `vendor/`**, which is deliberate and is what the dependency diagram above records. And **the agent-pilotable requirement is met by three flags rather than one**: `--headless` prints the same race the window draws, `--layout-report` draws a page with no window and reports where every string landed, and `--screenshot` (2026-08-24) renders any page to a real PNG through an offscreen `wgpu` device with no window, no surface and no display handle — so the numbers, the layout, and now the actual pixels are all checkable without a screen, which is what let a redesign pass on this crate's own pages run without ever putting a window on the owner's screen.
 
 Nothing else in the folder is pending. The `blaze-core` / `blaze-burn` split that earlier revisions of this file listed as future v2 work has landed: `blaze-core` in `ea0c318`, then `blaze-burn` and `blaze-baseline` together in `9ab838d`, which is also where the adaptive runtime path started running and the patch was first priced against stock Burn. `blaze-bench` became the core's consumer as planned rather than being replaced.
 
