@@ -186,7 +186,16 @@ pub fn render(
     // not report an error - egui culls the widget below the fold and the layout
     // instrument, which only collects PAINTED shapes, reports the page clean. Reading
     // the height that is genuinely left cannot go stale that way.
-    let body_height = (ui.available_height() - CONTROLS_HEIGHT - CARD_GUTTER).max(240.0);
+    let visible_body = (ui.available_height() - CONTROLS_HEIGHT - CARD_GUTTER).max(240.0);
+    // The body SCROLLS rather than shrinking, since 2026-08-24. This page used to be
+    // the only non-scrolling one: at a short window it fitted by silently dropping
+    // its own content — three height-gated blocks in the explanation column, and the
+    // verdict cards clipped mid-sentence at the window edge in the owner's own
+    // screenshots. The floor below is the height at which every block genuinely fits
+    // (the explanation column's whole stack measures ~570pt with the across-workloads
+    // table in); a taller window still fills exactly as before, so at full size the
+    // scroll never engages and the edge fades correctly never appear.
+    let body_height = visible_body.max(620.0);
 
     let side_by_side = content_width >= SIDE_BY_SIDE_MIN_WIDTH;
     let explain_width = if side_by_side {
@@ -200,6 +209,11 @@ pub fn render(
         content_width
     };
 
+    let scroll_out = egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .id_salt("guessed-lane-body")
+        .max_height(visible_body + CARD_GUTTER)
+        .show(ui, |ui| {
     if side_by_side {
         // **The row's height is claimed, not negotiated.** `allocate_ui_with_layout`
         // grows to whatever its content turns out to need, so an explanation card one
@@ -245,14 +259,22 @@ pub fn render(
             draw_explanation(&mut explain_ui, state, rates, explain_width, body_height);
         }
     } else {
-        // Narrow: the race takes the height it needs and the explanation is dropped
-        // beneath it. Nothing is hidden; it is the same two blocks stacked.
-        draw_race_side(ui, state, content_width, body_height * 0.66);
+        // Narrow: the same two blocks stacked, each at its own comfortable height —
+        // the page scrolls, so neither has to starve the other any more. The old
+        // 0.66/0.34 split gave the explanation ~150pt at the floor window, which
+        // crushed a card carrying a heading, two cases and a verdict.
+        draw_race_side(ui, state, content_width, 540.0);
         ui.add_space(CARD_GUTTER);
-        draw_explanation(ui, state, rates, content_width, body_height * 0.34 - CARD_GUTTER);
+        draw_explanation(ui, state, rates, content_width, 620.0);
     }
-
     ui.add_space(CARD_GUTTER);
+        });
+    crate::components::draw_scroll_edge_fades::fade_scroll_edges(
+        ui,
+        &scroll_out,
+        crate::components::draw_scroll_edge_fades::PAGE_FADE,
+    );
+
     draw_controls(ui, state, content_width);
 }
 
@@ -847,13 +869,23 @@ fn draw_gap_chart(painter: &Painter, area: Rect, state: &GuessedLaneState) {
     let step = state.race.step;
     let horizon = forecast_horizon(model, step);
 
-    let ends = [gap_seconds(model, arm, horizon), gap_seconds(model, arm, 0.0)];
-    let extreme = ends.iter().fold(0.0f64, |a, b| a.max(b.abs())).max(1e-6);
-    let (y_lo, y_hi) = if state.lane == GuessedLane::Right {
-        (-extreme * 1.25, extreme * 0.35)
-    } else {
-        (-extreme * 0.12, extreme * 1.2)
-    };
+    // The y-domain must cover the WHOLE curve, not its endpoints. On the
+    // right-hand lane with a crossover the gap is V-shaped — down to the full
+    // fee at settle, back up past zero — so both endpoints miss the vertex:
+    // the old two-sample domain read 0.26 s where the vertex sat at 0.43 s,
+    // and the unclipped projection drew straight through the plot's bottom
+    // edge (measured on attention, 2026-08-24). The curve is piecewise linear
+    // between the model's knots, so a dense sample brackets its extremes to
+    // well inside the padding.
+    let mut gap_lo = 0.0f64;
+    let mut gap_hi = 0.0f64;
+    for i in 0..=64 {
+        let g = gap_seconds(model, arm, horizon * i as f64 / 64.0);
+        gap_lo = gap_lo.min(g);
+        gap_hi = gap_hi.max(g);
+    }
+    let span = (gap_hi - gap_lo).max(1e-6);
+    let (y_lo, y_hi) = (gap_lo - span * 0.16, gap_hi + span * 0.16);
     let to_x = |s: f64| map_range(s, (0.0, horizon), (plot.left(), plot.right()));
     let to_y = |v: f64| map_range(v, (y_lo, y_hi), (plot.bottom(), plot.top()));
 
@@ -870,10 +902,12 @@ fn draw_gap_chart(painter: &Painter, area: Rect, state: &GuessedLaneState) {
         mono(9.5),
         DIM,
     );
+    // The labelled extreme is the curve's own: on the right lane that is the
+    // vertex, which IS the selection fee — the number this lane exists to show.
     let extreme_label = if state.lane == GuessedLane::Right {
-        -extreme
+        gap_lo
     } else {
-        extreme
+        gap_hi
     };
     painter.text(
         Pos2::new(plot.left() - 6.0, to_y(extreme_label)),
@@ -893,11 +927,15 @@ fn draw_gap_chart(painter: &Painter, area: Rect, state: &GuessedLaneState) {
         s += x_step;
     }
 
+    // Lines clip to the plot. The domain above should make this unreachable;
+    // it exists so a shimmer excursion or a future domain bug degrades to a
+    // trimmed line instead of painting through the axis and the pane below.
+    let line_painter = painter.with_clip_rect(plot.expand2(Vec2::new(1.0, 2.0)));
     let forecast = sample_line(plot, step, horizon, false, |s| {
         Pos2::new(to_x(s), to_y(gap_seconds(model, arm, s)))
     });
     dashed_polyline(
-        painter,
+        &line_painter,
         &forecast,
         Stroke::new(1.4, BLAZE.gamma_multiply(0.5)),
         5.0,
@@ -925,7 +963,7 @@ fn draw_gap_chart(painter: &Painter, area: Rect, state: &GuessedLaneState) {
         Pos2::new(to_x(s), shimmer(s, y))
     });
     if live.len() >= 2 {
-        painter.add(egui::Shape::line(live, Stroke::new(2.2, BLAZE)));
+        line_painter.add(egui::Shape::line(live, Stroke::new(2.2, BLAZE)));
     }
     painter.text(
         plot.right_top() + Vec2::new(-2.0, 1.0),
@@ -1344,7 +1382,9 @@ fn lane_verdict(state: &GuessedLaneState) -> String {
                 format!(
                     "still measuring. Behind {} by {:.2} s so far, of an expected {fee_seconds:.2} s once the planner commits.",
                     setting_name(arm),
-                    -gap
+                    // Clamped: at step zero the gap is +0.0 and bare negation
+                    // prints "-0.00 s" after the word "behind".
+                    (-gap).max(0.0)
                 )
             }
             GuessedRightOutcome::FeeForever { fee_seconds } => format!(
@@ -1354,7 +1394,7 @@ fn lane_verdict(state: &GuessedLaneState) -> String {
             GuessedRightOutcome::Repaid { crossover_step, gain_ms_per_step, .. } if step < crossover_step => format!(
                 "behind {} by {:.2} s, repaid at step {}. Even your correct setting is beaten by {gain_ms_per_step:.1} ms a step after that.",
                 setting_name(arm),
-                -gap,
+                (-gap).max(0.0),
                 crossover_step.ceil() as u64
             ),
             GuessedRightOutcome::Repaid { gain_ms_per_step, .. } => format!(

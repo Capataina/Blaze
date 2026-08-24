@@ -108,6 +108,26 @@ pub const PAGES: [&str; 6] = ["research", "lane", "guessed-right", "guessed-wron
 ///
 /// Returns `Err` if `page` names neither a routable page nor `"ignition"`.
 pub fn capture(page: &str, size: Vec2, frame: u32, rail_open: bool) -> Result<image::RgbaImage, String> {
+    capture_scrolled(page, size, frame, rail_open, 0.0)
+}
+
+/// [`capture`], with the page scrolled down by `scroll` points first.
+///
+/// Exists because a scroll-state defect is otherwise unverifiable in pixels: the
+/// misplaced edge-fade this flag was built to reproduce only appears once a page is
+/// genuinely scrolled, which no unscrolled capture can show. The scroll arrives as a
+/// real wheel event over the page's centre — the same path a viewer's trackpad takes —
+/// so egui's own smooth-scrolling and the fade component's eased strength both see
+/// exactly what they would see live. The wheel lands early and the remaining frames
+/// let the smoothing settle; callers wanting a scrolled capture keep `--frame` at its
+/// default or higher for that reason.
+pub fn capture_scrolled(
+    page: &str,
+    size: Vec2,
+    frame: u32,
+    rail_open: bool,
+    scroll: f32,
+) -> Result<image::RgbaImage, String> {
     let ctx = Context::default();
     design_tokens::install(&ctx);
     let mut app = BlazeApp::new(&ctx, false);
@@ -131,10 +151,28 @@ pub fn capture(page: &str, size: Vec2, frame: u32, rail_open: bool) -> Result<im
     let mut output: Option<egui::FullOutput> = None;
 
     for i in 0..=frame {
+        // A scrolled capture hovers the page centre every frame (egui routes a wheel
+        // to the scroll area under the pointer) and delivers the whole wheel delta on
+        // frame 1 — after frame 0's sizing passes, early enough for the smoothing to
+        // settle well before DEFAULT_FRAME.
+        let mut events = Vec::new();
+        if scroll != 0.0 {
+            let centre = viewport.center();
+            events.push(egui::Event::PointerMoved(centre));
+            if i == 1 {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -scroll),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+        }
         let input = RawInput {
             screen_rect: Some(viewport),
             time: Some(i as f64 * FIXED_DT as f64),
             predicted_dt: FIXED_DT,
+            events,
             ..Default::default()
         };
         // The rail's hover state is read back from the pointer position each frame
@@ -166,9 +204,10 @@ pub fn capture_to_file(
     size: Vec2,
     frame: u32,
     rail_open: bool,
+    scroll: f32,
     path: &std::path::Path,
 ) -> Result<(), String> {
-    let image = capture(page, size, frame, rail_open)?;
+    let image = capture_scrolled(page, size, frame, rail_open, scroll)?;
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {

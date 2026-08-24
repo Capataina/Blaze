@@ -150,7 +150,17 @@ fn main() {
             None => capture_page_as_png::DEFAULT_FRAME,
         };
         let rail_open = args.iter().any(|a| a == "--rail-open");
-        match capture_page_as_png::capture_to_file(&page, size, frame, rail_open, std::path::Path::new(&out)) {
+        let scroll: f32 = match flag_value(&args, "--scroll") {
+            Some(spec) => match spec.parse() {
+                Ok(points) => points,
+                Err(_) => {
+                    eprintln!("--scroll expects points to scroll down by, got {spec:?}");
+                    std::process::exit(2);
+                }
+            },
+            None => 0.0,
+        };
+        match capture_page_as_png::capture_to_file(&page, size, frame, rail_open, scroll, std::path::Path::new(&out)) {
             Ok(()) => {
                 println!("wrote {out} ({}x{})", size.x as u32, size.y as u32);
                 return;

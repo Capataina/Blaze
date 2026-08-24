@@ -117,14 +117,14 @@ pub fn snapshot(page: &str, size: Vec2, frames: usize, rail_hovered: bool) -> La
         collect(&clipped.shape, clipped.clip_rect, &mut texts, &mut rects);
     }
     merge_letter_spaced_runs(&mut texts);
-    // The two guessed lanes are fixed-height cockpits like the headline lane, not
-    // scrolling documents. This flag is what gates the BOTTOM-edge law, so getting it
-    // wrong here does not produce a wrong answer - it silently produces no answer, and
-    // the exact page whose content is pinned to a vertical budget goes unchecked
-    // against the edge it is most likely to run past.
-    // The lane scrolls as of 2026-08-24: its cockpit fills one viewport and the
-    // explanation section sits below the fold. The guessed lanes remain fixed.
-    let scrolls = !matches!(page, "guessed-right" | "guessed-wrong");
+    // This flag gates the BOTTOM-edge law, so getting it wrong does not produce a
+    // wrong answer - it silently produces no answer for the page most likely to run
+    // past the bottom. As of 2026-08-24 (second pass) every page scrolls: the two
+    // guessed lanes, previously the only fixed-height pages, gained a body scroll
+    // between the picker and the pinned transport, because fitting-by-dropping-blocks
+    // was silently hiding their own content at short windows. Their transport lives
+    // OUTSIDE the scroll, and its own presence test is what checks the bottom row now.
+    let scrolls = true;
     LayoutSnapshot { page: page.to_string(), viewport, texts, rects, scrolls, repaint_delay }
 }
 
@@ -969,11 +969,13 @@ mod tests {
     /// Every size a page should be checked at, which depends on whether it scrolls.
     fn sizes_for(page: &str) -> Vec<(f32, f32)> {
         let mut sizes = SIZES.to_vec();
-        // The two guessed lanes are cockpits like the headline lane: a fixed vertical
-        // budget with the transport pinned at the bottom, no scroll area. Checking
-        // them at 1800pt would measure a page that cannot exist, and would also skip
-        // the bottom-edge law, which is exactly the law a fixed-height page needs.
-        if !matches!(page, "lane" | "headline" | "guessed-right" | "guessed-wrong") {
+        // The lane's cockpit fills one viewport with further content below the fold,
+        // and the guessed lanes scroll a floored body between picker and transport
+        // (2026-08-24) — so the tall-frame check applies to every page except the
+        // lane, whose full content height is close to the window heights already
+        // checked. The guessed lanes' floored body means a tall frame genuinely
+        // exists to measure: at 2600pt the whole body is painted.
+        if !matches!(page, "lane" | "headline") {
             sizes.extend(SCROLLING_PAGE_HEIGHTS);
         }
         sizes

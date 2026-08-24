@@ -13,9 +13,14 @@ use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, Pos2, Rect, Ui};
 
 /// How tall the fade strip is on a page-scale scroll.
-pub const PAGE_FADE: f32 = 30.0;
+///
+/// 64, not the original 30: at 30pt with a near-opaque solid edge the strip read as
+/// a hard slice with a one-line shadow — the owner's "the fade is in the wrong area"
+/// screenshots show exactly that, content cut at the viewport with nothing that
+/// reads as a fade. A taller, eased strip is what actually reads as dissolving.
+pub const PAGE_FADE: f32 = 64.0;
 /// How tall it is inside a small pane like a log tail.
-pub const PANE_FADE: f32 = 12.0;
+pub const PANE_FADE: f32 = 16.0;
 
 /// Draw the fades over a just-shown scroll area. Pass the `ScrollAreaOutput` the
 /// `show` call returned; the fades appear only on edges with content beyond them.
@@ -41,24 +46,38 @@ pub fn fade_scroll_edges<T>(
 }
 
 fn gradient_strip(painter: &egui::Painter, rect: Rect, height: f32, top: bool, strength: f32) {
-    let solid = Color32::from_rgba_unmultiplied(
-        GROUND.r(),
-        GROUND.g(),
-        GROUND.b(),
-        (235.0 * strength) as u8,
-    );
-    let (y_solid, y_clear) = if top {
-        (rect.top(), rect.top() + height)
-    } else {
-        (rect.bottom(), rect.bottom() - height)
+    // A quadratic profile rather than a linear two-stop: several vertex rows whose
+    // alpha follows t², so the strip is dense right at the edge and dies off gently.
+    // A linear ramp at high alpha read as a solid band with a shadow — visibly so
+    // over the furnace glow at the window's bottom, where a flat GROUND strip
+    // flattened the atmosphere into a detached grey bar (owner screenshot,
+    // 2026-08-24). The eased tail keeps the backdrop's own colour alive under the
+    // outer half of the strip.
+    let alpha_at = |t: f32| {
+        let eased = t * t;
+        (220.0 * strength * eased) as u8
     };
+    let colour_at = |t: f32| {
+        Color32::from_rgba_unmultiplied(GROUND.r(), GROUND.g(), GROUND.b(), alpha_at(t))
+    };
+    let edge_y = if top { rect.top() } else { rect.bottom() };
+    let direction = if top { 1.0 } else { -1.0 };
+    const ROWS: usize = 6;
     let mut mesh = Mesh::default();
     let v = |x: f32, y: f32, c: Color32| Vertex { pos: Pos2::new(x, y), uv: WHITE_UV, color: c };
-    mesh.vertices.push(v(rect.left(), y_solid, solid));
-    mesh.vertices.push(v(rect.right(), y_solid, solid));
-    mesh.vertices.push(v(rect.right(), y_clear, Color32::TRANSPARENT));
-    mesh.vertices.push(v(rect.left(), y_clear, Color32::TRANSPARENT));
-    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    for row in 0..=ROWS {
+        // t runs 1.0 at the edge (densest) to 0.0 at the strip's inner end.
+        let t = 1.0 - row as f32 / ROWS as f32;
+        let y = edge_y + direction * height * (1.0 - t);
+        let c = colour_at(t);
+        mesh.vertices.push(v(rect.left(), y, c));
+        mesh.vertices.push(v(rect.right(), y, c));
+    }
+    for row in 0..ROWS {
+        let base = (row * 2) as u32;
+        mesh.indices
+            .extend([base, base + 1, base + 3, base, base + 3, base + 2]);
+    }
     painter.add(egui::Shape::mesh(mesh));
 }
 
