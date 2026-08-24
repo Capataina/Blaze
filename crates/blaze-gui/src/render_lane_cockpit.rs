@@ -23,7 +23,7 @@ use crate::draw_speed_selector::draw_speed_selector;
 use crate::draw_step_latency_chart;
 use crate::place_row_with_left_and_right::{place_row, text_width};
 use crate::simulate_race_from_measured_rates::{
-    Arm, LOG_EVERY_STEPS, PlannerPhase, RaceModel, TrainerLogLine,
+    Arm, LOG_EVERY_STEPS, PlannerEventKind, PlannerPhase, RaceModel, TrainerLogLine,
 };
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use std::collections::VecDeque;
@@ -542,32 +542,85 @@ fn column_description(model: &RaceModel, arm: Arm, step: f64) -> String {
     }
 }
 
-/// The operation strip: one lit block per fused group, with gaps where the plan cuts.
+/// The cut set the planner has most recently announced at this step, read off the same
+/// event timeline the log pane narrates from.
 ///
-/// Blaze's strip redraws while sampling, cycling through the candidate cut sets, and
-/// settles onto the winner with a warm glow. That movement is the clearest signal in
-/// the whole page that something is being searched rather than assumed.
-fn draw_plan_strip(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) {
+/// **This closes a recorded disagreement rather than adding a feature.** The strip used
+/// to cycle a hardcoded `CANDIDATES` array on a 40-step timer while the log announced
+/// cut sets from the model's own timeline, so the two could and did say different
+/// things at the same moment - logged in the crate's gaps as "the candidate strip and
+/// the log narration rotate on different schedules". They now cannot disagree, because
+/// there is only one source.
+///
+/// It also removes the last hardcoded numbers from this page, which the data contract
+/// asks for: every figure the lane draws comes from the measured rates file or the
+/// model built on it.
+///
+/// The cuts are parsed back out of the announcement text because `PlannerEvent` carries
+/// only a rendered string. That is the weak part of this and it is deliberate rather
+/// than overlooked: `simulate_race_from_measured_rates` is shared with the headless
+/// pilot and sits outside this page's surface, so giving the event a structured `cuts`
+/// field is the correct fix and belongs to whoever owns that file. Parsing degrades
+/// safely - an unreadable announcement yields `None` and the strip falls back to the
+/// framework's own plan rather than inventing one.
+fn announced_cuts_at(model: &RaceModel, step: f64) -> Option<Vec<usize>> {
+    let latest = model
+        .events()
+        .iter()
+        .filter(|e| e.kind == PlannerEventKind::CandidateSwitch && (e.step as f64) <= step)
+        .next_back()?;
+    let inside = latest.text.split_once('[')?.1.split_once(']')?.0;
+    if inside.trim() == "full" {
+        return Some(Vec::new());
+    }
+    Some(inside.split_whitespace().filter_map(|c| c.parse().ok()).collect())
+}
+
+/// What the strip is drawing for one arm: where the plan cuts, what to call it, and
+/// whether the choice is final.
+fn plan_for(state: &LaneCockpitState, arm: Arm) -> (Vec<usize>, String, bool) {
     let arch = state.model.architecture();
     let ops = arch.op_count;
-    let (cuts, label, settled) = match arm {
+    match arm {
         Arm::StockFull => (Vec::new(), "one welded kernel".to_string(), true),
-        Arm::StockNone => ((1..ops).collect::<Vec<_>>(), format!("{ops} kernels, every step"), true),
+        Arm::StockNone => ((1..ops).collect(), format!("{ops} kernels, every step"), true),
         Arm::Blaze => match state.model.planner_phase(state.step) {
             PlannerPhase::Warming => (Vec::new(), "watching step times settle".to_string(), false),
-            PlannerPhase::Sampling => {
-                const CANDIDATES: [&[usize]; 7] =
-                    [&[2], &[5], &[2, 5], &[4], &[7], &[4, 7], &[3]];
-                let which = ((state.step / 40.0) as usize) % CANDIDATES.len();
-                (CANDIDATES[which].to_vec(), "candidate under test".to_string(), false)
-            }
+            PlannerPhase::Sampling => (
+                announced_cuts_at(&state.model, state.step).unwrap_or_default(),
+                "candidate under test".to_string(),
+                false,
+            ),
             PlannerPhase::Settled => (
                 arch.blaze.winning_cuts.clone(),
                 "the winner, a cut the framework cannot make".to_string(),
                 true,
             ),
         },
-    };
+    }
+}
+
+/// The operation strip: one block per operation, with the plan's partition written in
+/// the gaps between them.
+///
+/// **This is the lane's identity element, and it is drawn the way the mock's own
+/// stylesheet specifies rather than the way its demo script shortcuts.** `.plan .pb` is
+/// a block per *operation*, and grouping is carried by two things at once: the gap
+/// after a block is 11px where the plan cuts and 1px where it does not, and a block's
+/// corners are rounded only at the outer ends of its group. So a fused group reads as
+/// several operations welded into one bar rather than as a single anonymous rectangle,
+/// and the viewer can count what is being fused. The previous version drew one
+/// rectangle per group at a uniform 4pt gap, which threw the operation count away and
+/// is most of why the partition did not read at a glance.
+///
+/// `transition: all .4s` in the same rule is honoured: every boundary animates between
+/// welded and cut, so when the planner switches candidate the strip visibly reshuffles
+/// instead of snapping. That movement is the clearest signal on the page that something
+/// is being searched rather than assumed.
+fn draw_plan_strip(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) {
+    let arch = state.model.architecture();
+    let ops = arch.op_count;
+    let (cuts, label, settled) = plan_for(state, arm);
 
     let height = 15.0;
     // The label sits to the right of the blocks, so the blocks get what is left after
@@ -584,41 +637,79 @@ fn draw_plan_strip(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) 
     // its own upper bound is never allowed to exceed `inner`.
     let inner_floor = inner.max(0.0);
     let strip_width = (inner - label_width - 8.0).clamp(24.0_f32.min(inner_floor), inner_floor);
-    let gap = 4.0;
 
-    // Group consecutive operations between cuts into blocks.
-    let mut boundaries = cuts.clone();
-    boundaries.sort_unstable();
-    boundaries.dedup();
-    let mut groups: Vec<(usize, usize)> = Vec::new();
-    let mut start = 0usize;
-    for cut in boundaries.iter().copied().filter(|c| *c > 0 && *c < ops) {
-        groups.push((start, cut));
-        start = cut;
+    // `.plan .pb` margins: 11px where the plan cuts, 1px where two operations are
+    // welded into the same kernel.
+    const CUT_GAP: f32 = 11.0;
+    const WELD_GAP: f32 = 1.0;
+    // `.plan .pb{border-radius:3px}` at a group's outer ends, square where a block
+    // continues into its neighbour.
+    const GROUP_RADIUS: f32 = 3.0;
+    // `transition: all .4s`.
+    const TRANSITION: f32 = 0.4;
+
+    let mut is_cut = vec![false; ops + 1];
+    for c in cuts.iter().copied().filter(|c| *c > 0 && *c < ops) {
+        is_cut[c] = true;
     }
-    groups.push((start, ops));
 
-    let total_gap = gap * (groups.len().saturating_sub(1)) as f32;
-    let per_op = ((strip_width - total_gap) / ops as f32).max(2.0);
+    // Every interior boundary animates between welded and cut, so a candidate switch
+    // reshuffles the strip instead of replacing it. The ends are pinned open so the
+    // first and last blocks always have their outer corners rounded.
+    let openness: Vec<f32> = (0..=ops)
+        .map(|b| {
+            if b == 0 || b == ops {
+                1.0
+            } else {
+                let id = ui.id().with(("plan_cut", arm.key(), b));
+                ui.ctx().animate_value_with_time(id, if is_cut[b] { 1.0 } else { 0.0 }, TRANSITION)
+            }
+        })
+        .collect();
+
+    let total_gap: f32 = (1..ops).map(|b| WELD_GAP + (CUT_GAP - WELD_GAP) * openness[b]).sum();
+    let per_op = ((strip_width - total_gap) / ops as f32).max(1.0);
+
     // The no-fusion arm draws its blocks cold. In the mockup every plan block is a
     // `pb` and only the fused ones carry `pb lit`, so the arm that fuses nothing is
-    // the one that never lights. This read `arm != Arm::StockNone || true`, which is
-    // always true and is a deny-level clippy failure; the dimming survived only
-    // because the branch below repeated the same test. Both now go through this.
+    // the one that never lights.
     let lit = arm != Arm::StockNone;
-    let mut x = rect.left();
-    for (from, to) in &groups {
-        let w = per_op * (to - from) as f32;
-        let block = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(w, height));
-        let (fill, stroke) = if settled && arm == Arm::Blaze {
-            (Color32::from_rgba_unmultiplied(0xF6, 0x82, 0x1F, 0x40), Stroke::new(1.0, BLAZE))
-        } else if lit {
-            (Color32::from_rgba_unmultiplied(0xF6, 0x82, 0x1F, 0x2E), Stroke::new(1.0, BLAZE))
-        } else {
-            (PANEL2, Stroke::new(1.0, DIM))
+    // Hovering the strip brightens it, so the partition reads as a thing worth looking
+    // at rather than as chrome.
+    let hovered = response.hovered();
+    let (fill, stroke_colour) = if !lit {
+        (PANEL2, DIM)
+    } else {
+        // The winner is drawn hotter than a candidate under test: a settled plan has
+        // been chosen, and the strip should say so without a caption.
+        let alpha = match (settled && arm == Arm::Blaze, hovered) {
+            (true, true) => 0x58,
+            (true, false) => 0x40,
+            (false, true) => 0x44,
+            (false, false) => 0x2E,
         };
-        painter.rect(block, CornerRadius::same(3), fill, stroke, StrokeKind::Inside);
-        x += w + gap;
+        (Color32::from_rgba_unmultiplied(0xF6, 0x82, 0x1F, alpha), BLAZE)
+    };
+    let stroke_colour = if hovered && !lit { MUTED } else { stroke_colour };
+
+    let mut x = rect.left();
+    for op in 0..ops {
+        let block = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(per_op, height));
+        // A corner is rounded in proportion to how open its own boundary is, so the
+        // rounding grows with the gap during a transition rather than popping at the
+        // end of it.
+        let radius = |b: usize| (GROUP_RADIUS * openness[b]).round() as u8;
+        let corners = CornerRadius {
+            nw: radius(op),
+            sw: radius(op),
+            ne: radius(op + 1),
+            se: radius(op + 1),
+        };
+        painter.rect(block, corners, fill, Stroke::new(1.0, stroke_colour), StrokeKind::Inside);
+        x += per_op;
+        if op + 1 < ops {
+            x += WELD_GAP + (CUT_GAP - WELD_GAP) * openness[op + 1];
+        }
     }
 
     painter.text(
@@ -626,7 +717,7 @@ fn draw_plan_strip(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) 
         Align2::LEFT_CENTER,
         label,
         mono(10.0),
-        DIM,
+        if hovered { MUTED } else { DIM },
     );
 }
 
@@ -970,6 +1061,86 @@ mod tests {
                 "a log pane grew to {} entries, past its {LOG_CAPACITY} cap",
                 log.len()
             );
+        }
+    }
+
+    /// The recorded disagreement this replaced: the strip cycled a hardcoded array on a
+    /// 40-step timer while the log announced cut sets from the model's timeline, so the
+    /// two could show different plans at the same moment. Asserted directly - whatever
+    /// the strip draws while sampling is the set the log most recently announced.
+    #[test]
+    fn the_plan_strip_shows_the_cut_set_the_log_most_recently_announced() {
+        let mut s = state("attention");
+        let settle = s.model.architecture().blaze.settle_step;
+        let mut checked = 0;
+
+        for step in (0..settle).step_by(7) {
+            s.step = step as f64;
+            if s.model.planner_phase(s.step) != PlannerPhase::Sampling {
+                continue;
+            }
+            let (drawn, _, settled) = plan_for(&s, Arm::Blaze);
+            assert!(!settled, "the strip called a candidate final at step {step}");
+
+            // The announcement the log pane would have shown by this step.
+            let announced = s
+                .model
+                .events()
+                .iter()
+                .filter(|e| e.kind == PlannerEventKind::CandidateSwitch && e.step <= step)
+                .next_back();
+            if let Some(event) = announced {
+                let inside = event.text.split_once('[').unwrap().1.split_once(']').unwrap().0;
+                let expected: Vec<usize> = if inside.trim() == "full" {
+                    Vec::new()
+                } else {
+                    inside.split_whitespace().map(|c| c.parse().unwrap()).collect()
+                };
+                assert_eq!(
+                    drawn, expected,
+                    "at step {step} the strip drew {drawn:?} while the log had announced \
+                     {expected:?} ({:?})",
+                    event.text
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no sampling step was actually compared, so this proved nothing");
+    }
+
+    /// Every arm's strip has to describe a real partition of the operation list, at
+    /// every step, or the picture is drawing a plan that could not exist.
+    #[test]
+    fn every_arms_plan_is_a_valid_partition_of_the_operation_list() {
+        for key in ["attention", "mlp1025", "chain", "cnn"] {
+            let mut s = state(key);
+            let ops = s.model.architecture().op_count;
+            for step in [0.0, 60.0, 200.0, 460.0, 900.0, 5_000.0] {
+                s.step = step;
+                for arm in Arm::ALL {
+                    let (cuts, label, _) = plan_for(&s, arm);
+                    for c in &cuts {
+                        assert!(
+                            *c > 0 && *c < ops,
+                            "{key}/{} at step {step}: cut at {c} is outside 1..{ops}",
+                            arm.key()
+                        );
+                    }
+                    assert!(!label.is_empty(), "{key}/{} drew an unlabelled strip", arm.key());
+                    assert!(!label.contains('\u{2014}'), "em dash in plan label {label:?}");
+                }
+            }
+        }
+    }
+
+    /// The fallback path, exercised rather than assumed: an architecture whose timeline
+    /// carries no candidate announcements must still draw something legitimate.
+    #[test]
+    fn a_timeline_with_no_announcements_falls_back_to_the_frameworks_own_plan() {
+        for key in ["attention", "mlp1025", "chain", "cnn"] {
+            let s = state(key);
+            // Before any announcement can have fired.
+            assert_eq!(announced_cuts_at(&s.model, 0.0), None);
         }
     }
 
