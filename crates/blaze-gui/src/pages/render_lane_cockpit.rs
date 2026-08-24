@@ -354,12 +354,19 @@ pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
 
 /// The below-the-fold explanation: what this page means, for a reader who scrolled
 /// because the title made them curious. Every figure is derived through the model.
+/// The below-the-fold explanation, as four pictogram cards rather than four
+/// paragraphs - the owner's standing rule: less prose, more infographics, the words
+/// are for the paper. One lead sentence, then a row of equal-height cards each
+/// carrying one claim as a drawing with a one-line caption. Every figure derived.
 fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32) {
-    use crate::theme::design_tokens::{TEXT, body, display_medium};
+    use crate::theme::design_tokens::{FLAME_2, PANEL2, STOCK_A, TEXT, body, display_medium};
+    use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Vec2 as EVec2};
+
     let model = &state.model;
     let arch = model.architecture();
     let fee = model.selection_fee_seconds_vs(model.best_stock_arm());
-    let content = width.min(920.0);
+    let time = ui.input(|i| i.time);
+    let content = width.min(1060.0);
     let margin = ((width - content) * 0.5).max(0.0);
 
     ui.add_space(26.0);
@@ -372,42 +379,175 @@ fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32) {
                     .font(display_medium(19.0))
                     .color(TEXT),
             );
-            ui.add_space(8.0);
-            for para in [
-                format!(
-                    "Burn decides fusion with one greedy rule: merge everything legal, always. \
-                     It never compares one partition against another, so its two user-facing \
-                     settings, fusion on and fusion off, are the only plans it can ever run. On \
-                     this workload the fastest plan is neither: it is a partition in the middle, \
-                     {}. No setting of the framework reaches it at any price.",
-                    arch.blaze.winning_cut_label
-                ),
-                "The Blaze column is measuring, not guessing. During the settling phase every \
-                 candidate partition runs on real training steps - the steps still train, only \
-                 the plan under them changes - and the planner commits to whichever the device \
-                 itself proves fastest. That measuring is the whole idea, and the whole cost."
-                    .to_string(),
-                format!(
-                    "The cost is the one-off selection fee, about {fee:.2} s against a lucky \
-                     correct guess here, and it is the only thing Blaze can ever lose: the \
-                     framework's own plan is always in the candidate set, so the settled rate \
-                     can never be worse than the best setting. The saving is paid on every step \
-                     for as long as training runs."
-                ),
-                "In the charts, the solid jagged lines are the run as drawn and the dashed \
-                 lines are the exact model - the crossover diamond is placed by arithmetic \
-                 before the lines reach it, then the lines arrive. Derive it, then watch it \
-                 come true: that is the project's method, played as an animation. The output \
-                 of the winning plan is bit-identical to the framework's, so the speed is free."
-                    .to_string(),
-            ] {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(para).font(body(13.5)).color(crate::theme::design_tokens::MUTED),
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Burn has one greedy rule and two settings. The fastest plan here is neither - and only a planner that measures can find it.",
                     )
-                    .wrap(),
+                    .font(body(13.0))
+                    .color(MUTED),
+                )
+                .wrap(),
+            );
+            ui.add_space(14.0);
+
+            // One row of nine blocks grouped by cuts, centred; `hot` warms one group
+            // boundary so a card can point at its own argument.
+            let block_row = |ui: &mut Ui, w: f32, cuts: &[usize], all: Color32, hot_cut: Option<usize>| {
+                let (response, painter) =
+                    ui.allocate_painter(EVec2::new(w, 20.0), Sense::hover());
+                let rect = response.rect;
+                let n = 9usize;
+                let gaps: Vec<f32> = (1..n)
+                    .map(|i| if cuts.contains(&i) { 6.0 } else { 1.0 })
+                    .collect();
+                let gap_total: f32 = gaps.iter().sum();
+                let bw = ((rect.width() - gap_total) / n as f32).clamp(5.0, 15.0);
+                let total = bw * n as f32 + gap_total;
+                let mut x = rect.left() + (rect.width() - total) / 2.0;
+                for i in 0..n {
+                    let r = Rect::from_min_size(
+                        Pos2::new(x, rect.center().y - 6.0),
+                        EVec2::new(bw, 12.0),
+                    );
+                    painter.rect_filled(r, CornerRadius::same(2), all);
+                    x += bw;
+                    if i < n - 1 {
+                        if Some(i + 1) == hot_cut {
+                            // The cut this card is about, marked warm and breathing.
+                            let pulse = (0.55 + 0.45 * (time * 2.6).sin()) as f32;
+                            let y0 = rect.center().y - 8.0;
+                            let cx = x + gaps[i] / 2.0;
+                            painter.line_segment(
+                                [Pos2::new(cx, y0), Pos2::new(cx, y0 + 16.0)],
+                                egui::Stroke::new(
+                                    1.5,
+                                    Color32::from_rgba_unmultiplied(
+                                        FLAME_2.r(),
+                                        FLAME_2.g(),
+                                        FLAME_2.b(),
+                                        (255.0 * pulse) as u8,
+                                    ),
+                                ),
+                            );
+                        }
+                        x += gaps[i];
+                    }
+                }
+            };
+
+            let stacked = content < 900.0;
+            let gap = 13.0;
+            let card_w = if stacked { content } else { (content - gap * 3.0) / 4.0 };
+            let hot = arch.blaze.winning_cuts.first().copied();
+            let winning = arch.blaze.winning_cuts.clone();
+            let fee_line = format!("{fee:.2} s of measuring, paid once, on live steps");
+            type CardBody<'a> = &'a dyn Fn(&mut Ui, f32);
+            let split_body = |ui: &mut Ui, w: f32| {
+                block_row(ui, w, &[], STOCK_A, None);
+                ui.add_space(4.0);
+                block_row(ui, w, &(1..9).collect::<Vec<_>>(), STOCK_A, None);
+            };
+            let winner_body = |ui: &mut Ui, w: f32| {
+                ui.add_space(6.0);
+                block_row(ui, w, &winning, FLAME_1, hot);
+                ui.add_space(6.0);
+            };
+            let fee_body = |ui: &mut Ui, w: f32| {
+                ui.add_space(6.0);
+                // The fee as a notch: a short warm segment before the long shared run.
+                let (response, painter) =
+                    ui.allocate_painter(EVec2::new(w, 14.0), Sense::hover());
+                let rect = response.rect;
+                let notch = rect.width() * 0.12;
+                painter.rect_filled(
+                    Rect::from_min_size(rect.left_center() - EVec2::new(0.0, 3.0), EVec2::new(notch, 6.0)),
+                    CornerRadius::same(2),
+                    FLAME_2,
                 );
-                ui.add_space(10.0);
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(rect.left() + notch + 3.0, rect.center().y - 3.0),
+                        EVec2::new(rect.width() - notch - 3.0, 6.0),
+                    ),
+                    CornerRadius::same(2),
+                    PANEL2,
+                );
+                ui.add_space(6.0);
+            };
+            let identical_body = |ui: &mut Ui, w: f32| {
+                block_row(ui, w, &winning, STOCK_A, None);
+                ui.add_space(2.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new("=").font(mono(11.0)).color(FLAME_1));
+                });
+                ui.add_space(2.0);
+            };
+            let cards: [(&str, CardBody, String); 4] = [
+                (
+                    "TWO SETTINGS, THAT IS ALL",
+                    &split_body,
+                    "fusion on or fusion off. Burn never compares partitions".to_string(),
+                ),
+                (
+                    "THE PLAN IN BETWEEN",
+                    &winner_body,
+                    format!("{} - no setting reaches it", arch.blaze.winning_cut_label),
+                ),
+                ("THE FEE, ONCE", &fee_body, fee_line),
+                (
+                    "BIT-IDENTICAL OUTPUT",
+                    &identical_body,
+                    "fusion changes time, never mathematics".to_string(),
+                ),
+            ];
+            let draw_card = |ui: &mut Ui, w: f32, title: &str, body_fn: CardBody, caption: &str| {
+                ui.allocate_ui_with_layout(
+                    EVec2::new(w, 0.0),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        ui.set_width(w);
+                        card().show(ui, |ui| {
+                            let inner = w - 32.0;
+                            ui.set_width(inner);
+                            // Row-mates share height.
+                            ui.set_min_height(96.0);
+                            crate::components::draw_letter_spaced_label::draw_letter_spaced_label(
+                                ui,
+                                title,
+                                mono(9.5),
+                                TEXT,
+                                crate::components::draw_letter_spaced_label::em_spacing(9.5, 0.10),
+                            );
+                            ui.add_space(8.0);
+                            body_fn(ui, inner);
+                            ui.add_space(6.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(caption).font(mono(9.5)).color(DIM),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    },
+                );
+            };
+            if stacked {
+                for (title, body_fn, caption) in &cards {
+                    draw_card(ui, card_w, title, *body_fn, caption);
+                    ui.add_space(10.0);
+                }
+            } else {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for (i, (title, body_fn, caption)) in cards.iter().enumerate() {
+                        draw_card(ui, card_w, title, *body_fn, caption);
+                        if i < 3 {
+                            ui.add_space(gap);
+                        }
+                    }
+                });
             }
         });
     });

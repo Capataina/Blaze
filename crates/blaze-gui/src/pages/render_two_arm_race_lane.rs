@@ -145,6 +145,16 @@ pub fn render(
     // Advance before drawing, so the clocks and the lines agree within one frame.
     let dt = ui.ctx().input(|i| i.stable_dt) as f64;
     state.race.advance(dt);
+    // Switching workloads eases the whole lane in rather than snapping every figure
+    // at once - the owner's "text just disappears and reappears" note, closed at the
+    // page level so every column, chart and explanation inherits it together.
+    let fade = crate::components::fade_content_on_change::changed_fade(
+        ui,
+        "guessed-lane-workload",
+        &state.arch_key,
+        reduced_motion,
+    );
+    ui.multiply_opacity(fade);
     if state.race.playing {
         if reduced_motion {
             ui.ctx()

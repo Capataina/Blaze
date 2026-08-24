@@ -130,6 +130,15 @@ pub fn render(ui: &mut Ui, state: &mut DesignerState, rates: &MeasuredRates, red
     // the frame, a page owns whatever it is simulating inside it.
     let dt = ui.input(|i| i.stable_dt).min(0.25) as f64;
     state.advance(dt);
+    // Architecture or shape changes ease the page in rather than snapping every
+    // readout at once - the same change-fade every state switch in the app uses.
+    let change_fade = crate::components::fade_content_on_change::changed_fade(
+        ui,
+        "designer-shape",
+        &format!("{:?}", state.shape),
+        reduced_motion,
+    );
+    ui.multiply_opacity(change_fade);
     if reduced_motion {
         // Stilled rather than frozen. Skipping the repaint entirely stops the race and
         // leaves an app that only advances when the pointer happens to move, which is

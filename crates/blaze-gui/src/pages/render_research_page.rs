@@ -30,7 +30,7 @@ use crate::theme::design_tokens::{
     BLAZE, DIM, FLAME_1, FLAME_2, GLYPH_SEP, MUTED, STOCK_A, TEXT, body, card, card_warm,
     display, display_medium, ease, mono,
 };
-use crate::components::draw_badge::{BadgeTone, draw_badge};
+use crate::components::draw_badge::BadgeTone;
 use crate::components::draw_button::{ButtonKind, draw_button};
 use crate::charts::draw_diverging_bars::{BarScale, DivergingRow};
 use crate::components::draw_fusion_concept_panels::{self, PANELS};

@@ -309,7 +309,18 @@ impl BlazeApp {
         let mut navigate: Option<&'static str> = None;
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let inner = Frame::new().inner_margin(Margin::symmetric(28, 22));
-            inner.show(ui, |ui| match self.page {
+            inner.show(ui, |ui| {
+                // Navigating never snaps: the incoming page eases in over the shared
+                // change-fade tempo. Keyed on the page enum, so it costs nothing
+                // while the page holds still.
+                let fade = crate::components::fade_content_on_change::changed_fade(
+                    ui,
+                    "shell-page",
+                    &std::mem::discriminant(&self.page),
+                    self.reduced_motion,
+                );
+                ui.multiply_opacity(fade);
+                match self.page {
                 Page::Research => {
                     navigate = render_research_page::render(ui, &self.rates, self.reduced_motion)
                 }
@@ -335,6 +346,7 @@ impl BlazeApp {
                     &self.rates,
                     self.reduced_motion,
                 ),
+                }
             });
         });
         if let Some(target) = navigate {
