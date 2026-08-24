@@ -41,6 +41,19 @@ The mock declares three families and the weights it is entitled to use, in the s
 
 **The mock loads all three from Google Fonts over the network, and carries no `@font-face` of its own.** Its declared fallbacks are `-apple-system` and `Menlo`, so a capture taken with no network — or with the request blocked — renders in San Francisco and Menlo and still looks like a finished, plausible design. Nothing errors and no glyph is missing; it is simply the wrong typeface, which is the same failure shape as every other trap in this folder.
 
+**Confirmed by measurement on 2026-08-24, rather than reasoned from the markup.** The same page was captured twice, differing only in whether the font requests resolved:
+
+```
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --disable-gpu \
+  --window-size=1440,920 --virtual-time-budget=6000 --screenshot=mock.png \
+  [--host-resolver-rules="MAP fonts.googleapis.com 127.0.0.1,MAP fonts.gstatic.com 127.0.0.1"] \
+  file://<this folder>/blaze-gui-mockup.html
+```
+
+The two PNGs differ. With the fonts resolving, the ignition wordmark is Space Grotesk — flat-apexed `A`, geometric `Z`. With them blocked it is the system sans, and **the blocked capture looks entirely finished**: the flame renders, the layout is correct, nothing is missing and nothing is flagged. Neither `Space Grotesk` nor `Inter` is installed on this machine, so there is no local copy to rescue the render.
+
+**Why this matters more now than it did last week.** As of `d3b9eec` the Rust port bundles the real faces as crate assets, so *its* typography is local and always correct while the reference's depends on the network. That inverts the usual assumption: when a heading looks different between an app capture and a mock capture, the instinct is that the app has drifted, and the likelier explanation is now that the mock capture is the void artefact. Confirm the reference rendered in the right faces before treating any typographic difference as a defect in the port.
+
 That matters more now than it did before the port bundled the real faces. The side-by-side this file exists to support compares mock against app, and the app's faces are local and always correct — so a mismatch in headings reads as *the app being wrong* when the defective artefact is the reference. Before trusting any side-by-side, check the capture's own headings are geometric Space Grotesk rather than San Francisco; if they are not, the capture is void and no conclusion about the app survives it.
 
 ## The map
