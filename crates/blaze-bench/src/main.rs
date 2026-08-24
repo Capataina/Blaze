@@ -47,6 +47,8 @@ fn config_from_env() -> WorkloadConfig {
         channels: env_usize("BLAZE_CHANNELS", d.channels),
         se_reduction: env_usize("BLAZE_SE_REDUCTION", d.se_reduction),
         groups: env_usize("BLAZE_GROUPS", d.groups),
+        embed: env_usize("BLAZE_EMBED", d.embed),
+        experts: env_usize("BLAZE_EXPERTS", d.experts),
     }
 }
 

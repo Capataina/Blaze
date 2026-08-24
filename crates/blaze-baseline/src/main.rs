@@ -236,6 +236,104 @@ fn main() {
                 }
             })
         }
+
+        // ---------------------------------------------- batch 1, 2026-08-24
+        //
+        // Five families added for the evidence-matrix campaign. Every clamp
+        // below is copied from blaze-bench's adapter rather than re-derived,
+        // for the reason the arms above already state: a clamp that drifts
+        // between the arms does not present as an error, it presents as a
+        // patch-overhead figure. Four of the five take the config straight
+        // through with no clamp at all; only `qk` clamps batch, matching the
+        // attention arm, because it carries the same [batch, seq, seq] score
+        // matrix.
+        Architecture::LayerNormSeam => {
+            let shape = networks::LayerNormSeamShape {
+                batch,
+                width,
+                depth,
+                ..Default::default()
+            };
+            let stack = shape.init(&device);
+            let input = Tensor::<2>::random([batch, width], Distribution::Default, &device);
+            let mut sink = None;
+            Box::new(move || {
+                for _ in 0..PASSES_PER_ITERATION {
+                    sink = Some(stack.forward(input.clone()));
+                }
+            })
+        }
+        Architecture::QkRmsNorm => {
+            let shape = networks::QkRmsNormBlockShape {
+                batch: batch.min(64),
+                seq,
+                dim: width,
+                expansion,
+                depth,
+                ..Default::default()
+            };
+            let stack = shape.init(&device);
+            let input = Tensor::<3>::random(
+                [shape.batch, shape.seq, shape.dim],
+                Distribution::Default,
+                &device,
+            );
+            let mut sink = None;
+            Box::new(move || {
+                for _ in 0..PASSES_PER_ITERATION {
+                    sink = Some(stack.forward(input.clone()));
+                }
+            })
+        }
+        Architecture::ContrastiveHead => {
+            let shape = networks::ContrastiveHeadShape {
+                batch,
+                width,
+                embed: env_usize("BLAZE_EMBED", 768),
+                depth,
+            };
+            let head = shape.init(&device);
+            let input = Tensor::<2>::random([batch, width], Distribution::Default, &device);
+            let mut sink = None;
+            Box::new(move || {
+                for _ in 0..PASSES_PER_ITERATION {
+                    sink = Some(head.forward(input.clone()));
+                }
+            })
+        }
+        Architecture::MoeGate => {
+            let shape = networks::MoeGateShape {
+                batch,
+                width,
+                experts: env_usize("BLAZE_EXPERTS", 4),
+                expansion,
+                depth,
+            };
+            let stack = shape.init(&device);
+            let input = Tensor::<2>::random([batch, width], Distribution::Default, &device);
+            let mut sink = None;
+            Box::new(move || {
+                for _ in 0..PASSES_PER_ITERATION {
+                    sink = Some(stack.forward(input.clone()));
+                }
+            })
+        }
+        Architecture::AlignedNormGelu => {
+            let shape = networks::AlignedNormGeluShape {
+                batch,
+                width,
+                depth,
+                ..Default::default()
+            };
+            let stack = shape.init(&device);
+            let input = Tensor::<2>::random([batch, width], Distribution::Default, &device);
+            let mut sink = None;
+            Box::new(move || {
+                for _ in 0..PASSES_PER_ITERATION {
+                    sink = Some(stack.forward(input.clone()));
+                }
+            })
+        }
     };
 
     let sync = |device: &Device| {

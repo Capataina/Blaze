@@ -11,8 +11,9 @@
 //! optimise away the work being measured.
 
 use crate::networks::{
-    Architecture, AttentionBlockShape, ConvolutionalNetworkShape, DepthwiseSeparableShape,
-    ElementwiseChainShape, GemmEpilogueShape, GroupNormTowerShape, ResidualStackShape,
+    AlignedNormGeluShape, Architecture, AttentionBlockShape, ContrastiveHeadShape,
+    ConvolutionalNetworkShape, DepthwiseSeparableShape, ElementwiseChainShape, GemmEpilogueShape,
+    GroupNormTowerShape, LayerNormSeamShape, MoeGateShape, QkRmsNormBlockShape, ResidualStackShape,
     SqueezeExcitationShape,
 };
 use crate::run_workload_through_burn::BenchWorkload;
@@ -34,6 +35,17 @@ pub struct WorkloadConfig {
     pub se_reduction: usize,
     /// Normalisation groups for the GroupNorm tower.
     pub groups: usize,
+    /// Similarity-projection width for the contrastive head.
+    ///
+    /// Not folded into `width` or `seq`, and the reason is provenance rather
+    /// than taste. `seq` is a sequence axis on 3-D tensors and this graph has
+    /// no sequence axis — the whole point of it is that the softmax runs over
+    /// the batch instead. `expansion` is a *ratio*, so a run would report `e4`
+    /// for an embedding of 768. Either reuse makes `describe()` and every
+    /// provenance line downstream name a shape that was not the one measured.
+    pub embed: usize,
+    /// Expert branches in the MoE gate's dense mixture.
+    pub experts: usize,
 }
 
 impl Default for WorkloadConfig {
@@ -47,6 +59,8 @@ impl Default for WorkloadConfig {
             channels: 32,
             se_reduction: 4,
             groups: 8,
+            embed: 768,
+            experts: 4,
         }
     }
 }
@@ -73,6 +87,252 @@ pub fn build(
         Architecture::GroupNormTower => Box::new(GroupNormWorkload::new(config, device)),
         Architecture::GemmEpilogue => Box::new(GemmEpilogueWorkload::new(config, device)),
         Architecture::DepthwiseSeparable => Box::new(DepthwiseSeparableWorkload::new(config, device)),
+        Architecture::LayerNormSeam => Box::new(LayerNormSeamWorkload::new(config, device)),
+        Architecture::QkRmsNorm => Box::new(QkRmsNormWorkload::new(config, device)),
+        Architecture::ContrastiveHead => Box::new(ContrastiveHeadWorkload::new(config, device)),
+        Architecture::MoeGate => Box::new(MoeGateWorkload::new(config, device)),
+        Architecture::AlignedNormGelu => Box::new(AlignedNormGeluWorkload::new(config, device)),
+    }
+}
+
+// ============================================================ batch 1, 2026-08-24
+//
+// Five adapters, all mapping the shared config STRAIGHT THROUGH with no clamp.
+//
+// The 4-D families above clamp (`config.width.min(64)`) because the shared
+// defaults are sized for the MLP's 2-D tensors and a spatial side length of
+// 1024 would allocate a tensor a thousand times larger than intended. These
+// five have the mirror-image hazard and it needs stating, because it fails
+// *quietly* where the 4-D one fails loudly: their own `Default` shapes are
+// sized to clear the ~50 ms band-quality floor, and `WorkloadConfig::default()`
+// is `b256 w1024 d8`, so a bare run is UNDERSIZED rather than oversized. It
+// produces a fast, tidy, entirely undecidable measurement.
+//
+// A clamp cannot fix that — a floor would break the batch-size sweep, whose
+// whole job is to vary these fields. So the answer is the folder's existing
+// invariant rather than new machinery: shape the classification runs
+// explicitly, never accept the defaults, and read the fusion-worth row's
+// signal-to-noise before reading any verdict. Each family's `Default` records
+// the shape it was sized for, and `describe()` reports what actually ran.
+
+// -------------------------------------------------------------- layernorm seam
+
+struct LayerNormSeamWorkload {
+    stack: crate::networks::layernorm_seam::LayerNormSeamStack,
+    input: Tensor<2>,
+    shape: LayerNormSeamShape,
+    sink: Option<Tensor<2>>,
+}
+
+impl LayerNormSeamWorkload {
+    fn new(config: &WorkloadConfig, device: &Device) -> Self {
+        let shape = LayerNormSeamShape {
+            batch: config.batch,
+            width: config.width,
+            depth: config.depth,
+            ..Default::default()
+        };
+        let stack = shape.init(device);
+        let input = Tensor::<2>::random([shape.batch, shape.width], Distribution::Default, device);
+        Self {
+            stack,
+            input,
+            shape,
+            sink: None,
+        }
+    }
+}
+
+impl BenchWorkload for LayerNormSeamWorkload {
+    fn forward(&mut self) {
+        self.sink = Some(self.stack.forward(self.input.clone()));
+    }
+    fn snapshot(&mut self) -> (Vec<f32>, usize) {
+        let out = self.stack.forward(self.input.clone());
+        let width = self.shape.width;
+        (out.into_data().iter::<f32>().collect(), width)
+    }
+    fn describe(&self) -> String {
+        format!("layernorm seam · {}", self.shape.describe())
+    }
+}
+
+// ---------------------------------------------------------------- qk-rmsnorm
+
+struct QkRmsNormWorkload {
+    stack: crate::networks::qk_rmsnorm::QkRmsNormStack,
+    input: Tensor<3>,
+    shape: QkRmsNormBlockShape,
+    sink: Option<Tensor<3>>,
+}
+
+impl QkRmsNormWorkload {
+    fn new(config: &WorkloadConfig, device: &Device) -> Self {
+        // Batch clamped exactly as the attention adapter clamps it, and for the
+        // same reason: this carries a [batch, seq, seq] score matrix, so the
+        // MLP-shaped default batch of 256 would allocate a score tensor two
+        // orders of magnitude past what the shape was sized for.
+        let shape = QkRmsNormBlockShape {
+            batch: config.batch.min(64),
+            seq: config.seq,
+            dim: config.width,
+            expansion: config.expansion,
+            depth: config.depth,
+            ..Default::default()
+        };
+        let stack = shape.init(device);
+        let input = Tensor::<3>::random(
+            [shape.batch, shape.seq, shape.dim],
+            Distribution::Default,
+            device,
+        );
+        Self {
+            stack,
+            input,
+            shape,
+            sink: None,
+        }
+    }
+}
+
+impl BenchWorkload for QkRmsNormWorkload {
+    fn forward(&mut self) {
+        self.sink = Some(self.stack.forward(self.input.clone()));
+    }
+    fn snapshot(&mut self) -> (Vec<f32>, usize) {
+        let out = self.stack.forward(self.input.clone());
+        let dim = self.shape.dim;
+        (out.into_data().iter::<f32>().collect(), dim)
+    }
+    fn describe(&self) -> String {
+        format!("qk-rmsnorm block · {}", self.shape.describe())
+    }
+}
+
+// ----------------------------------------------------------- contrastive head
+
+struct ContrastiveHeadWorkload {
+    head: crate::networks::contrastive_head::ContrastiveHead,
+    input: Tensor<2>,
+    shape: ContrastiveHeadShape,
+    sink: Option<Tensor<2>>,
+}
+
+impl ContrastiveHeadWorkload {
+    fn new(config: &WorkloadConfig, device: &Device) -> Self {
+        let shape = ContrastiveHeadShape {
+            batch: config.batch,
+            width: config.width,
+            embed: config.embed,
+            depth: config.depth,
+        };
+        let head = shape.init(device);
+        let input = Tensor::<2>::random([shape.batch, shape.width], Distribution::Default, device);
+        Self {
+            head,
+            input,
+            shape,
+            sink: None,
+        }
+    }
+}
+
+impl BenchWorkload for ContrastiveHeadWorkload {
+    fn forward(&mut self) {
+        self.sink = Some(self.head.forward(self.input.clone()));
+    }
+    fn snapshot(&mut self) -> (Vec<f32>, usize) {
+        let out = self.head.forward(self.input.clone());
+        let width = self.shape.width;
+        (out.into_data().iter::<f32>().collect(), width)
+    }
+    fn describe(&self) -> String {
+        format!("contrastive head · {}", self.shape.describe())
+    }
+}
+
+// ------------------------------------------------------------------- moe gate
+
+struct MoeGateWorkload {
+    stack: crate::networks::moe_gate::MoeGateStack,
+    input: Tensor<2>,
+    shape: MoeGateShape,
+    sink: Option<Tensor<2>>,
+}
+
+impl MoeGateWorkload {
+    fn new(config: &WorkloadConfig, device: &Device) -> Self {
+        let shape = MoeGateShape {
+            batch: config.batch,
+            width: config.width,
+            experts: config.experts,
+            expansion: config.expansion,
+            depth: config.depth,
+        };
+        let stack = shape.init(device);
+        let input = Tensor::<2>::random([shape.batch, shape.width], Distribution::Default, device);
+        Self {
+            stack,
+            input,
+            shape,
+            sink: None,
+        }
+    }
+}
+
+impl BenchWorkload for MoeGateWorkload {
+    fn forward(&mut self) {
+        self.sink = Some(self.stack.forward(self.input.clone()));
+    }
+    fn snapshot(&mut self) -> (Vec<f32>, usize) {
+        let out = self.stack.forward(self.input.clone());
+        let width = self.shape.width;
+        (out.into_data().iter::<f32>().collect(), width)
+    }
+    fn describe(&self) -> String {
+        format!("moe gate · {}", self.shape.describe())
+    }
+}
+
+// ------------------------------------------------------------ aligned norm+gelu
+
+struct AlignedNormGeluWorkload {
+    stack: crate::networks::aligned_norm_gelu::AlignedNormGeluStack,
+    input: Tensor<2>,
+    shape: AlignedNormGeluShape,
+    sink: Option<Tensor<2>>,
+}
+
+impl AlignedNormGeluWorkload {
+    fn new(config: &WorkloadConfig, device: &Device) -> Self {
+        let shape = AlignedNormGeluShape {
+            batch: config.batch,
+            width: config.width,
+            depth: config.depth,
+            ..Default::default()
+        };
+        let stack = shape.init(device);
+        let input = Tensor::<2>::random([shape.batch, shape.width], Distribution::Default, device);
+        Self {
+            stack,
+            input,
+            shape,
+            sink: None,
+        }
+    }
+}
+
+impl BenchWorkload for AlignedNormGeluWorkload {
+    fn forward(&mut self) {
+        self.sink = Some(self.stack.forward(self.input.clone()));
+    }
+    fn snapshot(&mut self) -> (Vec<f32>, usize) {
+        let out = self.stack.forward(self.input.clone());
+        let width = self.shape.width;
+        (out.into_data().iter::<f32>().collect(), width)
+    }
+    fn describe(&self) -> String {
+        format!("aligned norm+gelu · {}", self.shape.describe())
     }
 }
 
