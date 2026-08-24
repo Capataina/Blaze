@@ -409,6 +409,33 @@ mod tests {
     /// The sizes the app actually gets used at: the default, and the enforced minimum.
     const SIZES: [(f32, f32); 2] = [(1440.0, 920.0), (1080.0, 720.0)];
 
+    /// Heights tall enough to draw a scrolling page's whole content in one frame.
+    ///
+    /// **A scrolling page checked at window height is two thirds unchecked**, and the
+    /// instrument gave no sign of it. egui culls a widget whose rectangle falls
+    /// outside the current clip rectangle, so a `Label` below the fold is laid out and
+    /// never painted, and a report that only collects painted shapes cannot see it.
+    /// Measured on the landing page: 54 strings at a 920pt height and 65 at 1400pt,
+    /// with the missing eleven being an entire section heading, its lede, its caption
+    /// and both honest cards. Anything drawn with `allocate_painter` *does* appear at
+    /// either height, because painting bypasses the visibility check, which is what
+    /// made the gap so easy to miss: the bar charts in that section were present and
+    /// only the prose around them was absent.
+    ///
+    /// 1800pt covers the landing page's full content with room to spare. The count is
+    /// asserted stable against an even taller frame below, so this number going stale
+    /// fails loudly rather than silently under-checking again.
+    const SCROLLING_PAGE_HEIGHTS: [(f32, f32); 2] = [(1440.0, 1800.0), (1080.0, 1800.0)];
+
+    /// Every size a page should be checked at, which depends on whether it scrolls.
+    fn sizes_for(page: &str) -> Vec<(f32, f32)> {
+        let mut sizes = SIZES.to_vec();
+        if !matches!(page, "lane" | "headline") {
+            sizes.extend(SCROLLING_PAGE_HEIGHTS);
+        }
+        sizes
+    }
+
     /// Every page, so a page nobody is currently looking at cannot rot quietly.
     const PAGES: [&str; 6] = [
         "research",
@@ -422,7 +449,7 @@ mod tests {
     #[test]
     fn no_page_draws_anything_outside_the_window_at_any_supported_size() {
         for page in PAGES {
-            for (w, h) in SIZES {
+            for (w, h) in sizes_for(page) {
                 for rail in [false, true] {
                 let snap = snapshot(page, Vec2::new(w, h), 4, rail);
                 let escaped = snap.out_of_bounds();
@@ -447,7 +474,7 @@ mod tests {
     #[test]
     fn no_page_draws_two_strings_on_top_of_each_other() {
         for page in PAGES {
-            for (w, h) in SIZES {
+            for (w, h) in sizes_for(page) {
                 for rail in [false, true] {
                     let snap = snapshot(page, Vec2::new(w, h), 4, rail);
                     let collisions = snap.overlapping_text();
@@ -465,7 +492,7 @@ mod tests {
     #[test]
     fn no_label_is_shredded_into_a_vertical_column_of_words() {
         for page in PAGES {
-            for (w, h) in SIZES {
+            for (w, h) in sizes_for(page) {
                 let snap = snapshot(page, Vec2::new(w, h), 4, false);
                 let shredded = snap.shredded_labels();
                 assert!(
@@ -546,6 +573,140 @@ mod tests {
         let size = Vec2::new(1440.0, 920.0);
         let landed = click_and_report_page("lane", Pos2::new(700.0, 700.0), size);
         assert_eq!(landed, "lane", "a click in the page body changed the page");
+    }
+
+    #[test]
+    fn no_page_draws_a_character_the_copy_rules_ban_or_the_fonts_lack() {
+        // The per-module copy tests each cover the strings their own module owns,
+        // which leaves the prose literals inside the render functions unguarded. This
+        // catches every drawn string on every page at once, whoever wrote it: the
+        // project's copy rules ban the em dash, and U+2212 is absent from the bundled
+        // fonts, where it renders as an empty box rather than as a minus sign. The
+        // mockup being ported from uses both freely.
+        for page in PAGES {
+            let snap = snapshot(page, Vec2::new(1440.0, 1800.0), 4, true);
+            for text in &snap.texts {
+                for (character, what) in [
+                    ('\u{2014}', "an em dash, which the copy rules ban"),
+                    ('\u{2013}', "an en dash, which the copy rules ban"),
+                    ('\u{2212}', "U+2212, which the bundled fonts draw as an empty box"),
+                ] {
+                    assert!(
+                        !text.text.contains(character),
+                        "{page} draws {}, containing {what}",
+                        short(&text.text)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_landing_pages_calls_to_action_actually_navigate() {
+        // Wiring, proven rather than assumed. The page cannot change the page itself,
+        // because it is drawn from inside a match on the very field that would have
+        // to change, so it reports a destination and the shell acts on it. That
+        // indirection is exactly the kind of thing that silently does nothing, and a
+        // dead primary button on the landing page would be the first thing a visitor
+        // touched.
+        let size = Vec2::new(1440.0, 1800.0);
+        let snap = snapshot("research", size, 4, false);
+        for (label, expected) in [
+            ("Watch the plan Burn cannot pick", "lane"),
+            ("Design your own race", "designer"),
+        ] {
+            let button = snap
+                .find(label)
+                .unwrap_or_else(|| panic!("the {label:?} button was not drawn"));
+            let landed = click_and_report_page("research", button.rect.center(), size);
+            assert_eq!(
+                landed, expected,
+                "clicking {label:?} landed on {landed:?} rather than {expected:?}"
+            );
+        }
+        // And a click on the prose between them must not navigate anywhere.
+        let prose = snap.find("The compiler guesses.").expect("the headline is drawn");
+        assert_eq!(
+            click_and_report_page("research", prose.rect.center(), size),
+            "research",
+            "clicking the headline text navigated somewhere"
+        );
+    }
+
+    #[test]
+    fn a_tall_frame_draws_a_scrolling_pages_whole_content_and_a_taller_one_adds_nothing() {
+        // The guard on SCROLLING_PAGE_HEIGHTS. If the landing page grows past 1800pt
+        // the checks quietly stop covering its tail again, which is exactly the
+        // failure this constant exists to prevent, so the constant is checked rather
+        // than trusted.
+        let at = |h: f32| snapshot("research", Vec2::new(1440.0, h), 4, false).texts.len();
+        let window = at(920.0);
+        let tall = at(1800.0);
+        let taller = at(2600.0);
+        assert!(
+            tall > window,
+            "a tall frame found no more content than a window-sized one ({tall} against {window}), \
+             so either the page stopped scrolling or this test stopped measuring anything"
+        );
+        assert_eq!(
+            tall, taller,
+            "1800pt is no longer tall enough for the whole landing page: it drew {tall} strings \
+             where 2600pt drew {taller}. Raise SCROLLING_PAGE_HEIGHTS."
+        );
+    }
+
+    #[test]
+    fn the_landing_page_carries_every_block_the_design_calls_for() {
+        // Checked at full content height, because at window height two thirds of this
+        // list is culled before it is ever painted.
+        let snap = snapshot("research", Vec2::new(1440.0, 1800.0), 4, false);
+        for required in [
+            "A RESEARCH DEMO",
+            "The compiler guesses.",
+            "Blaze measures.",
+            // the three fusion concept panels
+            "NO FUSION, every op alone",
+            "FULL FUSION, the framework's only move",
+            "INTERMEDIATE, what Blaze searches",
+            // the calls to action
+            "Watch the plan Burn cannot pick",
+            "Design your own race",
+            // the honest headline, both directions
+            "Against a user who already guessed right",
+            "the fee, once",
+            // the spread, and the honesty lists
+            "No single rule survives all four",
+            "Bar length is log magnitude",
+            "Blaze wins when",
+            "Blaze loses when",
+            // the limitation the owner asked to be stated plainly
+            "no NVIDIA card in it",
+        ] {
+            assert!(
+                snap.find(required).is_some(),
+                "the landing page is missing {required:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_landing_page_fills_its_window_rather_than_hugging_one_edge() {
+        // The complaint this page was rewritten over was dead space. A centred column
+        // that used less than two thirds of the width would be the old page back
+        // again, so the width it actually occupies is asserted.
+        for (w, _) in [(1440.0f32, 0.0f32), (1080.0, 0.0)] {
+            let snap = snapshot("research", Vec2::new(w, 1800.0), 4, false);
+            let leftmost = snap
+                .texts
+                .iter()
+                .map(|t| t.rect.left())
+                .fold(f32::INFINITY, f32::min);
+            let used = snap.content_right() - leftmost;
+            assert!(
+                used > w * 0.75,
+                "at {w}pt wide the page only occupies {used:.0}pt, which is the dead space this rework was for"
+            );
+        }
     }
 
     #[test]

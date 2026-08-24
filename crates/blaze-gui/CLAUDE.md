@@ -12,23 +12,25 @@ This crate has **zero Burn dependencies** and must keep them. It depends on `efr
 
 ## Current state, 2026-08-24
 
-The foundation. One page is fully built; four are honest stubs that say what will go in them.
+Two pages are fully built; four are honest stubs that say what will go in them.
 
 ```
 simulator core        ██████████  done, 30 tests
 headless pilot        ██████████  done, JSONL + verdict, exit codes
-layout inspector      ██████████  done, every page checked at two sizes
+layout inspector      ██████████  every page at two window sizes, both rail states,
+                                  and scrolling pages again at full content height
 design tokens         ██████████  done, glyphs verified against the font
 the flame             ██████████  the v11 corpus engine, 30 tests, equal
                                   to its spec cell for cell
 app shell + rail      ██████████  done
 ignition              ██████████  done
-the headline lane     ██████████  done, the one full page
-the research page     ████░░░░░░  thin but real: claim, four results, honest lists
+the headline lane     ██████████  done: three arm columns and three charts
+the research page     ██████████  done: ported to the approved mockup
+step-time noise       ██████████  done, every line wobbles inside its measured band
 four stub pages       ██░░░░░░░░  styled placeholders naming their planned contents
 ```
 
-123 tests pass, including three that drive synthetic pointer presses through the real widget tree to prove a rail click changes the page and a transport click reaches the lane. `cargo build` at the workspace root succeeds with this crate in it.
+142 tests pass, including six that drive synthetic pointer presses through the real widget tree to prove a rail click changes the page and a transport click reaches the lane. `cargo build` at the workspace root succeeds with this crate in it.
 
 ---
 
@@ -89,8 +91,18 @@ blaze-gui/
    ├─ show_ignition_overlay.rs     the launch screen
    ├─ run_app_shell.rs             the hover rail, page routing, the frame
    ├─ render_lane_cockpit.rs       the headline lane, the one full page
-   ├─ render_research_page.rs      the landing page, thin but real
+   ├─ render_research_page.rs      the landing page. Returns the page a call to action
+   │                               asked for; the shell owns routing. Two-column blocks
+   │                               stack below 980pt of content width
    ├─ render_stub_page.rs          the four placeholders
+   ├─ draw_diverging_bars.rs       bars anchored at zero: right for a gain, left for a
+   │                               loss, at equal weight. Linear or signed-logarithmic,
+   │                               because +1411% and -4.2% cannot share a linear axis
+   ├─ draw_fusion_concept_panels.rs
+   │                               the three looping op-block diagrams that say what
+   │                               fusion IS. The intermediate panel reshuffles to a
+   │                               different legal partition on each loop, because the
+   │                               point is that it is a space rather than a third setting
    ├─ draw_chart_primitives.rs     axes, ticks, dashed lines, range mapping
    ├─ draw_cumulative_race_chart.rs
    │                               solid lines are the run as drawn, dashed are the exact model
@@ -180,6 +192,7 @@ Each of these produced a plausible-looking result rather than an obvious failure
 - **epaint panics on drop if a font atlas update was never consumed.** The layout inspector has no renderer, so it clears `textures_delta` explicitly each frame.
 - **Reduced motion must still the decoration, never the content.** Skipping the repaint request entirely under reduced motion froze the race: clocks stopped, the planner never settled, and the app only advanced when the viewer happened to move the mouse. The lane now ticks at 200ms in that mode.
 - **The flame's walk never leaves the torch, and that is the approved behaviour.** `design/flame/CLAUDE.md` describes it as torch-weighted about 3:1 with anime admitted at 0.33, which reads as a mix of the four reference animations. It is not one: jump candidates are the frames most similar to the natural successor, similar frames come from the same animation, and the similarity threshold is tight enough that no torch frame has a non-torch candidate. Confirmed by driving the lab page itself in node over 6000 frames on four seeds: source hits are `[6000, 0, 0, 0]` every time, with about 315 jumps genuinely taken inside the torch. The other three animations still shape every frame through the eigenflame basis, which is built over all 149. There is a test pinning this so nobody "fixes" it into a mix.
+- **A scrolling page checked at window height is mostly unchecked, and nothing says so.** egui culls a widget whose rectangle falls outside the clip rectangle, so a `Label` below the fold is laid out and never painted, and an instrument that collects painted shapes cannot see it. Measured on the landing page: 54 strings at a 920pt frame against 65 at 1800pt, the missing eleven being a whole section heading, its lede, its caption and both honest cards. What made it easy to miss is that `allocate_painter` bypasses the visibility check, so the *bar charts* inside that section were present and only the prose around them was absent - the report looked plausible. Scrolling pages are now checked at 1800pt as well, and a test asserts that an even taller frame finds nothing more.
 - **A row that reserves its own width by formula under-reserves it, and the overflow expands the card instead of clipping.** The chart card's legend reserved `13 + 10 + 8` per entry and needed `13 + spacing + label + spacing`, because egui inserts `item_spacing.x` between *every* pair of widgets and each entry is two of them. It was 22pt short and had been for as long as the legend existed; it fitted only because the heading beside it had slack. Renaming one entry from "forecast" to "exact model" spent the last of that slack, and the result was not a clipped legend: the overflow widened the card to 1363pt inside a 1326pt column and put its right border 7pt outside a 1440pt window, so the border simply was not drawn. Reserve by summing what each widget actually consumes, spacing included, and read `spacing` from the `Ui` rather than hard-coding the token's value.
 - **The lane has no spare row, and the thing that proves it is the 1080x720 rail-open case.** Adding a single 12pt line of provenance text fitted at 1440x920 and pushed the transport controls off the bottom at the enforced minimum size with the rail expanded. A claim that belongs to a chart gets *painted* on the chart, where it costs no layout; a third chart goes inside the card the other two already share, by re-apportioning a height that exists. Check every size and both rail states, not the default one.
 - **Screenshots are not a layout instrument here.** Capturing the window from a terminal records whatever is actually in front, which is the terminal, and full-screen capture pulls in unrelated private content. `--layout-report` replaced this entirely and is both faster and exact.
@@ -195,7 +208,7 @@ Each of these produced a plausible-looking result rather than an obvious failure
 | Decision | Why | What would reverse it |
 |---|---|---|
 | Arithmetic simulator, never a runner | Three arms cannot race simultaneously on one GPU, and the app exists to showcase a proven result rather than re-prove it | Nothing. Settled in the root `CLAUDE.md` |
-| The app opens on the headline lane, not the landing page | The design record says open on the strongest material, and the lane is the only fully built page | The research page becoming the long animated landing it is meant to be |
+| The app opens on the headline lane, not the landing page | The root `CLAUDE.md`'s design record pins this: an app opens on its strongest material, and the lane is the demonstration everything else exists to set up. **The reason used to be "the lane is the only fully built page", and that reason expired** when the landing page was ported to its mockup; the decision did not expire with it, because it never rested on which pages happened to be finished | The owner deciding the landing page is now the stronger opening. That is a judgement about the material, not a consequence of any page being built |
 | The title, shape and simulation note sit on **two** rows | Measured: they need about 1420pt against 1384pt of usable width, so the right-aligned note drew over the shape text | A shorter note, or a wider minimum window |
 | The second chart is `best_stock_time - blaze_time`, one line | It replaces a rejected "gap behind the leader" design that drew all three arms as distance behind whichever was ahead, pinning the leader at zero and making a change of leader look like two lines swapping for no reason | Nothing. The rejected design measured the wrong thing |
 | `--always-on-top` was added and removed | Added to make screenshots work; it never produced a usable capture, and the layout report made it pointless | Nothing |
@@ -209,16 +222,21 @@ Each of these produced a plausible-looking result rather than an obvious failure
 | The wobble reuses the flame's `value_noise` | It is already here, already deterministic, already tested against reference values, and the flame is frozen. Writing a second hash beside it would be a reimplementation with no offsetting benefit | The flame modules ceasing to be frozen |
 | A third chart inside the existing card, not a new row | The lane is a fixed single screen; a new row was measured pushing the controls off the bottom at 1080x720. Re-apportioning the card's own height costs nothing and keeps all three charts on one x-domain, so a vertical line through the settle step reads in all three at once | The lane gaining a scroll, which would change what the layout report counts as a defect |
 | `headline_pct` is a separate field from `fusion_worth_pct` | They are different measurements and disagree on attention. Deriving either from the bundled rates gives neither: the rates are branch-2 runtime figures and the matrix is bench, so a derivation would quietly print +1336% where the record says +1411% | A single bench-derived rate set replacing both |
+| The landing page's headline chart diverges from zero, where the mockup's bars were one-sided | A one-sided bar can only draw a magnitude, and Blaze *loses* on three of four architectures against a user who already knew the right setting. A chart unable to draw a loss would have made the honesty a caption instead of a shape. Named as a deviation from the approved mockup rather than made silently | The comparison ceasing to have two directions in it |
+| The four cards lead with `headline_pct`, the magnitude bars with `fusion_worth_pct` | They disagree on attention, and both are measured: the rule is worth about +4% there, while the intermediate plan the rule cannot express sits 4.2% below the framework's pick. The cards want the second, the bars' caption claims the first | A single figure that answers both questions |
+| Two-column blocks stack below 980pt of content width | The mockup's own breakpoint, and it is load-bearing rather than cosmetic: at 1080pt with the rail open the hero's right column is 318pt and a fusion panel's title and tag need 347pt between them, measured drawn on top of each other | Panels whose copy fits in a third of a narrow window |
+| The landing page reports a navigation target instead of setting the page | It is drawn from inside a `match` on the field it would have to change. Returning a destination keeps routing in the shell, where it already lives | Page state moving out of the shell |
 | Crossover returns `Option` | On three of the four architectures the planner picks the same plan a lucky guess would, matches its rate exactly, and never repays the fee. Returning a number there is a division by roughly zero dressed as a forecast | Nothing |
 
 ---
 
 ## Gaps, and what is deliberately not done
 
-- **The research page is thin.** It carries the claim, the four measured results and the honest win/lose lists. The long, skimmable, animation-first landing described in the root `CLAUDE.md` is a later pass.
+- **The landing page's appearance is unjudged.** Its geometry is checked exhaustively at four sizes plus a tall frame, its spacing rhythm was matched to the mockup's own margins, and every block it should carry is asserted present. Whether it *looks* like the approved mockup is a human judgement nobody has made, and the layout report cannot make it.
+- **The landing page's win/loss tripwire will fire on the next architecture, by design.** `the_page_shows_three_losses_and_one_win` asserts exactly that ratio, and the 4/4/4 sweep is the next thing in the project's queue, so the first architecture added will break it. That sits against this file's own claim that adding an architecture is a data edit rather than a code edit, and the tension is deliberate: the assertion exists so that a data edit which quietly turns every bar warm gets a human's attention. Update the expected counts in the same change that adds the architecture, and treat a failure as a prompt rather than a defect.
+- **The advantage chart's y-domain samples the noisy curve at 49 points.** At a very long horizon on an architecture with no crossover the per-pixel line can exceed that domain by up to the two arms' combined wobble, which on the residual MLP is about 0.7 s against a domain of 1.2 times a 1.5 s fee. Unreachable today, because the lane is fixed to attention, and it becomes reachable the moment another architecture gets a page.
 - **Four pages are stubs**: you guessed right, you guessed wrong, the evidence matrix, design your own. Each names its planned contents on screen.
 - **The chain's and the CNN's noise bands were never measured.** They carry 0.7%, borrowed from the residual MLP's cross-round figure, and are labelled as a substitution in the data file's `noise_note`. Everything drawn from them is the right shape and the wrong amplitude.
-- **The fusion concept animation from the mockup is not ported** (the three looping op-block panels on the landing page). The lane's plan strip does the same job in the one place it currently matters.
 - **Visual quality is unverified.** Layout *correctness* is checked exhaustively by `--layout-report`; whether the result is beautiful is a human judgement nobody has made yet. Say so rather than implying a design review happened.
 - **The flame's fidelity is proven, its appearance is not.** The engine reproduces `design/flame/flame-lab.html` at every one of 2128 cells on four reference frames, twenty seconds apart and on two seeds, so the port is right. What nobody has judged is the *painting*: the lab draws square cells with a 1.35x font, and this app draws 0.62-aspect character cells with a 1.4x font, so glyph density and overlap differ from the lab whatever the engine does. If the flame ever looks wrong beside the lab, that geometry is the first thing to look at and the engine is the last.
 - **The flame was accepted as stop-gap quality.** `design/flame/CLAUDE.md` records the owner's words: a dedicated session to perfect it is planned. This port is faithful to what was accepted, not to what it will become.

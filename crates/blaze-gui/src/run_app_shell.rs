@@ -228,10 +228,16 @@ impl BlazeApp {
         );
 
         // ── the page ──────────────────────────────────────────────────────────
+        // The landing page's calls to action navigate, and a page being drawn cannot
+        // set `self.page` itself: it is drawn from inside a match on that very field.
+        // So it reports where it wants to go and the shell acts on it afterwards.
+        let mut navigate: Option<&'static str> = None;
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let inner = Frame::new().inner_margin(Margin::symmetric(28, 22));
             inner.show(ui, |ui| match self.page {
-                Page::Research => render_research_page::render(ui, &self.rates),
+                Page::Research => {
+                    navigate = render_research_page::render(ui, &self.rates, self.reduced_motion)
+                }
                 Page::HeadlineLane => {
                     render_lane_cockpit::render(ui, &mut self.lane, self.reduced_motion)
                 }
@@ -241,6 +247,9 @@ impl BlazeApp {
                 Page::Designer => render_stub_page::render(ui, &STUB_DESIGNER),
             });
         });
+        if let Some(target) = navigate {
+            assert!(self.show_page(target), "a call to action named an unknown page");
+        }
 
         // ── ignition, over everything ─────────────────────────────────────────
         if !self.ignition.finished() {

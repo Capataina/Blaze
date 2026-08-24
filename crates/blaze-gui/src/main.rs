@@ -15,6 +15,8 @@ mod design_tokens;
 mod draw_advantage_over_best_stock_chart;
 mod draw_atmosphere_layers;
 mod draw_chart_primitives;
+mod draw_diverging_bars;
+mod draw_fusion_concept_panels;
 mod draw_cumulative_race_chart;
 mod draw_organic_ascii_flame;
 mod draw_step_latency_chart;
