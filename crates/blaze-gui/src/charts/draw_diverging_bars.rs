@@ -158,8 +158,26 @@ pub fn draw(ui: &mut Ui, width: f32, rows: &[DivergingRow], scale: BarScale) {
             );
         }
         if reveal > 0.0 {
+            // An opaque backdrop behind the revealed figures: a hover detail is often
+            // wider than the annotation it replaces, and without the backdrop it
+            // painted straight across the bar (owner-reported overlap). The chip
+            // makes the reveal read as a surface on top rather than a collision.
+            let galley = painter.layout_no_wrap(row.detail.clone(), mono(10.5), TEXT);
+            let pad = egui::vec2(6.0, 3.0);
+            let backdrop = egui::Rect::from_min_max(
+                Pos2::new(
+                    rect.right() - galley.size().x - pad.x * 2.0,
+                    rect.center().y - galley.size().y / 2.0 - pad.y,
+                ),
+                Pos2::new(rect.right(), rect.center().y + galley.size().y / 2.0 + pad.y),
+            );
+            painter.rect_filled(
+                backdrop,
+                CornerRadius::same(3),
+                fade(crate::theme::design_tokens::PANEL2, reveal),
+            );
             painter.text(
-                Pos2::new(rect.right(), rect.center().y),
+                Pos2::new(rect.right() - pad.x, rect.center().y),
                 Align2::RIGHT_CENTER,
                 &row.detail,
                 mono(10.5),

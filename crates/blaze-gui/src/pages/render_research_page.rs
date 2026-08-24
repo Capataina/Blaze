@@ -169,7 +169,7 @@ pub fn render(ui: &mut Ui, rates: &MeasuredRates, reduced_motion: bool) -> Optio
     }
     let mut navigate = None;
 
-    egui::ScrollArea::vertical()
+    let scroll_out = egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .id_salt("research-page")
         .show(ui, |ui| {
@@ -195,6 +195,11 @@ pub fn render(ui: &mut Ui, rates: &MeasuredRates, reduced_motion: bool) -> Optio
                 });
             });
         });
+    crate::components::draw_scroll_edge_fades::fade_scroll_edges(
+        ui,
+        &scroll_out,
+        crate::components::draw_scroll_edge_fades::PAGE_FADE,
+    );
 
     navigate
 }
@@ -240,6 +245,10 @@ fn draw_method_strip(ui: &mut Ui, width: f32, time: f64) {
             card().show(ui, |ui| {
                 let inner = w - 32.0;
                 ui.set_width(inner);
+                // Row-mates share height: sized for the tallest member (a caption
+                // wrapping to two lines), so a one-line neighbour pads instead of
+                // the row reading as three different cards.
+                ui.set_min_height(88.0);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(number).font(mono(9.5)).color(BLAZE));
                     ui.add_space(6.0);
@@ -310,7 +319,11 @@ fn draw_hero(
 ) -> Option<&'static str> {
     let mut navigate = None;
     // The hero is the block that fixes the dead space: prose on the left, and the
-    // three fusion diagrams filling what used to be an empty right half.
+    // three fusion diagrams filling what used to be an empty right half. The left
+    // column's drawn height is captured so the three panels can stretch to exactly
+    // match it - the owner's row-mates-share-height rule; two_columns runs its left
+    // closure before its right one, which is what makes the cell readable in time.
+    let left_height = std::cell::Cell::new(0.0f32);
     two_columns(
         ui,
         width,
@@ -368,10 +381,18 @@ fn draw_hero(
                     navigate = Some("designer");
                 }
             });
+            left_height.set(ui.min_rect().height());
         },
         |ui: &mut Ui, right: f32| {
+            // Three panels plus two 9pt gaps fill the text column's height exactly.
+            // The 28pt subtrahend is each card's own vertical frame padding, which
+            // set_min_height does not include.
+            let per_panel =
+                ((left_height.get() - 18.0) / PANELS.len() as f32 - 28.0).max(0.0);
             for (i, panel) in PANELS.iter().enumerate() {
-                draw_fusion_concept_panels::draw(ui, right, panel, time);
+                draw_fusion_concept_panels::draw_with_min_height(
+                    ui, right, panel, time, per_panel,
+                );
                 if i < PANELS.len() - 1 {
                     ui.add_space(9.0);
                 }
@@ -518,6 +539,9 @@ fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
                         // The card frame's own margins are 16 either side.
                         let inner = width - 32.0;
                         ui.set_width(inner);
+                        // Row-mates share height: the tallest verdict runs three
+                        // wrapped lines at this width, and every card pads to it.
+                        ui.set_min_height(112.0);
                         paragraph(ui, inner, &arch.label, mono(11.0), MUTED);
                         ui.add_space(4.0);
                         ui.label(
@@ -675,10 +699,10 @@ fn horizon_rows(rates: &MeasuredRates, wrong: bool) -> Vec<DivergingRow> {
                 annotation,
                 emphasis: p.percent > 0.0,
                 detail: format!(
-                    "{:.2} v {:.2} h over {} steps",
+                    "{:.1} v {:.1} h · {}k steps",
                     p.blaze_seconds / 3600.0,
                     p.reference_seconds / 3600.0,
-                    p.steps as u64
+                    (p.steps / 1000.0).round() as u64
                 ),
             }
         })
@@ -696,15 +720,20 @@ fn horizon_rows(rates: &MeasuredRates, wrong: bool) -> Vec<DivergingRow> {
 /// every one of those figures as their headline number.
 fn draw_spread_and_honesty(ui: &mut Ui, rates: &MeasuredRates, content: f32, time: f64) {
     let cases = win_lose_cases(rates);
+    // 56/44 with the wins column warm and leading: the two columns are factually
+    // asymmetric - the losses are three bounded fees, the wins are open-ended - and
+    // the owner's note was that equal visual weight made Blaze look like it loses
+    // as often as it wins. The content stays exactly as honest; the emphasis now
+    // matches what the content actually says.
     two_columns(
         ui,
         content,
-        0.5,
+        0.56,
         |ui: &mut Ui, left: f32| {
-            verdict_column(ui, left, "Blaze wins when", FLAME_1, BadgeTone::Blaze, &cases.0, time);
+            verdict_column(ui, left, "Blaze wins when", FLAME_1, BadgeTone::Blaze, true, &cases.0, time);
         },
         |ui: &mut Ui, right: f32| {
-            verdict_column(ui, right, "Blaze loses when", STOCK_A, BadgeTone::Stock, &cases.1, time);
+            verdict_column(ui, right, "Blaze loses when", STOCK_A, BadgeTone::Stock, false, &cases.1, time);
         },
     );
 }
@@ -745,18 +774,30 @@ pub enum Vignette {
 /// One vignette, drawn into a fixed-height strip. Pure function of the clock; under
 /// reduced motion (`time == 0`) it draws the loop's FINAL frame, so the still image
 /// is the completed argument rather than three empty bars.
-fn draw_case_vignette(ui: &mut Ui, vignette: Vignette, width: f32, time: f64) {
+fn draw_case_vignette(ui: &mut Ui, vignette: Vignette, width: f32, time: f64, index: usize) {
     use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2 as EVec2};
     let height = 40.0;
     let (response, painter) = ui.allocate_painter(EVec2::new(width, height), Sense::hover());
     let rect = response.rect;
-    const LOOP: f64 = 3.6;
+    // Every vignette runs its own loop length and its own phase, on the owner's
+    // note that six animations starting and stopping in unison read as one animation
+    // stamped six times. The lengths are mutually irrational-ish so the set never
+    // visibly re-synchronises.
+    let loop_seconds: f64 = match vignette {
+        Vignette::AbRace { .. } => 4.7,
+        Vignette::Unreachable => 3.3,
+        Vignette::Crossover => 5.3,
+        Vignette::FeeOnce { .. } => 3.9,
+        Vignette::ShortRun => 2.9,
+        Vignette::TieRate => 4.1,
+    };
+    let phase = index as f64 * 0.83;
     // Progress through the loop, with a hold at the end so the finished picture is
     // readable before it restarts. Reduced motion pins the finished picture.
     let t = if time <= 0.0 {
         1.0
     } else {
-        ((time % LOOP) / (LOOP * 0.82)).min(1.0) as f32
+        (((time + phase) % loop_seconds) / (loop_seconds * 0.82)).min(1.0) as f32
     };
     let track = |y: f32| Rect::from_min_size(
         Pos2::new(rect.left() + 46.0, y - 2.5),
@@ -897,14 +938,22 @@ fn verdict_column(
     title: &str,
     colour: egui::Color32,
     tone: BadgeTone,
+    emphasised: bool,
     cases: &[VerdictCase],
     time: f64,
 ) {
     column(ui, width, |ui| {
-        card().show(ui, |ui| {
+        // The wins column carries a standing warm border; the loses column stays on
+        // the plain card. Same information, honest emphasis.
+        let frame = if emphasised { card_warm(0.5) } else { card() };
+        frame.show(ui, |ui| {
             let inner = width - 32.0;
             ui.set_width(inner);
-            ui.label(egui::RichText::new(title).font(display_medium(15.0)).color(colour));
+            ui.label(
+                egui::RichText::new(title)
+                    .font(display_medium(if emphasised { 17.0 } else { 15.0 }))
+                    .color(colour),
+            );
             ui.add_space(10.0);
             for (i, case) in cases.iter().enumerate() {
                 let reveal = badge_opacity_at(time, i);
@@ -916,14 +965,26 @@ fn verdict_column(
                 // in a card is already top-down.
                 ui.scope(|ui| {
                     ui.multiply_opacity(reveal);
-                    draw_badge(ui, &case.badge, tone);
+                    crate::components::draw_badge::draw_banner_badge(ui, &case.badge, tone, inner);
                     ui.add_space(6.0);
-                    draw_case_vignette(ui, case.vignette, inner, time);
+                    draw_case_vignette(ui, case.vignette, inner, time, i + if emphasised { 0 } else { 3 });
                     ui.add_space(4.0);
                     paragraph(ui, inner, &case.detail, body(12.5), MUTED);
                 });
                 if i < cases.len() - 1 {
-                    ui.add_space(9.0);
+                    // A hairline separator between cases, so each pill-led block
+                    // reads as its own row rather than one run-on column.
+                    ui.add_space(10.0);
+                    let (rule, _) = ui.allocate_exact_size(
+                        Vec2::new(inner, 1.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(
+                        rule,
+                        egui::CornerRadius::ZERO,
+                        crate::theme::design_tokens::HAIRLINE,
+                    );
+                    ui.add_space(10.0);
                 }
             }
         });

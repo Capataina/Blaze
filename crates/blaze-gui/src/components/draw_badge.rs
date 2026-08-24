@@ -39,19 +39,41 @@ pub fn badge_size(ui: &Ui, text: &str) -> Vec2 {
 }
 
 /// Draws a pill badge and returns its response.
+/// The banner variant: squared corners, stretched to the given width, left-aligned,
+/// at a size a section header can actually be read at. Born from the owner's verdict
+/// that the floating capsule pills in the wins/loses columns were "barely readable";
+/// a capsule stays right for inline tags beside other content, a banner is the form
+/// for a pill that IS the row.
+pub fn draw_banner_badge(ui: &mut Ui, text: &str, tone: BadgeTone, width: f32) -> egui::Response {
+    let (border, text_colour) = tone_colours(tone);
+    let font = crate::theme::design_tokens::mono_bold(10.5);
+    let height = ui.painter().fonts_mut(|f| f.row_height(&font)) + 12.0;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::new(width, height), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        egui::CornerRadius::same(3),
+        crate::theme::design_tokens::PANEL2,
+        egui::Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        egui::Pos2::new(rect.left() + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        font,
+        text_colour,
+    );
+    response
+}
+
 pub fn draw_badge(ui: &mut Ui, text: &str, tone: BadgeTone) -> egui::Response {
     let size = badge_size(ui, text);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
 
     if ui.is_rect_visible(rect) {
-        let (border, text_colour) = match tone {
-            BadgeTone::Neutral => (HAIRLINE, DIM),
-            BadgeTone::Stock => (
-                Color32::from_rgba_unmultiplied(0x8A, 0x93, 0xA6, 0x80),
-                crate::theme::design_tokens::STOCK_A,
-            ),
-            BadgeTone::Blaze => (Color32::from_rgba_unmultiplied(0xF6, 0x82, 0x1F, 0x80), BLAZE),
-        };
+        let (border, text_colour) = tone_colours(tone);
         // `border-radius:20px` on a ~16pt-tall badge is a full capsule; CSS clamps a
         // radius past half the box's own size the same way this clamp does, so the
         // literal token value is safe to pass through unmodified for any badge this
@@ -68,6 +90,17 @@ pub fn draw_badge(ui: &mut Ui, text: &str, tone: BadgeTone) -> egui::Response {
         painter.text(rect.center(), Align2::CENTER_CENTER, text, mono(9.5), text_colour);
     }
     response
+}
+
+fn tone_colours(tone: BadgeTone) -> (Color32, Color32) {
+    match tone {
+        BadgeTone::Neutral => (HAIRLINE, DIM),
+        BadgeTone::Stock => (
+            Color32::from_rgba_unmultiplied(0x8A, 0x93, 0xA6, 0x80),
+            crate::theme::design_tokens::STOCK_A,
+        ),
+        BadgeTone::Blaze => (Color32::from_rgba_unmultiplied(0xF6, 0x82, 0x1F, 0x80), BLAZE),
+    }
 }
 
 #[cfg(test)]

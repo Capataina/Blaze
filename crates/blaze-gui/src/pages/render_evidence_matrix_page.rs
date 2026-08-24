@@ -75,7 +75,7 @@ fn category_colour(verdict: Verdict) -> Color32 {
 }
 
 pub fn render(ui: &mut Ui, matrix: &ClassificationMatrix) {
-    egui::ScrollArea::vertical()
+    let scroll_out = egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .id_salt("evidence-matrix-page")
         .show(ui, |ui| {
@@ -105,6 +105,7 @@ pub fn render(ui: &mut Ui, matrix: &ClassificationMatrix) {
                 });
             });
         });
+    crate::components::draw_scroll_edge_fades::fade_scroll_edges(ui, &scroll_out, crate::components::draw_scroll_edge_fades::PAGE_FADE);
 }
 
 // ── the header ───────────────────────────────────────────────────────────────────

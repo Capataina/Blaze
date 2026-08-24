@@ -330,7 +330,7 @@ pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
     // means, readable without leaving the lane. The scroll area is the whole change;
     // the cockpit is drawn into an allocation of the captured viewport height rather
     // than into `available_height`, which inside a scroll area is unbounded.
-    egui::ScrollArea::vertical()
+    let scroll_out = egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .id_salt("lane-page")
         .show(ui, |ui| {
@@ -349,6 +349,7 @@ pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
             });
             draw_lane_explanation(ui, state, content_width);
         });
+    crate::components::draw_scroll_edge_fades::fade_scroll_edges(ui, &scroll_out, crate::components::draw_scroll_edge_fades::PAGE_FADE);
 }
 
 /// The below-the-fold explanation: what this page means, for a reader who scrolled
@@ -710,15 +711,15 @@ fn column_description(model: &RaceModel, arm: Arm, step: f64) -> String {
 /// safely - an unreadable announcement yields `None` and the strip falls back to the
 /// framework's own plan rather than inventing one.
 fn announced_cuts_at(model: &RaceModel, step: f64) -> Option<Vec<usize>> {
-    let latest = model
+    // Structural, not parsed: the event carries its cut set as data now, which
+    // closes the recorded defect where this function re-parsed the rendered log
+    // text and broke the moment the narration's wording changed.
+    model
         .events()
         .iter()
-        .rfind(|e| e.kind == PlannerEventKind::CandidateSwitch && (e.step as f64) <= step)?;
-    let inside = latest.text.split_once('[')?.1.split_once(']')?.0;
-    if inside.trim() == "full" {
-        return Some(Vec::new());
-    }
-    Some(inside.split_whitespace().filter_map(|c| c.parse().ok()).collect())
+        .rfind(|e| e.kind == PlannerEventKind::CandidateSwitch && (e.step as f64) <= step)?
+        .cuts
+        .clone()
 }
 
 /// What the strip is drawing for one arm: where the plan cuts, what to call it, and
@@ -911,7 +912,7 @@ fn draw_log_pane(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32, lo
     let shown = pane.show(ui, |ui| {
         ui.set_width((inner - LOG_PANE_PADDING).max(0.0));
         ui.set_height(log_height);
-        egui::ScrollArea::vertical()
+        let log_scroll = egui::ScrollArea::vertical()
             .max_height(140.0)
             .auto_shrink([false, false])
             .stick_to_bottom(true)
@@ -927,9 +928,23 @@ fn draw_log_pane(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32, lo
                         LineKind::PlannerNarration => BLAZE,
                         LineKind::Milestone => FLAME_1,
                     };
-                    ui.label(egui::RichText::new(&entry.text).font(mono(10.3)).color(colour));
+                    // Truncate, never wrap: a mono data line that folds onto a second
+                    // row destroys the column rhythm the format exists for. At narrow
+                    // panes the tail (p95/p99) is what the ellipsis eats, and the
+                    // latency chart carries that information anyway.
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&entry.text).font(mono(10.3)).color(colour),
+                        )
+                        .truncate(),
+                    );
                 }
             });
+        crate::components::draw_scroll_edge_fades::fade_scroll_edges(
+            ui,
+            &log_scroll,
+            crate::components::draw_scroll_edge_fades::PANE_FADE,
+        );
     });
     ui.ctx().memory_mut(|m| m.data.insert_temp(hover_id, shown.response.rect));
 }
@@ -1341,12 +1356,13 @@ mod tests {
                 .iter()
                 .rfind(|e| e.kind == PlannerEventKind::CandidateSwitch && e.step <= step);
             if let Some(event) = announced {
-                let inside = event.text.split_once('[').unwrap().1.split_once(']').unwrap().0;
-                let expected: Vec<usize> = if inside.trim() == "full" {
-                    Vec::new()
-                } else {
-                    inside.split_whitespace().map(|c| c.parse().unwrap()).collect()
-                };
+                // The event now carries its cut set structurally, so the test reads
+                // the same field the strip does instead of re-parsing rendered text -
+                // which is the exact fragility this coupling was rebuilt to remove.
+                let expected: Vec<usize> = event
+                    .cuts
+                    .clone()
+                    .expect("a candidate-switch event always carries its cut set");
                 assert_eq!(
                     drawn, expected,
                     "at step {step} the strip drew {drawn:?} while the log had announced \

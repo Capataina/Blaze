@@ -136,7 +136,20 @@ pub const PANELS: [FusionPanel; 3] = [
 
 /// Draws one panel at exactly `width`. `time` is the app clock in seconds; pass a
 /// constant to freeze the animation.
+/// `min_height`: 0.0 draws at natural height; a positive value stretches the card to
+/// at least that, which is how the hero's three panels equalise against the text
+/// column beside them - row-mates share height, by rule.
 pub fn draw(ui: &mut Ui, width: f32, panel: &FusionPanel, time: f64) {
+    draw_with_min_height(ui, width, panel, time, 0.0)
+}
+
+pub fn draw_with_min_height(
+    ui: &mut Ui,
+    width: f32,
+    panel: &FusionPanel,
+    time: f64,
+    min_height: f32,
+) {
     // `.fpanel:hover{border-color:var(--line2)}`: the panel's border brightens, over
     // `.2s`. Read back through a stable id rather than from a rectangle reserved in
     // advance, for the same reason the landing page's result cards do it that way: the
@@ -151,6 +164,9 @@ pub fn draw(ui: &mut Ui, width: f32, panel: &FusionPanel, time: f64) {
         .show(ui, |ui| {
             let inner = width - 32.0;
             ui.set_width(inner);
+                if min_height > 0.0 {
+                    ui.set_min_height(min_height);
+                }
 
             // Title and tag on one painted row rather than two widgets in a horizontal
             // layout. The tag is right-aligned, and right-alignment through egui's own

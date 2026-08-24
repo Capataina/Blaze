@@ -138,7 +138,7 @@ pub fn render(ui: &mut Ui, state: &mut DesignerState, rates: &MeasuredRates, red
     } else {
         ui.ctx().request_repaint();
     }
-    egui::ScrollArea::vertical()
+    let scroll_out = egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .id_salt("experiment-designer-page")
         .show(ui, |ui| {
@@ -175,6 +175,7 @@ pub fn render(ui: &mut Ui, state: &mut DesignerState, rates: &MeasuredRates, red
                 });
             });
         });
+    crate::components::draw_scroll_edge_fades::fade_scroll_edges(ui, &scroll_out, crate::components::draw_scroll_edge_fades::PAGE_FADE);
 }
 
 fn draw_header(ui: &mut Ui, width: f32) {

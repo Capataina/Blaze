@@ -80,12 +80,40 @@ pub enum PlannerPhase {
     Settled,
 }
 
+/// Renders a partition as bracket groups of ASCII "o"s: nine operations cut at
+/// {2, 5} become `[oo][ooo][oooo]`. The owner's requested notation, verbatim: the
+/// log should show WHAT the planner is trying, not which cut indices it vetoed.
+/// ASCII on purpose - every face in the bundle carries it, so the glyph guard has
+/// nothing to say.
+pub fn partition_brackets(op_count: usize, cuts: &[usize]) -> String {
+    let op_count = op_count.max(1);
+    let mut out = String::new();
+    let mut start = 0usize;
+    let mut boundaries: Vec<usize> = cuts.iter().copied().filter(|c| *c < op_count).collect();
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    for cut in boundaries.into_iter().chain(std::iter::once(op_count)) {
+        if cut > start {
+            out.push('[');
+            out.push_str(&"o".repeat(cut - start));
+            out.push(']');
+            start = cut;
+        }
+    }
+    out
+}
+
 /// A line the planner narrates into its log pane.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlannerEvent {
     pub step: u64,
     pub kind: PlannerEventKind,
     pub text: String,
+    /// The cut set a CandidateSwitch or Settled event is about, carried structurally
+    /// so the plan strip never parses it back out of the rendered text. That parse
+    /// was a recorded defect: the strip broke the moment the narration's format
+    /// changed, which is exactly what a rendered string invites.
+    pub cuts: Option<Vec<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -433,6 +461,7 @@ impl RaceModel {
                 "── warm · windows converged · discovering {} cut points",
                 self.arch.op_count.saturating_sub(1)
             ),
+            cuts: None,
         });
 
         let pilot_end = self.pilot_end_step();
@@ -443,6 +472,7 @@ impl RaceModel {
             text: format!(
                 "{GLYPH_CULL} pilot done · 0 dropped (all within 50%) · {candidates} candidates go to rounds"
             ),
+            cuts: None,
         });
 
         // Spread the candidate narration across whatever sampling window this
@@ -453,21 +483,13 @@ impl RaceModel {
             for i in 0..switches {
                 let step = pilot_end + span * (i as u64 + 1) / (switches as u64 + 1);
                 let cuts = CUT_SETS[i % CUT_SETS.len()];
-                let rendered = cuts
-                    .iter()
-                    .map(|c| c.to_string())
-                    .collect::<Vec<_>>()
-                    .join(" ");
                 let round = if i * 2 < switches { 1 } else { 2 };
-                let label = if rendered.is_empty() {
-                    "full".to_string()
-                } else {
-                    rendered
-                };
+                let label = partition_brackets(self.arch.op_count, cuts);
                 events.push(PlannerEvent {
                     step,
                     kind: PlannerEventKind::CandidateSwitch,
-                    text: format!("{GLYPH_TRYING} trying [{label}] · round {round}"),
+                    text: format!("{GLYPH_TRYING} trying {label} · round {round}"),
+                    cuts: Some(cuts.to_vec()),
                 });
             }
         }
@@ -480,9 +502,12 @@ impl RaceModel {
             step: b.settle_step,
             kind: PlannerEventKind::Settled,
             text: format!(
-                "{GLYPH_SETTLED} settled · {} · {} · {:.1} ms/step",
-                b.decision, b.winning_cut_label, b.settled_ms
+                "{GLYPH_SETTLED} picked {} · {} · {:.1} ms/step",
+                partition_brackets(self.arch.op_count, &b.winning_cuts),
+                b.winning_cut_label,
+                b.settled_ms
             ),
+            cuts: Some(b.winning_cuts.clone()),
         });
         events.push(PlannerEvent {
             step: b.settle_step,
@@ -494,6 +519,7 @@ impl RaceModel {
             } else {
                 format!("{GLYPH_SETTLED} output bit-identical · the framework's own plan was already the winner")
             },
+            cuts: None,
         });
 
         if let Some(n) = self.crossover_step_vs_best_stock() {
@@ -504,6 +530,7 @@ impl RaceModel {
                     "{GLYPH_CROSSOVER} crossover · fee repaid at step {} · every step from here is profit",
                     n.ceil() as u64
                 ),
+                cuts: None,
             });
         }
 
