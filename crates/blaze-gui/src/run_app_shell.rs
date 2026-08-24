@@ -1,10 +1,12 @@
 //! The application shell: the hover navigation rail, page routing, the background
 //! atmosphere, and the ignition overlay that covers everything at launch.
 //!
-//! **The app opens on the headline lane rather than the landing page.** The design
-//! record is explicit that the app should open on its strongest material, and the
-//! lane is both the strongest and the only fully built page. The landing page is one
-//! click away on the rail.
+//! **The app opens on the landing page rather than the headline lane**, as of
+//! 2026-08-24. It opens on its strongest material either way; what changed is which
+//! page that is. The landing page is the abstract, and it now ends in the call to
+//! action that opens the lane, so a viewer arrives at the demonstration having been
+//! told what it demonstrates. [`LAUNCH_PAGE`] carries the same fact for the tests that
+//! need it, rather than each of them restating it.
 
 use crate::design_tokens::{
     self, BLAZE, DIM, HAIRLINE, ICON_DESIGNER, ICON_GUESSED_RIGHT, ICON_GUESSED_WRONG, ICON_LANE,
@@ -117,7 +119,13 @@ impl BlazeApp {
             .expect("the bundled measurements must carry the attention architecture")
             .clone();
         Self {
-            page: Page::HeadlineLane,
+            // The app opens on the landing page, which is the abstract: what the
+            // framework does today, what Blaze does instead, and where each wins. The
+            // lane is the demonstration that argument earns, and it is one click away
+            // through the landing page's own primary call to action. This reverses an
+            // earlier decision to open on the lane, whose recorded revival condition was
+            // the owner deciding the landing page had become the stronger opening.
+            page: Page::Research,
             lane: LaneCockpitState::new(RaceModel::new(attention), rates.provenance.measured.clone()),
             atmosphere: AtmosphereLayers::new(),
             ignition: IgnitionOverlay::new(),
@@ -144,6 +152,15 @@ impl eframe::App for BlazeApp {
         self.draw(ui);
     }
 }
+
+/// The page the app opens on, by name.
+///
+/// Exposed rather than restated, because two of the screenshot instrument's own tests
+/// capture the ignition overlay and compare it against whatever page sits underneath.
+/// Written out as a literal there, those tests pin the launch default by accident, and
+/// changing the default breaks them for a reason that has nothing to do with what they
+/// are checking.
+pub const LAUNCH_PAGE: &str = "research";
 
 impl BlazeApp {
     /// Selects a page by name. Used by the layout inspector, which has to reach every
