@@ -27,8 +27,8 @@
 //! drift apart.
 
 use crate::theme::design_tokens::{
-    BLAZE, DIM, FLAME_1, GLYPH_SEP, MUTED, STOCK_A, TEXT, body, card, card_warm, display,
-    display_medium, ease, mono,
+    BLAZE, DIM, FLAME_1, FLAME_2, GLYPH_SEP, MUTED, STOCK_A, TEXT, body, card, card_warm,
+    display, display_medium, ease, mono,
 };
 use crate::components::draw_badge::{BadgeTone, draw_badge};
 use crate::components::draw_button::{ButtonKind, draw_button};
@@ -379,36 +379,112 @@ fn result_cards_caption(rates: &MeasuredRates) -> String {
     )
 }
 
-/// The honest headline: Blaze against the best stock setting, both directions.
+/// The honest headline, now in both directions at once: the user who guessed the
+/// wrong setting on the left (where eyes land first), the one who guessed right on
+/// the right, both projected to a twelve-hour training day. The projection is the
+/// owner's call and it is the honest one: the branch-2 table's 1200 steps made a
+/// one-off fee read as whole per cents, which overstates what measuring costs any
+/// run long enough to care.
 fn draw_headline_comparison(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
     ui.label(
-        egui::RichText::new("Against a user who already guessed right")
+        egui::RichText::new("One switch, two guesses, twelve hours")
             .font(display_medium(21.0))
             .color(TEXT),
     );
     ui.add_space(6.0);
     paragraph(
         ui,
-        (content * 0.62).max(320.0),
-        format!(
-            "The hardest comparison there is, so it is the one on top. Each bar is Blaze against whichever stock setting turned out to be correct, at {} steps, with the whole cost of measuring charged to Blaze. Right of the line Blaze is faster; left of it, slower. Hover a bar for the seconds behind it.",
-            HEADLINE_STEPS as u64
-        ),
+        (content * 0.72).max(320.0),
+        "Stock Burn is one switch with two positions and no way to know the right one. Both columns are computed from the measured rates at a twelve-hour training day, with the whole cost of measuring charged to Blaze. Right of a centre line Blaze finished the same work sooner; left of it, later. Hover a bar for the hours behind it.",
         body(14.0),
         MUTED,
     );
     ui.add_space(14.0);
 
-    let rows = headline_rows(rates);
-    crate::charts::draw_diverging_bars::draw(ui, content, &rows, BarScale::Linear);
+    let stacked = content < 980.0;
+    let gap = 22.0;
+    let col_w = if stacked { content } else { (content - gap) / 2.0 };
+    let draw_col = |ui: &mut Ui, title: &str, tint: egui::Color32, rows: &[DivergingRow], caption: &str| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(col_w, 0.0),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                ui.set_width(col_w);
+                ui.label(egui::RichText::new(title).font(mono(11.0)).color(tint));
+                ui.add_space(8.0);
+                crate::charts::draw_diverging_bars::draw(ui, col_w, rows, BarScale::Linear);
+                ui.add_space(6.0);
+                paragraph(ui, col_w, caption, mono(10.5), DIM);
+            },
+        );
+    };
+    let wrong = horizon_rows(rates, true);
+    let right = horizon_rows(rates, false);
+    let wrong_caption = "The setting is wrong for the workload and nothing in stock Burn will ever say so. The gap is a per-step rate difference, so twelve hours does not soften it; it compounds it.";
+    let right_caption = "Every loss in this column is the one-off measuring fee and nothing else, amortised over a working day until it rounds to noise. Where Blaze wins here, the winning plan is one no stock setting can express.";
+    if stacked {
+        draw_col(ui, "IF THE GUESS WAS WRONG", FLAME_2, &wrong, wrong_caption);
+        ui.add_space(16.0);
+        draw_col(ui, "IF THE GUESS WAS RIGHT", STOCK_A, &right, right_caption);
+    } else {
+        ui.horizontal_top(|ui| {
+            ui.style_mut().spacing.item_spacing.x = 0.0;
+            draw_col(ui, "IF THE GUESS WAS WRONG", FLAME_2, &wrong, wrong_caption);
+            ui.add_space(gap);
+            draw_col(ui, "IF THE GUESS WAS RIGHT", STOCK_A, &right, right_caption);
+        });
+    }
     ui.add_space(8.0);
     paragraph(
         ui,
         content,
-        "Blaze can only ever lose the fee, and only once. Its settled rate cannot be worse than the best stock setting, because the framework's own plan is one of the candidates it measures, so the worst case is a tie on rate plus a one-off cost. The saving, where there is one, is paid on every step for as long as training runs.",
+        "Computed at the horizon from measured rates, not run for twelve hours: total time is the one-off fee plus the settled rate times the steps, which is the same arithmetic the crossover prediction uses. Blaze's settled rate can never be worse than the best stock setting, because the framework's own plan is one of the candidates it measures.",
         mono(11.0),
         DIM,
     );
+}
+
+/// One column of the twelve-hour comparison. `wrong` selects the reference arm: the
+/// worst stock setting for the left column, the best for the right.
+fn horizon_rows(rates: &MeasuredRates, wrong: bool) -> Vec<DivergingRow> {
+    use crate::model::project_long_horizon::{
+        format_horizon_percent, project_against, worst_stock_arm,
+    };
+    rates
+        .architectures
+        .iter()
+        .map(|arch| {
+            let model = RaceModel::new(arch.clone());
+            let reference = if wrong {
+                worst_stock_arm(&model)
+            } else {
+                model.best_stock_arm()
+            };
+            let p = project_against(&model, reference);
+            let annotation = if p.percent >= 0.0 {
+                let saved_hours = (p.reference_seconds - p.blaze_seconds) / 3600.0;
+                if saved_hours >= 0.1 {
+                    format!("{} · {:.1} h saved", format_horizon_percent(p.percent), saved_hours)
+                } else {
+                    format!("{} faster", format_horizon_percent(p.percent))
+                }
+            } else {
+                format!("{} · the fee, once", format_horizon_percent(p.percent))
+            };
+            DivergingRow {
+                label: short_label(&arch.key),
+                percent: p.percent,
+                annotation,
+                emphasis: p.percent > 0.0,
+                detail: format!(
+                    "{:.2} v {:.2} h over {} steps",
+                    p.blaze_seconds / 3600.0,
+                    p.reference_seconds / 3600.0,
+                    p.steps as u64
+                ),
+            }
+        })
+        .collect()
 }
 
 /// The two-column verdict: where Blaze wins, and where it does not.
@@ -547,6 +623,7 @@ pub fn advantage_percent_at(model: &RaceModel, steps: f64) -> f64 {
     (best - blaze) / best * 100.0
 }
 
+#[cfg(test)] // the 1200-step derivation the tests still pin; the page now draws the horizon columns
 fn headline_rows(rates: &MeasuredRates) -> Vec<DivergingRow> {
     rates
         .architectures

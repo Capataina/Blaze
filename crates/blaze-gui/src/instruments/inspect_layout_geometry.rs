@@ -1222,8 +1222,11 @@ mod tests {
             // the calls to action
             "Watch the plan Burn cannot pick",
             "Design your own race",
-            // the honest headline, both directions
-            "Against a user who already guessed right",
+            // the honest headline, now both guesses side by side at a twelve-hour
+            // horizon, wrong guess on the left where eyes land first
+            "One switch, two guesses, twelve hours",
+            "IF THE GUESS WAS WRONG",
+            "IF THE GUESS WAS RIGHT",
             "the fee, once",
             // The two verdict columns. "No single rule survives all four" and its
             // logarithmic magnitude bars used to sit beside them and are gone: that

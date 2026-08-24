@@ -4,3 +4,4 @@ pub mod load_classification_matrix;
 pub mod model_designer_shape;
 pub mod sample_step_time_noise;
 pub mod derive_guessed_lane_setup;
+pub mod project_long_horizon;
