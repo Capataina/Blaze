@@ -21,7 +21,7 @@
 
 use crate::design_tokens;
 use crate::run_app_shell::BlazeApp;
-use egui::{Context, Pos2, RawInput, Rect, Vec2};
+use egui::{Color32, Context, Pos2, RawInput, Rect, Vec2};
 
 /// One string as it was actually drawn.
 #[derive(Debug, Clone)]
@@ -35,12 +35,32 @@ pub struct PlacedText {
     pub rows: usize,
 }
 
+/// One rectangle as it was actually drawn, with the paint it was drawn with. The fill
+/// and stroke are what let the breathing-room checks below tell a card apart from a
+/// plan-strip block, a chip, or the full-window atmosphere: geometry alone cannot, and
+/// guessing from size alone is exactly how the stride-veto instrument bug from the
+/// bench's own history happened.
+#[derive(Debug, Clone, Copy)]
+pub struct PlacedRect {
+    pub rect: Rect,
+    pub fill: Color32,
+    /// Not read by any check yet; classification here goes by fill alone, which
+    /// already separates every card in this app from every plan-strip and
+    /// fusion-diagram block. Carried anyway because a future card style keyed on
+    /// stroke rather than fill is a one-line change away rather than a second pass
+    /// over `collect()`.
+    #[allow(dead_code, reason = "read by future layout checks, kept beside fill for the same reason row_height is kept beside rows")]
+    pub stroke_color: Color32,
+    #[allow(dead_code, reason = "read by future layout checks, kept beside fill for the same reason row_height is kept beside rows")]
+    pub stroke_width: f32,
+}
+
 /// Everything drawn in one frame.
 pub struct LayoutSnapshot {
     pub page: String,
     pub viewport: Rect,
     pub texts: Vec<PlacedText>,
-    pub rects: Vec<Rect>,
+    pub rects: Vec<PlacedRect>,
     /// How long egui was asked to wait before the next frame. `ZERO` means a
     /// continuous animation was requested; a very large value means the app went
     /// fully idle and will not advance again on its own.
@@ -100,7 +120,7 @@ pub fn snapshot(page: &str, size: Vec2, frames: usize, rail_hovered: bool) -> La
     LayoutSnapshot { page: page.to_string(), viewport, texts, rects, scrolls, repaint_delay }
 }
 
-fn collect(shape: &egui::Shape, texts: &mut Vec<PlacedText>, rects: &mut Vec<Rect>) {
+fn collect(shape: &egui::Shape, texts: &mut Vec<PlacedText>, rects: &mut Vec<PlacedRect>) {
     match shape {
         egui::Shape::Vec(children) => {
             for child in children {
@@ -134,7 +154,12 @@ fn collect(shape: &egui::Shape, texts: &mut Vec<PlacedText>, rects: &mut Vec<Rec
             // overflow would bury the visible card that genuinely escaped its column.
             let paints = r.fill.a() > 0 || (r.stroke.width > 0.0 && r.stroke.color.a() > 0);
             if paints {
-                rects.push(r.rect);
+                rects.push(PlacedRect {
+                    rect: r.rect,
+                    fill: r.fill,
+                    stroke_color: r.stroke.color,
+                    stroke_width: r.stroke.width,
+                });
             }
         }
         _ => {}
@@ -149,8 +174,8 @@ impl LayoutSnapshot {
         let allowed = self.bounds();
         self.rects
             .iter()
-            .filter(|r| r.is_positive() && !allowed.contains_rect(**r))
-            .copied()
+            .map(|pr| pr.rect)
+            .filter(|r| r.is_positive() && !allowed.contains_rect(*r))
             .collect()
     }
 
@@ -218,7 +243,7 @@ impl LayoutSnapshot {
         self.texts
             .iter()
             .map(|t| t.rect.bottom())
-            .chain(self.rects.iter().map(|r| r.bottom()))
+            .chain(self.rects.iter().map(|pr| pr.rect.bottom()))
             .fold(0.0f32, f32::max)
     }
 
@@ -226,8 +251,196 @@ impl LayoutSnapshot {
         self.texts
             .iter()
             .map(|t| t.rect.right())
-            .chain(self.rects.iter().map(|r| r.right()))
+            .chain(self.rects.iter().map(|pr| pr.rect.right()))
             .fold(0.0f32, f32::max)
+    }
+
+    /// The right edge of the nav rail's own painted background, or 0.0 if nothing
+    /// matched.
+    ///
+    /// The rail is pinned to the left window edge by design, so the left-edge inset
+    /// law must not measure against x=0 — it would pass a page whose content is
+    /// crushed flush against the rail, which is exactly the class of defect the owner
+    /// reported once already (see `crates/blaze-gui/CLAUDE.md`'s edge-inset entry).
+    /// Identified geometrically rather than by importing the rail's private width
+    /// constants from `run_app_shell`: a rectangle whose left edge sits at the window
+    /// edge, whose height spans the whole viewport, and whose width is well under
+    /// half the window, is the rail's own background fill on every page and at every
+    /// window size this crate supports (56pt collapsed, up to 240pt expanded, against
+    /// a 1080pt minimum window). A full-height card flush at x=0 would be caught by
+    /// this same filter and folded into the reported edge instead of being flagged in
+    /// its own right, but nothing this crate draws is both full-viewport-tall and a
+    /// card — the atmosphere is full height but also full width, and every real card
+    /// is far shorter than the window.
+    fn rail_right_edge(&self) -> f32 {
+        self.rects
+            .iter()
+            .filter(|pr| {
+                pr.rect.left() <= 1.0
+                    && (pr.rect.height() - self.viewport.height()).abs() < 2.0
+                    && pr.rect.width() < self.viewport.width() * 0.5
+            })
+            .map(|pr| pr.rect.right())
+            .fold(0.0f32, f32::max)
+    }
+
+    /// Whether a rectangle is the full-window atmosphere paint (dot grid, furnace
+    /// glow) rather than content. It is edge-flush by design on every side.
+    fn is_full_viewport(&self, r: Rect) -> bool {
+        (r.width() - self.viewport.width()).abs() < 2.0
+            && (r.height() - self.viewport.height()).abs() < 2.0
+    }
+
+    /// A card, panel or column: filled with one of the two panel colours (the only
+    /// fills `design_tokens::card()`, `card_warm()` and the arm-column frame use),
+    /// and large enough that it cannot be a plan-strip block or a fusion-diagram
+    /// operation block. Both of those are drawn with `PANEL2` too, at 15-18pt tall;
+    /// the real cards on every page this crate draws are at least 60x300 or larger,
+    /// so a 40pt floor on height and a 60pt floor on width separate the two classes
+    /// with room on both sides rather than by a hair.
+    fn is_card_class(&self, pr: &PlacedRect) -> bool {
+        let card_fill = pr.fill == design_tokens::PANEL || pr.fill == design_tokens::PANEL2;
+        card_fill
+            && !self.is_full_viewport(pr.rect)
+            && pr.rect.height() >= CARD_CLASS_MIN_HEIGHT
+            && pr.rect.width() >= CARD_CLASS_MIN_WIDTH
+    }
+
+    /// Every card-class rectangle, minus any that sits fully inside a larger
+    /// card-class rectangle. A card nested inside another card — a log pane sitting
+    /// inside the chart card, a chip inside a panel — legitimately touches its
+    /// parent's own inner padding, and counting it as a second, independent card
+    /// would make the gutter law fire on a card touching itself. Nothing in this app
+    /// currently nests one card-class fill inside another, so this has no effect on
+    /// the numbers below; it stays because a card-inside-a-card is exactly the shape
+    /// a page redesign could introduce next, and this instrument should not need a
+    /// second pass to cope with it.
+    fn card_class_rects(&self) -> Vec<Rect> {
+        let candidates: Vec<Rect> = self
+            .rects
+            .iter()
+            .filter(|pr| self.is_card_class(pr))
+            .map(|pr| pr.rect)
+            .collect();
+        candidates
+            .iter()
+            .enumerate()
+            .filter(|(i, r)| {
+                !candidates.iter().enumerate().any(|(j, other)| {
+                    j != *i
+                        && other.contains_rect(**r)
+                        && other.width() * other.height() > r.width() * r.height()
+                })
+            })
+            .map(|(_, r)| *r)
+            .collect()
+    }
+
+    /// Card-class rectangles with no breathing room against the window edge, or
+    /// against the rail's inner edge on the left.
+    ///
+    /// The bottom edge is only checked on a non-scrolling page: below the fold on a
+    /// page that scrolls is the page working, not a card with no breathing room.
+    pub fn edge_inset_violations(&self) -> Vec<String> {
+        let floor = design_tokens::MIN_EDGE_INSET;
+        let rail_edge = self.rail_right_edge();
+        let mut problems = Vec::new();
+        for r in self.card_class_rects() {
+            let left_gap = r.left() - rail_edge;
+            if left_gap < floor - EPSILON {
+                problems.push(format!(
+                    "edge inset: card at x={:.0}..{:.0} y={:.0}..{:.0} sits {:.0}pt from the \
+                     content area's left edge (rail ends at x={:.0}), floor is {:.0}pt",
+                    r.left(), r.right(), r.top(), r.bottom(), left_gap, rail_edge, floor
+                ));
+            }
+            let right_gap = self.viewport.right() - r.right();
+            if right_gap < floor - EPSILON {
+                problems.push(format!(
+                    "edge inset: card at x={:.0}..{:.0} y={:.0}..{:.0} sits {:.0}pt from the \
+                     right window edge (window is {:.0}pt wide), floor is {:.0}pt",
+                    r.left(), r.right(), r.top(), r.bottom(), right_gap, self.viewport.width(), floor
+                ));
+            }
+            let top_gap = r.top() - self.viewport.top();
+            if top_gap < floor - EPSILON {
+                problems.push(format!(
+                    "edge inset: card at x={:.0}..{:.0} y={:.0}..{:.0} sits {:.0}pt from the \
+                     top window edge, floor is {:.0}pt",
+                    r.left(), r.right(), r.top(), r.bottom(), top_gap, floor
+                ));
+            }
+            if !self.scrolls {
+                let bottom_gap = self.viewport.bottom() - r.bottom();
+                if bottom_gap < floor - EPSILON {
+                    problems.push(format!(
+                        "edge inset: card at x={:.0}..{:.0} y={:.0}..{:.0} sits {:.0}pt from the \
+                         bottom window edge (window is {:.0}pt tall), floor is {:.0}pt",
+                        r.left(), r.right(), r.top(), r.bottom(), bottom_gap, self.viewport.height(), floor
+                    ));
+                }
+            }
+        }
+        problems
+    }
+
+    /// Pairs of card-class rectangles in the same row or column with less gap between
+    /// them than the design's own grid gap ever goes.
+    ///
+    /// "Same row" and "same column" are read from real overlap, not from proximity: a
+    /// pair only counts as a row if their vertical extents overlap by more than half
+    /// the shorter card's height, which is what stops two cards in different sections
+    /// of a scrolling page — one ending as the next begins, with plenty of vertical
+    /// gap between them but a shared x-range — from being read as a crushed column.
+    pub fn card_gutter_violations(&self) -> Vec<String> {
+        const SIGNIFICANT_OVERLAP: f32 = 0.5;
+        let floor = design_tokens::MIN_CARD_GUTTER;
+        let cards = self.card_class_rects();
+        let mut problems = Vec::new();
+        for i in 0..cards.len() {
+            for j in (i + 1)..cards.len() {
+                let (a, b) = (cards[i], cards[j]);
+                if a.intersects(b) {
+                    // Overlapping cards are a different, worse defect than a tight
+                    // gutter, and would double-count against whatever check finds it.
+                    continue;
+                }
+                let vertical_overlap =
+                    overlap_fraction(a.top(), a.bottom(), b.top(), b.bottom());
+                let horizontal_overlap =
+                    overlap_fraction(a.left(), a.right(), b.left(), b.right());
+                if vertical_overlap > SIGNIFICANT_OVERLAP && a.right() != b.right() {
+                    let gap = if a.right() <= b.left() {
+                        b.left() - a.right()
+                    } else {
+                        a.left() - b.right()
+                    };
+                    if gap < floor - EPSILON {
+                        problems.push(format!(
+                            "card gutter: two side-by-side cards at y={:.0}..{:.0} are {:.0}pt \
+                             apart (x={:.0}..{:.0} and x={:.0}..{:.0}), floor is {:.0}pt",
+                            a.top().max(b.top()), a.bottom().min(b.bottom()), gap,
+                            a.left(), a.right(), b.left(), b.right(), floor
+                        ));
+                    }
+                } else if horizontal_overlap > SIGNIFICANT_OVERLAP && a.bottom() != b.bottom() {
+                    let gap = if a.bottom() <= b.top() {
+                        b.top() - a.bottom()
+                    } else {
+                        a.top() - b.bottom()
+                    };
+                    if gap < floor - EPSILON {
+                        problems.push(format!(
+                            "card gutter: two stacked cards at x={:.0}..{:.0} are {:.0}pt apart \
+                             (y={:.0}..{:.0} and y={:.0}..{:.0}), floor is {:.0}pt",
+                            a.left().max(b.left()), a.right().min(b.right()), gap,
+                            a.top(), a.bottom(), b.top(), b.bottom(), floor
+                        ));
+                    }
+                }
+            }
+        }
+        problems
     }
 
     /// Used by the tests that assert a page actually contains what it claims to.
@@ -331,8 +544,33 @@ impl LayoutSnapshot {
                 t.rect.width()
             ));
         }
+        problems.extend(self.edge_inset_violations());
+        problems.extend(self.card_gutter_violations());
         problems
     }
+}
+
+/// The smallest a card-class rectangle gets in this app (the lane's own arm columns,
+/// at 300pt tall). Well above the 15-18pt height of a plan-strip or fusion-diagram
+/// operation block, and well below anything genuinely card-shaped, so the floor has
+/// slack on both sides rather than sitting on a hair.
+const CARD_CLASS_MIN_HEIGHT: f32 = 40.0;
+/// Paired with the height floor for the same reason; nothing this app draws with a
+/// panel fill and a height above 40pt is narrower than this.
+const CARD_CLASS_MIN_WIDTH: f32 = 60.0;
+
+/// Floating point tolerance for the inset and gutter floors. A rectangle at exactly
+/// the floor must pass, and egui's own layout arithmetic routinely lands a fraction
+/// of a point either side of an intended value.
+const EPSILON: f32 = 0.5;
+
+/// What fraction of the shorter of two 1-D ranges the two ranges overlap by. Used to
+/// decide whether two rectangles are genuinely in the same row (or column) rather
+/// than merely near each other on one axis while unrelated on the other.
+fn overlap_fraction(a_min: f32, a_max: f32, b_min: f32, b_max: f32) -> f32 {
+    let overlap = (a_max.min(b_max) - a_min.max(b_min)).max(0.0);
+    let shorter = (a_max - a_min).min(b_max - b_min).max(1.0);
+    overlap / shorter
 }
 
 fn short(text: &str) -> String {
@@ -745,5 +983,284 @@ mod tests {
                 "the lane is missing {required:?}"
             );
         }
+    }
+
+    // ── the edge-inset and card-gutter checks ───────────────────────────────────
+    //
+    // The instrument reported the lane 24/24 clean while the owner could see Blaze's
+    // adaptive column touching the right window border. The tests below pin the fix
+    // in both directions: the lane's real defect must now be caught, by name, and
+    // nothing this instrument was already trusting to be clean may start failing for
+    // the wrong reason.
+
+    /// Builds a snapshot with no text and the given rectangles, for testing the
+    /// classification and measurement logic directly rather than through a real page.
+    fn synthetic_snapshot(viewport: Rect, rects: Vec<PlacedRect>, scrolls: bool) -> LayoutSnapshot {
+        LayoutSnapshot {
+            page: "synthetic".to_string(),
+            viewport,
+            texts: Vec::new(),
+            rects,
+            repaint_delay: std::time::Duration::ZERO,
+            scrolls,
+        }
+    }
+
+    fn card_rect(rect: Rect) -> PlacedRect {
+        PlacedRect {
+            rect,
+            fill: design_tokens::PANEL,
+            stroke_color: design_tokens::HAIRLINE,
+            stroke_width: 1.0,
+        }
+    }
+
+    /// The owner's own words, reproduced as a regression test on the actual defect
+    /// rather than a paraphrase of it. The report used to pass this page 24/24; it
+    /// must now fail, and fail naming the right edge.
+    #[test]
+    fn the_lane_reports_exactly_the_known_right_edge_defect_and_nothing_else_new() {
+        for (w, h) in SIZES {
+            for rail in [false, true] {
+                let snap = snapshot("lane", Vec2::new(w, h), 4, rail);
+                let inset_problems = snap.edge_inset_violations();
+                assert_eq!(
+                    inset_problems.len(),
+                    1,
+                    "lane at {w}x{h} (rail open: {rail}): expected exactly the known \
+                     right-edge defect, got {inset_problems:?}"
+                );
+                assert!(
+                    inset_problems[0].contains("right window edge"),
+                    "lane at {w}x{h} (rail open: {rail}): the known defect is on the \
+                     right edge, got {:?}",
+                    inset_problems[0]
+                );
+                // No other new class of problem rides along with it. Overlap,
+                // off-screen and shredded labels are unaffected by this change and
+                // were already asserted clean elsewhere; this confirms the gutter law
+                // specifically stays silent on the plan strip's 3pt-apart blocks and
+                // the leader column's 13pt gutters.
+                assert!(
+                    snap.card_gutter_violations().is_empty(),
+                    "lane at {w}x{h} (rail open: {rail}): the gutter law fired on the \
+                     lane's own legitimate column gaps or plan-strip blocks: {:?}",
+                    snap.card_gutter_violations()
+                );
+            }
+        }
+    }
+
+    /// A page with real breathing room reports none of the new problems, at every
+    /// size and rail state this app supports. This is the other half of the pinned
+    /// regression: a law tight enough to catch the lane must not be so tight that it
+    /// buries the one real finding under false ones on a page that is actually fine.
+    #[test]
+    fn a_page_with_real_breathing_room_reports_no_edge_or_gutter_problems() {
+        for page in ["guessed-right", "guessed-wrong", "matrix", "designer"] {
+            for (w, h) in sizes_for(page) {
+                for rail in [false, true] {
+                    let snap = snapshot(page, Vec2::new(w, h), 4, rail);
+                    assert!(
+                        snap.edge_inset_violations().is_empty(),
+                        "{page} at {w}x{h} (rail open: {rail}) has no card in it and \
+                         should never trip the edge-inset law: {:?}",
+                        snap.edge_inset_violations()
+                    );
+                    assert!(
+                        snap.card_gutter_violations().is_empty(),
+                        "{page} at {w}x{h} (rail open: {rail}) has at most one card and \
+                         should never trip the gutter law: {:?}",
+                        snap.card_gutter_violations()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_full_viewport_atmosphere_paint_is_exempt_from_the_edge_inset_law() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 920.0));
+        // A rect the exact size of the window, filled with PANEL, would be flush
+        // against all four edges by construction. If the atmosphere exemption did not
+        // exist every single page would report four permanent violations.
+        let atmosphere = card_rect(viewport);
+        let snap = synthetic_snapshot(viewport, vec![atmosphere], false);
+        assert!(
+            snap.edge_inset_violations().is_empty(),
+            "a full-viewport rect must be exempt, as the atmosphere layer is: {:?}",
+            snap.edge_inset_violations()
+        );
+    }
+
+    #[test]
+    fn a_rect_too_small_to_be_a_card_is_exempt_from_both_laws() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 920.0));
+        // 30pt tall, PANEL2-filled, flush at every edge: exactly what a plan-strip or
+        // fusion-diagram operation block looks like, at 15-18pt tall in the real app
+        // and given generous headroom here so the test does not ride the exact floor.
+        let block = PlacedRect {
+            rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(30.0, 30.0)),
+            fill: design_tokens::PANEL2,
+            stroke_color: design_tokens::DIM,
+            stroke_width: 1.0,
+        };
+        let neighbour = PlacedRect {
+            rect: Rect::from_min_size(Pos2::new(31.0, 0.0), Vec2::new(30.0, 30.0)),
+            ..block
+        };
+        let snap = synthetic_snapshot(viewport, vec![block, neighbour], false);
+        assert!(
+            snap.edge_inset_violations().is_empty(),
+            "a block below the card-class size floor must not trip the edge law: {:?}",
+            snap.edge_inset_violations()
+        );
+        assert!(
+            snap.card_gutter_violations().is_empty(),
+            "two blocks 1pt apart must not trip the gutter law once they are below the \
+             card-class size floor: {:?}",
+            snap.card_gutter_violations()
+        );
+    }
+
+    #[test]
+    fn two_cards_closer_than_the_gutter_floor_are_flagged_and_the_floor_itself_passes() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 920.0));
+        let a = card_rect(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(200.0, 150.0)));
+        // 3pt gap: tighter than MIN_CARD_GUTTER (8pt), and the exact spacing the plan
+        // strip uses between its own blocks - except these two are card-sized.
+        let too_close = card_rect(Rect::from_min_size(
+            Pos2::new(303.0, 100.0),
+            Vec2::new(200.0, 150.0),
+        ));
+        let snap = synthetic_snapshot(viewport, vec![a, too_close], false);
+        let problems = snap.card_gutter_violations();
+        assert_eq!(problems.len(), 1, "a 3pt gutter must be flagged: {problems:?}");
+        assert!(problems[0].contains("3pt"), "got: {:?}", problems[0]);
+
+        // The same pair, moved apart to exactly the design's own 13pt grid gap, must
+        // pass. The design_tokens test already asserts MIN_CARD_GUTTER <= CARD_GUTTER;
+        // this is the geometry check making good on that promise.
+        let at_design_gap = card_rect(Rect::from_min_size(
+            Pos2::new(100.0 + 200.0 + design_tokens::CARD_GUTTER, 100.0),
+            Vec2::new(200.0, 150.0),
+        ));
+        let snap = synthetic_snapshot(viewport, vec![a, at_design_gap], false);
+        assert!(
+            snap.card_gutter_violations().is_empty(),
+            "the design's own {}pt grid gap must not trip its own {}pt floor: {:?}",
+            design_tokens::CARD_GUTTER,
+            design_tokens::MIN_CARD_GUTTER,
+            snap.card_gutter_violations()
+        );
+    }
+
+    #[test]
+    fn cards_in_different_rows_with_overlapping_x_ranges_are_not_a_crushed_gutter() {
+        // Two cards stacked in a scrolling page's flow, one ending as the next
+        // section begins, share an x-range but are nowhere near each other
+        // vertically. Reading that as a horizontal gutter would fire constantly on
+        // every scrolling page's own natural stacking.
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 3000.0));
+        let top = card_rect(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 60.0)));
+        let bottom = card_rect(Rect::from_min_size(
+            Pos2::new(100.0, 800.0),
+            Vec2::new(400.0, 60.0),
+        ));
+        let snap = synthetic_snapshot(viewport, vec![top, bottom], true);
+        assert!(
+            snap.card_gutter_violations().is_empty(),
+            "two cards far apart vertically must not be read as a crushed row: {:?}",
+            snap.card_gutter_violations()
+        );
+    }
+
+    #[test]
+    fn a_card_nested_inside_a_larger_card_is_not_a_second_adjacent_card() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 920.0));
+        let outer = card_rect(Rect::from_min_size(Pos2::new(50.0, 50.0), Vec2::new(500.0, 400.0)));
+        // Flush against the outer card's own inner edge, the way a log pane sits
+        // against the card that contains it, and card-sized in its own right.
+        let inner = PlacedRect {
+            rect: Rect::from_min_size(Pos2::new(60.0, 60.0), Vec2::new(200.0, 100.0)),
+            fill: design_tokens::PANEL,
+            stroke_color: design_tokens::HAIRLINE,
+            stroke_width: 1.0,
+        };
+        let snap = synthetic_snapshot(viewport, vec![outer, inner], false);
+        assert!(
+            snap.card_gutter_violations().is_empty(),
+            "a card-class rect nested inside another must not be treated as a \
+             neighbour touching it: {:?}",
+            snap.card_gutter_violations()
+        );
+    }
+
+    #[test]
+    fn the_left_inset_is_measured_against_the_rail_not_against_the_window_edge() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 920.0));
+        // A synthetic rail: flush at x=0, full viewport height, well under half the
+        // window's width - exactly the shape `rail_right_edge` looks for.
+        let rail = PlacedRect {
+            rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 920.0)),
+            fill: Color32::from_rgb(0x0B, 0x0C, 0x0E),
+            stroke_color: Color32::TRANSPARENT,
+            stroke_width: 0.0,
+        };
+        // 200pt from the WINDOW edge (which alone would pass any window-relative
+        // check) but only 5pt from the RAIL's own right edge.
+        let crushed = card_rect(Rect::from_min_size(
+            Pos2::new(205.0, 100.0),
+            Vec2::new(300.0, 150.0),
+        ));
+        let snap = synthetic_snapshot(viewport, vec![rail, crushed], false);
+        let problems = snap.edge_inset_violations();
+        assert!(
+            problems.iter().any(|p| p.contains("left edge")),
+            "a card 5pt from the rail's own right edge must fail the left-inset law \
+             even though it sits 200pt from x=0: {problems:?}"
+        );
+
+        // The same card moved to a real 25pt gap from the rail passes.
+        let comfortable = card_rect(Rect::from_min_size(
+            Pos2::new(225.0, 100.0),
+            Vec2::new(300.0, 150.0),
+        ));
+        let snap = synthetic_snapshot(viewport, vec![rail, comfortable], false);
+        assert!(
+            snap.edge_inset_violations().is_empty(),
+            "25pt from the rail's right edge clears the {}pt floor: {:?}",
+            design_tokens::MIN_EDGE_INSET,
+            snap.edge_inset_violations()
+        );
+    }
+
+    #[test]
+    fn a_scrolling_pages_bottom_edge_is_never_checked() {
+        // Content ending well above the bottom of a tall scrolling frame is the page
+        // working, not a card with no breathing room - the frame is far taller than
+        // the content on purpose (SCROLLING_PAGE_HEIGHTS is set from the tallest page
+        // plus headroom). A fixed page like the lane has no such headroom and must
+        // still be checked, which `no_page_draws_anything_outside_the_window...`
+        // already covers via a different law; this test is about the edge-inset law
+        // specifically not double-dipping into that territory.
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 3000.0));
+        // Flush against the bottom of the (very tall) frame: exactly the shape a
+        // scrolling page's content legitimately takes, and exactly what a fixed page
+        // must never do.
+        let card = card_rect(Rect::from_min_size(Pos2::new(100.0, 2700.0), Vec2::new(400.0, 290.0)));
+        let scrolling = synthetic_snapshot(viewport, vec![card], true);
+        assert!(
+            scrolling.edge_inset_violations().is_empty(),
+            "a card flush against the bottom of a scrolling frame is the page working, \
+             not a bottom-inset defect: {:?}",
+            scrolling.edge_inset_violations()
+        );
+
+        let fixed = synthetic_snapshot(viewport, vec![card], false);
+        assert!(
+            !fixed.edge_inset_violations().is_empty(),
+            "the same geometry on a non-scrolling page must fail the bottom inset"
+        );
     }
 }
