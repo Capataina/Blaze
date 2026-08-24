@@ -123,6 +123,7 @@ Read by **this crate** (`main.rs`), defaults from `WorkloadConfig::default` and 
 | `BLAZE_DEPTH` | 8 | depth (residual blocks / chain length / conv layers) |
 | `BLAZE_EXPANSION` | 4 | feed-forward expansion ratio |
 | `BLAZE_SEQ` | 256 | sequence length (attention) |
+| `BLAZE_EXPERTS` | 4 | MoE only: expert branches — the **fan-out width** knob, held separate from `BLAZE_EXPANSION` on purpose. Cost scales directly with it because the mixture is dense, so every expert sees every token |
 | `BLAZE_CHANNELS` | 32 | channel count (CNN, SE, GroupNorm) |
 | `BLAZE_SE_REDUCTION` | 4 | SE only: squeeze ratio — the bottleneck is `channels × expansion / reduction` |
 | `BLAZE_GROUPS` | 8 | GroupNorm only: normalisation groups. Must divide `BLAZE_CHANNELS` evenly or the run panics with both values named |
@@ -175,6 +176,9 @@ The band did **not** tighten when the rounds were more than doubled — 0.31% �
 - **Min/max is not a usable noise band.** With a few dozen samples the extremes are unstable: one run reported ±8.5% peak-to-peak against an interquartile spread of 1.5%. `robust_band_pct` uses p5–p95 for exactly this reason. Note the division of labour since `5f62693`: the robust band is what gets *reported*, but what *decides* is the standard error of the mean difference — the decision compares means of ~30 intervals, whose uncertainty is about √n tighter than the raw spread.
 - **A workload too small to have a plan space cannot answer the question**, and looks fine while failing. See `networks/CLAUDE.md`.
 - **The shell redirect opens before the script's `mkdir` runs.** A driver script that creates its own output directory still fails if you redirect into that directory on the same command line.
+- **A boundary id is a stream position, not a place in the model — and the counter restarts every segment.** "b2" in one architecture and "b2" in another are the same integer and usually the same *kind* of decision (the Linear bias-add epilogue), but they are not the same graph location, and within a single graph one id can name different operations in different segments. Never attribute a mechanism from a cut id alone; dump the op stream and look. The section above shows the one-command way to do it, untimed.
+- **An arm-asymmetric noise band is contention, not a workload property.** One arm at a double-digit band while its siblings in the *same run* sit under 1% means something else was on the machine, and it is worth re-running before it is worth re-designing. `qk`'s baseline arm went from a 29.68% band to 0.27% on a quiet machine with no protocol change; a full session was nearly spent on autotune and warm-up hypotheses that the re-run excluded for free.
+- **Sizing a workload down to afford a sweep can push it under the resolution floor.** The lnseam occupancy sweep shrank its cells 16× to make five widths affordable and landed them at 70–160 ms, which is above the ~50 ms floor and still resolved only one cell of five once the machine got busy. Cost and resolution trade against each other directly, and the trade has to be made against the *effect size being hunted*, not against the floor.
 
 ## Current state — 2026-08-24
 
@@ -232,9 +236,37 @@ mlp    w1024   b2048 d8 e4               +20.86%  full fusion         —    5.3
 chain          b512 w4096 d48         +1197.56%  full fusion         —   60.05%  19.9×   FULL
 chain          b1024 w4096 d48        +2359.92%  full fusion         —    3.62%   652×   FULL
 chain          b2048 w4096 d48        +3733.12%  full fusion         —    0.19%  19765×  FULL
+─── batch 2 — the moe expert-count sweep, 2026-08-24. ONE protocol, ONE session ────────────
+    6 rounds, BLAZE_MEASURE_MS=800, machine quiet. The three cells are comparable with
+    each other; they are NOT comparable with batch 1's 3-round moe rows.
+moe    E=2   b256 w1024 e4 d4              —  intermediate   −6.87%    0.64%  10.7×   INTERMEDIATE
+moe    E=4   b256 w1024 e4 d4              —  intermediate   −9.69%    1.22%   7.9×   INTERMEDIATE
+moe    E=8   b256 w1024 e4 d4              —  intermediate  −11.43%    1.19%   9.6×   INTERMEDIATE
+    every cell bit-identical; every cell's top three plans all cut b2; cut set {2,4,9}
+    invariant across E. Baseline medians 144.4 / 293.8 / 595.3 ms, so total time is
+    linear in E as the dense mixture intends, while the RELATIVE margin still climbs.
+─── batch 2 — qk re-resolved, and the pollution was contention ─────────────────────────────
+qk             b8 s256 dim256 d8 e4   +8.69%  intermediate   −3.82%    0.99%   3.9×   INTERMEDIATE
+qk     conf    same, 6 rounds 800ms        —  intermediate   −4.40%    0.25%  17.4×   INTERMEDIATE confirmed
+    both chose [0][1 2 3][4] — refuse b2 + b11 — bit-identical. The framework's-pick
+    arm, which threw 29.68% and 95.68% bands in batch 1, measured 0.27% and 0.21% here
+    with NO protocol change other than a quiet machine.
+─── batch 2 — the occupancy axis, lnseam. UNRESOLVED, and reported as such ─────────────────
+    b×w held at 4.19M and every width a power of two, so total elements and ALIGNMENT are
+    both constant and reduction extent is the only variable. Forced-plan screen, 6 rounds.
+lnseam  w512   b8192 d12               −0.53%  —                   —   17.30%   0.0×   UNMEASURED
+lnseam  w1024  b4096 d12              +11.16%  full fusion         —    3.70%   3.0×   FULL
+lnseam  w2048  b2048 d12              +15.46%  full fusion         —   10.17%   1.5×   MARGINAL
+lnseam  w4096  b1024 d12               +9.40%  —                   —   14.94%   0.6×   UNMEASURED
+lnseam  w8192  b512  d12               +8.66%  —                   —   13.35%   0.6×   UNMEASURED
+lnseam  w4096  b4096 d48 anchor       +11.98%  full fusion         —    6.22%   1.9×   reproduces the +10.63% row
 ```
 
 **Two rows carry a polluted band and are kept rather than dropped, because dropping them would overstate the result.** `moe r2` and `qk r2` show baseline bands of 14.99% and 29.68% against candidate bands under 1% in the same run, which is the signature of one cold outlier in the framework's-pick arm rather than a genuinely noisy workload. Their medians agree with their siblings to within about a point, so they are evidence *for* the effect and *against* its resolution — and a table showing only the runs that resolved would read as three clean wins where the honest count is two.
+
+**That pollution was diagnosed on 2026-08-24, and the answer is contention rather than anything about the workload.** `qk` was re-run at the same shape under the same protocol on a quiet machine and its framework's-pick arm measured a **0.27%** band where batch 1 recorded 29.68% — a 110× change in dispersion with no protocol change at all, and the confirmation run at 6 rounds reached 0.21%. The candidate arms were never the problem; the baseline arm is simply the one that happens to be rotating when a browser or a compile lands, and a single cold sample in a 6-sample median moves p5–p95 enormously while barely moving the median itself. That is exactly why the medians agreed all along.
+
+The operational rule this settles: **an arm-asymmetric band is a contention signature, not a workload property, and it is worth re-running rather than re-designing.** If one arm shows a double-digit band while its siblings in the *same run* sit under 1%, do not reach for autotune levels or longer warm-ups — check what else is on the machine. `CUBECL_AUTOTUNE_LEVEL` was never touched in the re-run, so it can be excluded as the cause.
 
 **The batch-axis block is a null, and its direction is the interesting part.** Korch (ASPLOS '24, §6.4) reports full fusion winning at batch 1 and losing 2.24× at batch 16 on a fusable subgraph, because codegen quality collapses as kernel complexity grows. On mlp@1024 the opposite happens, monotonically: fusion is worth +6.54%, +10.98%, +14.41% and +20.86% across a factor of eight in batch. Whatever TVM does at large shapes, CubeCL's fuser on Metal gets *better* value from fusion as these tensors grow, and no verdict flip is available on this axis for this architecture over this range. The b256 row is a re-measure of an existing cell and reproduces it (+6.54% against the recorded +5.83%, bands 2.37% and 1.05%), which is what licenses reading the other three as a trend rather than as drift.
 
@@ -255,6 +287,60 @@ gn  w64 d4 c32  167.111 ms    +3.27%     +2.60%     +4.33%     uncapped wins —
 ```
 
 Neither has an interior optimum on either axis, which is what licenses calling them full fusion outright rather than "full fusion on the axis we searched".
+
+## A boundary id is a stream position, and "b2" is the Linear epilogue seam in every graph that has a Linear
+
+Measured 2026-08-24 (batch 2, unit 1), and it converts batch 1's headline from a result into a mechanism. It also retires a reading nobody had tested.
+
+**What a boundary id is.** `note_merge_accepted` in `patches/burn.patch` computes `boundary = max(position_a, position_b)`, where a position is `Block::position()` — which returns `start_pos`, the block's **start position in the relative execution stream**. So a boundary id is not a name for a place in the model. It is an integer offset into a stream segment, and *the counter restarts at zero on every segment*. Two consequences follow, and both matter:
+
+- **The same id means different operations in different segments of one graph.** In `moe`, position 4 is `NumericFloat::Sub` inside the gate softmax and `NumericFloat::Mul` in the expert-join segments. Reading "b4" as one graph location is wrong.
+- **A veto is keyed on the position alone, so it applies to every segment at once.** Vetoing b2 in `moe` refuses that merge in the gate segment *and* in all `experts` expert bodies. This is a feature — it is what makes the cut scale with fan-out — but it means a cut is a *class* of decisions, never a single one.
+
+**How to read the map yourself, with no patch and no rebuild.** Burn's own logger already prints position and op kind: `[fusion.logger] level = "full"`, `stdout = true` emits `[stream] op {position} {op_kind}` for every registration. Run it with `BLAZE_LOG_MERGES=1` on `BLAZE_BRANCH=smoke` and both streams interleave, so each merge can be attributed to the segment it fired in. Untimed, so it is safe under contention, and it costs one short forward run:
+
+```
+printf '[fusion.logger]\nstdout = true\nlevel = "full"\n' > burn.toml
+BLAZE_NETWORK=moe BLAZE_BRANCH=smoke BLAZE_STEPS=2 BLAZE_LOG_MERGES=1 \
+  ./target/release/blaze-bench 2>&1 | grep -E '\[stream\] op |BLAZE_MERGE'
+```
+
+**What position 2 actually is.** Burn lowers every `Linear` to the same triple, which is why the id recurs across unrelated architectures:
+
+```
+  pos 0   Float::Matmul        the matmul
+  pos 1   BaseFloat::Reshape   the bias, reshaped for broadcast
+  pos 2   NumericFloat::Add    the bias add          <-- b2 cuts HERE
+```
+
+Counting distinct op kinds per position across a whole smoke run, `NumericFloat::Add` is the dominant occupant of position 2 in every graph measured: moe 13/16 segments, qk 11/17, contrastive 8/11, mlp 8/10, attention 7/13. So **b2 = "do not fuse a matmul with its bias-add epilogue"**, and it recurs everywhere for the mundane reason that every one of these graphs contains `Linear` layers.
+
+**The three readings this kills.** The brief that commissioned the attribution offered three candidates for moe's winning cut, and the measurement rejects all three:
+
+```
+proposed             verdict
+the gate softmax     NO. The gate segment is Matmul, Reshape, Add, MaxDim, Sub,
+                     Exp, SumDim, Div — and the ONLY boundary inside it is at 2,
+                     the bias add. Burn forms NO merge boundary anywhere in the
+                     softmax itself, so the reduction is not a decision point here
+the expert fan-out   NO, that is b4 — Slice the gate column (pos 3), broadcast-
+join                 Mul it into the expert output (pos 4). A real boundary, and
+                     not the one the winner cuts
+a generic first-     NO, and this is the important one. It is generic, but it is
+block artefact       not an artefact: it is a real, identical, structural decision
+                     present in every graph here. Being generic is what makes it
+                     worth knowing, not what makes it uninteresting
+```
+
+**moe's full cut set, attributed.** Three boundaries, `{2, 4, 9}`, and the set is invariant at E=2, E=4 and E=8 — the fan-out multiplies the work behind each cut without adding cuts:
+
+```
+  b2   matmul | bias-add          the Linear epilogue seam. THE WINNER cuts here
+  b4   expert output | gate-weight multiply     the weighted join
+  b9   accumulation tail | trailing Drop seam
+```
+
+**That the softmax forms no boundary is a finding against this workload's own build rationale.** `moe_gate/` was built to pose "a matmul-sandwiched softmax outside attention", on the reading that attention's interior win comes from a reduction sitting between two matmuls. The gate softmax is indeed matmul-sandwiched here — and Burn's merge machinery declines to make any decision inside it, so that mechanism cannot be what moe's win is made of. The win is real and it is somewhere else. Attention remains the only graph where boundaries actually appear around a reduction (`b6` at `MaxDim`, `b7` at `Sub`).
 
 ## The width sweep — and why "parity" is the wrong word for it
 
