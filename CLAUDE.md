@@ -358,6 +358,61 @@ A second control was therefore added: `BLAZE_MAX_OPS_PER_KERNEL`, patched into `
 
 **So "no interior optimum" on the chain and the CNN means only "none on the merge axis".** Those workloads have not yet been searched on the axis where theory says their optimum would be.
 
+### 2026-08-24 — branch 2 measured: 1 win, 3 losses on raw time, 4 wins on what it actually costs to find out
+
+The comparison that makes the product claim, run properly after two false starts. Equal work both sides, same step count, no warm-up for either arm, Blaze charged its full selection cost.
+
+```
+scenario     stock full   stock none      blaze    vs best    vs A/B
+attention     17.797 s    18.100 s     17.675 s     -0.7%     -50.8%
+mlp1025       48.680 s    40.447 s     41.167 s     +1.8%     -53.8%
+cnn            5.669 s    13.212 s      6.166 s     +8.8%     -67.3%
+chain          1.366 s    16.392 s      2.667 s    +95.2%     -85.0%
+```
+
+**Two columns, two different questions, and the second is the honest one.** `vs best` grants the stock user a free correct guess — it compares against whichever setting turned out to be right. `vs A/B` charges them what learning actually costs, which is running both configurations, and Blaze wins every scenario there by 50–85%.
+
+The mlp1025 row shows why the distinction is not rhetorical. Blaze correctly picked unfused, so its settled rate matches `stock_none` and it stays a constant 0.7 s behind **forever** — there is no crossover against a lucky guess. Against *finding out*, it wins immediately and permanently. Both statements are true; only one describes a user who does not already know the answer.
+
+### 2026-08-24 — selection cost is dominated by the worst candidate, and the chain proves it
+
+The 95.2% loss on the elementwise chain is a real defect and is recorded as one.
+
+```
+chain per step    fused 3.4 ms      unfused 41.0 ms     12x worse
+sampling          ~30 steps of the unfused candidate
+waste             30 x 41 ms = 1.23 s
+observed gap      2.667 - 1.366 = 1.30 s
+```
+
+The waste accounts for essentially the entire gap. The planner keeps measuring a plan it could have dismissed after three samples, and it does so for the same fixed window it gives every other candidate.
+
+So **selection cost is not a property of the workload, it is a property of the worst candidate in the space.** That explains why attention looks fine and the chain looks catastrophic despite both enumerating a small space: the chain's unfused endpoint is 12x slow, and attention's worst is a few percent.
+
+The fix is successive halving, standard in hyperparameter search: sample everything briefly, drop candidates already far outside the running best, give survivors progressively longer windows. Tracked separately. The guard on it is that "far outside" must mean *far* — three candidate wins at 1.81%, 1.55% and 1.20% in this project evaporated on reproduction, and the symmetric error of dropping a real winner for being slightly behind early is just as available.
+
+### 2026-08-24 — the crossover, derived rather than run
+
+Selection is paid once; the saving is paid every step. So the comparison depends entirely on training length, and a single short run answers the wrong question.
+
+Solved from two measured points on the same binary, attention:
+
+```
+  S + 400·P  = 17.675 s
+  S + 1400·P = 61.327 s
+  -----------------------
+  P = 43.65 ms/step   (Blaze settled rate)
+  S = 0.214 s         (selection cost)
+
+  stock full           44.49 ms/step
+  advantage             0.84 ms/step  (1.9%)
+  crossover  N* = 214 / 0.84 = 254 steps = ~11 seconds of training
+```
+
+Projected: ~8.2 s saved at 10,000 steps, ~84 s at 100,000, ~9.1 minutes on an eight-hour run. This is how long-training claims should be made — from measured per-step rates and a measured selection cost, with the arithmetic shown — rather than by running an eight-hour job twice.
+
+**Honest limits.** The direct N=400 comparison is 0.7% against a run-to-run spread of about 0.8%, so it is suggestive rather than established; the two-point fit is the stronger signal. And the 1.9% here is well below the 4.22% the bench resolves on the same workload, which is the runtime path's known sensitivity gap rather than a disagreement about the underlying effect.
+
 ## Rejected, with revival conditions
 
 Keeping these so they are not re-argued in three months.

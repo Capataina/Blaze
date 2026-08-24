@@ -1,6 +1,3 @@
 [fusion.logger]
 stdout = false
 level = "disabled"
-
-[fusion]
-planner = "adaptive"

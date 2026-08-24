@@ -193,6 +193,57 @@ A batch that shrinks at the end of an epoch, variable sequence lengths, a fine-t
 
 One global setting has to serve every graph in the project. Blaze decides per graph. And a setting tuned on one GPU carries no information about another — the whole premise is that the right answer is device-dependent — so moving hardware means redoing the manual experiment, or letting the measurement redo itself.
 
+### The claim is total training time, not per-step latency
+
+This distinction is the whole economic argument and it is easy to lose, so it is stated in arithmetic rather than prose.
+
+**Selection is paid once. The saving is paid on every step afterwards.** Discovering and benchmarking the plan space costs the same whether the training that follows is 40 steps or 40,000 — the graph is the same size either way.
+
+```
+  stock   total  =  N × slow_step
+  blaze   total  =  selection  +  N × fast_step
+
+  they break even at
+
+           N*  =  selection ÷ (slow_step − fast_step)
+
+  below N*   adaptive is slightly behind — it is still paying for the answer
+  at    N*   they are level
+  above N*   adaptive is ahead, and the gap WIDENS WITHOUT LIMIT
+```
+
+Two consequences that matter for how any benchmark of this is read.
+
+**A single short run measures the wrong thing.** Forty steps of a workload where the plans differ by a few percent sits far below `N*`, so the honest result there is "adaptive is marginally behind, having just bought something it has not yet used". Reporting that as the verdict is like judging a mortgage by the deposit.
+
+**The right figure is the crossover, not a bar.** `N*` says exactly how much training makes selection worthwhile, in the units a user actually has. It is falsifiable, it does not require running an eight-hour job to demonstrate, and it is honest about the region where adaptive loses.
+
+### The demonstration this deserves: three columns, running together
+
+A bar chart hides the shape of the argument. What shows it is three training runs side by side, in real time:
+
+```
+   burn · no fusion        burn · full fusion       BLAZE · adaptive
+   ─────────────────       ──────────────────       ────────────────
+   step 1  ▓               step 1  ▓                enumerating plans…
+   step 2  ▓▓              step 2  ▓▓                 [0 1 2 3 4 5]  ⟳
+   step 3  ▓▓▓             step 3  ▓▓▓                [0 1 2][3 4 5] ⟳
+   step 4  ▓▓▓▓            step 4  ▓▓▓▓               [0][1 2 3 4 5] ⟳
+     …                       …                        …
+                                                    chose [0 1 2][3 4 5]
+   step 40 ▓▓▓▓▓▓▓         step 38 ▓▓▓▓▓▓▓          step 31 ▓▓▓▓▓▓
+     …                       …                        … catching up …
+   step 80                 step 74                  step 79
+     …                       …                        … level …
+   step 400                step 372                 step 411   ← ahead
+```
+
+Both stock columns start immediately, because they pay nothing to decide. Blaze visibly spends time up front — the plans are listed and benchmarked one by one where a viewer can watch it happen — then starts behind, catches up, and pulls away.
+
+The scenario chosen for it should be one where **an intermediate partition beats both endpoints by a wide margin**, because that is the case stock Burn cannot reach at any setting: neither of its two columns can express the plan the third one found.
+
+This makes the cost visible rather than hidden, which is what makes the eventual win believable.
+
 ### When stock Burn is the better choice
 
 Stating this plainly is what makes the rest credible.
