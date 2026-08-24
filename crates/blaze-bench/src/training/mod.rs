@@ -126,6 +126,66 @@ pub fn run_training_job(
     }
     println!("  {}", observer.describe());
 
+    // The probe's determinism, observed rather than asserted.
+    //
+    // `verify_settled_choice` calls the probe twice and attributes any
+    // difference between the two results to the fusion plan. That rests
+    // entirely on the probe being a deterministic function of fixed state, and
+    // until this check existed the contract was guaranteed only by
+    // construction — no dropout in any model, a fixed batch, frozen weights.
+    //
+    // Construction is not observation, and the cost of the gap is asymmetric.
+    // The gate has never fired on a real run, because the planner has so far
+    // kept the framework's plan on every architecture; the first execution of
+    // this path will therefore be inside somebody's protocol run. A probe that
+    // is not deterministic does not fail there as a probe — it is reported as
+    // "the probe is not a deterministic function of fixed state", or worse
+    // surfaces as a rejection blamed on the planner, which is a false
+    // accusation aimed at the wrong component.
+    //
+    // Smoke only. It is two extra forward passes and a readback, which is
+    // exactly the kind of thing that must not happen inside a measured run.
+    if arguments.smoke {
+        let (first, first_row) = workload.probe();
+        let (second, second_row) = workload.probe();
+        let identical = first_row == second_row && first == second;
+        let differing = first
+            .iter()
+            .zip(second.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        println!(
+            "  probe      {} — {} values, row {}{}",
+            if identical {
+                "DETERMINISTIC"
+            } else {
+                "NOT DETERMINISTIC"
+            },
+            first.len(),
+            first_row,
+            if identical {
+                String::new()
+            } else {
+                format!(", {differing} values differ between two consecutive calls")
+            }
+        );
+        trace.write(
+            "probe_check",
+            &[
+                ("deterministic", write_training_trace::flag(identical)),
+                ("values", write_training_trace::count(first.len())),
+                ("differing", write_training_trace::count(differing)),
+            ],
+        );
+        trace.finish();
+        if !identical {
+            return Err(format!(
+                "the verification probe is not deterministic — {differing} of {} values                  changed between two consecutive calls on frozen weights and a fixed                  batch. The equivalence gate rests on this and would report the                  difference as the planner having changed an answer.",
+                first.len()
+            ));
+        }
+    }
+
     // The machine-readable line, matching the convention every other branch in
     // this crate uses: one grep-able line per process, because the comparison
     // happens across processes and cannot happen any other way.
