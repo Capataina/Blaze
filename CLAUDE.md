@@ -60,11 +60,13 @@ research and design    ██████████  done
 source re-verified     ██████████  done, against pinned SHA
 blaze-bench            ██████████  built, EIGHT workloads, exhaustive plan spaces
 gate experiment (v1)   ██████████  PASSED — intermediate optimum on attention
-the system (v2)        █████████░  blaze-core + blaze-burn + blaze-baseline built and
-                                   running; the live path selects, settles and wins.
-                                   Remaining: the equivalence gate (task 27) and the
-                                   parked mlp anomaly. The 4/4/4 sweep ran and the
-                                   GUI is built — both moved to their own rows
+the system (v2)        ██████████  blaze-core + blaze-burn + blaze-baseline built and
+                                   running; the live path selects, settles, wins, and
+                                   since 2026-08-24 PROVES ITS WINNER EQUIVALENT before
+                                   keeping it (task 27). Only the parked mlp anomaly
+                                   remains, and it is an observation rather than a gap.
+                                   The 4/4/4 sweep ran and the GUI is built — both
+                                   moved to their own rows
 the 4/4/4 sweep        ███████░░░  RUN 2026-08-24. Full fusion is over-full at six
                                    members; no-fusion and intermediate still hold one
                                    architecture each. Both reduce-then-broadcast leads
@@ -89,7 +91,7 @@ the write-up           ░░░░░░░░░░  not started — and it is
 cross-device (v3)      ░░░░░░░░░░  gated on v2
 ```
 
-**The one thing shipped without its guard.** The runtime path selects on **speed alone** and never fingerprints the plan it chose. The bench fingerprints every candidate and found them bit-identical; the live path has no such check, and the v2 design calls verification a *hard gate* rather than a warning. Tracked as task 27, and it is the gap between "faster" and "faster and correct" on the path a user would actually run.
+**The guard shipped on 2026-08-24, and the live claim is now "faster and correct".** The runtime path no longer selects on speed alone: once it settles on a plan of its own choosing, an equivalence check compares that plan's output against the framework's before the choice is kept, and a plan that changes the answer is abandoned permanently rather than warned about. Measured on the live path — attention, 900 steps, settled at step 506 on the intermediate, verdict **bit-identical**. The check is caller-driven, because the planner lives in a sync hook and has no access to the model: the application supplies a probe. An application that supplies none still gets selection and is *told* its choice is unverified, which is the one honest gap left and is reported rather than assumed away.
 
 ### The pinned revisions — every number must cite these
 
@@ -207,6 +209,7 @@ Every row below was re-confirmed against `vendor/burn-stock` at the pinned SHA, 
 | **An alternative legal plan beats Burn's pick by 21.5%** at batch 1024 × width 512 on the 5-op MLP | reproduced twice (−21.31%, −21.51%) against a 1.3% band; not an autotune artefact |
 | **An INTERMEDIATE partition wins** — result 2026-08-23, promoted to this table 2026-08-24. Was the project's central open question | Attention, `batch 8 × seq 256 × dim 256`, bench: the intermediate at 41.326 ms beats Burn's pick (43.149 ms, −4.22%) **and** the unfused endpoint (44.673 ms, −7.49%), so it is the global optimum rather than one endpoint in disguise. Every winning mask contains cut b4 and no losing mask does, which localises the effect to one **cut id** — note that this is weaker than it read until 2026-08-24, because a cut id was then shown to be a stream position and therefore a *class* of merge decisions rather than one, and attention's position 4 is heterogeneous across segments (`Matmul` 3×, `Add` 3×, `Reshape` 2×, `MaxDim` 1×), so which operation carries the win is **unattributed**; 7–17× signal-to-noise; reproduced (−3.98% ±1.19% discovery, −3.82% ±0.56% confirmation). Bit-identical logits to Burn's pick. Commit `070744d`; the record's gate entry carries the full table |
 | **Plans CAN be switched inside one process** — promoted 2026-08-24, reversing the 2026-08-23 measurement | Fixed by a plan generation counter, not a cache clear: `patches/burn.patch` lines 224–263 (the control) and 690–741 (the parallel `generations: Vec<u64>` and the stale-generation filter in `find`). Measured across four alternating phases, 43.233 / 41.642 / 43.209 / 41.632 ms, −3.66% in-process against −3.82% cross-process, with accepted merges rising 21 → 51 to prove re-exploration. Commit `d606c7d`. `find` short-circuits at generation zero, so an unbumping process behaves exactly as stock |
+| **The plan the RUNTIME path selects is numerically equivalent** — promoted 2026-08-24, closing task 27 | The live planner now gates its winner on an equivalence check before keeping it, the same hard gate the bench applies: predictions compared exactly, summary statistics at 1e-4 relative, non-finite treated as broken. Measured on the live path, attention `b8 s256 d256 d4`, 900 steps: settled at step 506 on the intermediate `[0 1 2 3][4 5 6 7 8]`, and the verdict was **bit-identical** against the framework's own plan — the result the bench records for this workload, now reproduced on the path a user actually runs. The check is caller-driven because the planner lives in a sync hook with no access to the model: the application hands in a probe and `verify_settled_choice` drives it twice, once under each plan. A rejection is permanent rather than a warning. Fourteen unit tests in `blaze-burn` cover the states, a flipped prediction and a NaN each driving the fallback |
 | **The patch is free when it is not used** — RE-PRICED 2026-08-24 against the patch currently in the tree, superseding the `9ab838d` figure that predated `a524711` and `5f62693` | Adaptive off, the same plan forced in both builds, attention `b8 s256 d256 d4`, driven by `scripts/compare-patch-overhead.sh`. Overhead −0.13% / −0.01% at 10 rounds and −0.14% / +0.01% at 22 rounds — two independent runs agreeing to within **0.02 percentage points**, which is the uncertainty that applies to a difference and is far tighter than either run's own band. **|overhead| ≤ 0.14%**, an order of magnitude under the smallest effect the project claims. Commit `7bd0a18`. Two caveats travel with it: the ±0.3% band did **not** move when rounds were more than doubled, so it is a machine resolution floor rather than a sampling artefact; and the run was taken with a GPU-rendering application present that could not be stopped. Validity check, which the script does not perform — within *each* binary the forced `none` plan sat 3.4% above forced `full`, matching attention's known +3.53% gap, so the configuration genuinely bound |
 
 ### NOT verified — do not treat as fact
@@ -215,7 +218,7 @@ Every row below was re-confirmed against `vendor/burn-stock` at the pinned SHA, 
 |---|---|
 | That the 21.5% result generalises beyond that one shape | One shape, one graph, f32, one device. Its neighbours at 512/768/1280 showed nothing like it |
 | The backward pass emits ops into the same fusion stream | **Still inferred from architecture, and still load-bearing.** Re-checked 2026-08-24: nothing in `crates/` mentions autodiff or backward, and `run_workload_through_burn.rs:23` defines the workload trait as `fn forward(&mut self)` with `PASSES_PER_ITERATION = 5` forward passes per step. Every number in this project is forward-only, so the "roughly a third of a training step" caveat stands unweakened |
-| That the plan the **runtime** path selects is numerically equivalent | The bench fingerprints every candidate and found the winners bit-identical; the live path selects on speed alone and fingerprints nothing. Task 27. This is the gap between "faster" and "faster and correct" |
+| That the runtime path's winner is equivalent **when no probe is supplied** | The gate is caller-driven: an application that supplies no probe still gets adaptive selection and is told the choice is unverified. That is honest reporting rather than a verified state, so it stays here. The bench always supplies one |
 | Burn's maintainers have not already tried plan-level measurement | Searched: `git log -S find_best_optimization_index`, message greps, and a TODO sweep of the whole fusion decision path. **Found nothing either way.** Burn's commit bodies are squashed one-liners with no reasoning, so absence here is weak evidence. The Discord question was **killed by decision** — see the decision record |
 | The "~8% throughput cost" figure | One user's report on CUDA. Motivating anecdote for the sibling project, not measured here |
 | Timing numbers in the README's example tables | **Mixed, as of a re-read on 2026-08-24, and the README is not this file's to edit.** It now carries at least one real measured figure in prose (`README.md:180`, the 4.22% intermediate win), while at least one illustrative placeholder survives and is labelled as such (`README.md:615`, "tuning cost 220 ms — illustrative"). Treat an unlabelled README table figure as unverified until traced to this file, a commit body, or `crates/blaze-bench/CLAUDE.md`, which are the three provenance-carrying homes |
@@ -678,14 +681,14 @@ Keeping these so they are not re-argued in three months.
 What genuinely remains, in dependency order:
 
 ```
-1. THE EQUIVALENCE GATE ON THE LIVE PATH (task 27) — the one open correctness
-   item. The runtime planner selects on speed alone and never fingerprints
-   its winner. blaze-core already owns verify_plan_equivalence and the bench
-   already fingerprints every candidate; the adapter has to call it and REJECT
-   a faster plan that changes predictions, as a hard gate rather than a
-   warning. Until this lands the live claim is "faster", not "faster and
-   correct" — and the bench's bit-identical result is evidence about the
-   bench, not about the live path
+1. ✓ DONE 2026-08-24 — THE EQUIVALENCE GATE ON THE LIVE PATH (task 27). The
+   adapter now proves its winner equivalent before keeping it, and rejects a
+   faster plan that changes predictions rather than warning about it. Verified
+   on the live path: attention, 900 steps, settled step 506 on the
+   intermediate, verdict bit-identical. The residual is not a gap but a
+   design property worth remembering — the gate is caller-driven, so an
+   application that supplies no probe is TOLD its choice is unverified rather
+   than having one implied
 2. RESOLVE THE PARKED MLP ANOMALY — blaze's settled unfused rate on mlp1025
    reads ~85 ms/step marginal against stock's max_explorations=0 path at 97.7
    flat. A hard-disable avoiding config-path overhead is the hypothesis. Needs
@@ -726,7 +729,7 @@ What genuinely remains, in dependency order:
    being worth writing about, and it already is
 ```
 
-**The sleeper is now item 1, and it has changed character.** The old sleeper was the zero-mask invariant, which was measured and held. The new one is subtler: the project has verified equivalence *on the instrument that was never going to ship* and left it unverified on the path a user runs. A wrong-but-faster plan chosen live would look exactly like a win in every number in this file.
+**The sleeper that item 1 named is closed, and what replaced it is smaller.** The old one was real: the project had verified equivalence *on the instrument that was never going to ship* and left it unverified on the path a user runs, where a wrong-but-faster plan would have looked exactly like a win in every number in this file. That gate now exists and the live path's winner measured bit-identical. What remains is a reporting property rather than a hole — verification is caller-driven, so a probe that is never supplied yields an *unverified* choice, said in those words, and the bench always supplies one.
 
 **The instrument question is settled twice over.** The bench's noise band on the residual MLP is ±0.22% within a run and ±0.5–0.7% across alternating rounds. The runtime path's separate resolution problem — it could not see attention's 4.22% — was closed on 2026-08-24 by gating on standard error rather than raw spread, and was six defects rather than an inherent limit.
 
@@ -791,7 +794,7 @@ Six responsibilities, held centrally so a newly added architecture cannot get th
 
 1. **Enumerate** — built, and it grew a second mode the plan did not anticipate. The bench keeps the exhaustive 2ⁿ space as ground truth; **the runtime now always runs greedy forward rounds instead** (`enumerate_forward_round`), because exhaustive enumeration is exponential and a live run cannot pay it — 8 boundaries on attention meant 2⁸ candidates with selection still running at step 3,000. At five boundaries greedy costs seven candidates against 33, and at zero or one boundary the two construct identical sets. The accepted miss, stated in the code: a *pair* of cuts that only wins together. Every winning set measured so far is built from individually-winning cuts.
 2. **Measure** — built, and rebuilt on its own measurements. Warm-up gating (a `Warming` state blocking all comparison until two consecutive 8-step windows agree within 10%, capped at 300 steps), flush and sync, rotation, and successive halving with a deliberately enormous 50% cull threshold.
-3. **Verify** — built in core (`verify_plan_equivalence`), used by the bench, **and not yet called by the live path**. This is task 27 and the one open correctness gap; see Next actions.
+3. **Verify** — built in core (`verify_plan_equivalence`), used by the bench, and **since 2026-08-24 reached by the live path too** (task 27, closed). The two paths verify at different scopes on purpose: the bench fingerprints every candidate, because a candidate costs it one deliberate forward pass, while the live path verifies the **winner** — the only plan whose arithmetic reaches the user — because its candidates are the application's own training steps. No core code changed; `OutputFingerprint::compare_to` was already public and already carried the doctrine.
 4. **Select** — built, gating on 3× the standard error of the mean difference rather than raw spread, with a majority-of-passes check and a finalist round, plus sequential testing at every pass boundary under a stricter early-look bar.
 5. **Guard** — `guard/define_validity_contract.rs` and `guard/check_contract_holds.rs` exist. Its urgency was set by Step 0 and Step 0 resolved favourably, so it is a v3 concern rather than a v2 blocker.
 6. **Report** — built (`describe_plan_outcome`), and its output is what the GUI simulator will bundle as provenance.

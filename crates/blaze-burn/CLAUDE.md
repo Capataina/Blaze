@@ -18,21 +18,23 @@ crates/blaze-burn/
 │                 Burn takes NO dependency back — it defines a hook and an empty
 │                 slot, and this crate fills it at startup
 └─ src/
-   ├─ lib.rs                            60 lines. The whole public surface:
+   ├─ lib.rs                            87 lines. The whole public surface:
    │                                    `adaptive_requested()` reads the config,
    │                                    `engage_if_configured()` installs the planner
-   │                                    and returns whether it engaged, and the
-   │                                    module doc states the promise — adaptive mode
-   │                                    never breaks a training run
-   └─ drive_selection_on_live_steps.rs  757 lines. The entire runtime planner: the
+   │                                    and returns whether it engaged, the worked
+   │                                    example of supplying a verification probe, and
+   │                                    the module doc stating the promise — adaptive
+   │                                    mode never breaks a training run
+   └─ drive_selection_on_live_steps.rs  1427 lines. The entire runtime planner: the
                                         state machine, the tuning constants and the
                                         measured reason for each, the pilot cull, the
-                                        standard-error gate, the greedy rounds, and
-                                        the `install()` that arms the merge recorder
-                                        and registers the sync hook
+                                        standard-error gate, the greedy rounds, the
+                                        equivalence gate, the `install()` that arms
+                                        the merge recorder and registers the sync
+                                        hook, and 14 unit tests
 ```
 
-Two files, and one of them is 95% of the crate. That is a recorded split candidate — see *Planned work*, and note it is code, so it is a plan and not an edit.
+Two files, and one of them is 94% of the crate. That is a recorded split candidate whose case strengthened considerably on 2026-08-24 — the file nearly doubled — see *Planned work*, and note it is code, so it is a plan and not an edit.
 
 ---
 
@@ -76,7 +78,9 @@ patch measured free          ██████████  0.00%/0.01% overhea
 hook times execution         ██████████  moved to sync, a524711
 in-process plan switching    ██████████  generation counter, d606c7d
 finds the intermediate       ██████████  5f62693 — the sensitivity gap is closed
-fingerprints its winner      ░░░░░░░░░░  NOT DONE — task 27, see Planned work
+fingerprints its winner      ██████████  DONE 2026-08-24 — the equivalence gate.
+                                         Live run: settled step 506 on the
+                                         intermediate, verdict BIT-IDENTICAL
 ```
 
 ---
@@ -97,7 +101,25 @@ blaze_burn::engage_if_configured();   // once, at startup
 
 `engage_if_configured()` returns whether it engaged, and is safe and cheap to call unconditionally — without `planner = "adaptive"` it is a no-op (`lib.rs:55-60`). The config path is `config().fusion().planner.is_adaptive()`, backed by `PlannerMode::Adaptive` in `vendor/burn-blaze/crates/burn-std/src/config/fusion.rs:78-83`. Burn's config is a process-global singleton, so this is read once and never changes within a process.
 
-**Inspection, for a caller that wants to log what happened:** `blaze_burn::drive_selection_on_live_steps::status()` returns the current `PlannerStatus`, and `describe_choice()` returns a one-line human string — `"chose … [0 1 2 3][4 5 6 7 8]"`, `"kept the framework's plan — nothing beat it past the noise band"`, or `"fell back to the framework's plan — <reason>"`.
+**Inspection, for a caller that wants to log what happened:** `blaze_burn::drive_selection_on_live_steps::status()` returns the current `PlannerStatus`, and `describe_choice()` returns a one-line human string — `"chose … [0 1 2 3][4 5 6 7 8] · equivalence verified, bit-identical"`, `"kept the framework's plan — nothing beat it past the noise band"`, or `"fell back to the framework's plan — <reason>"`.
+
+**Verification is one optional call, and it is the difference between "faster" and "faster and correct".** Poll after each synchronisation and hand in a probe when it fires:
+
+```rust
+use blaze_burn::drive_selection_on_live_steps as planner;
+
+if planner::settled_choice_needs_verification() {
+    let mut probe = || {
+        let (values, row_len) = my_model.forward_and_read();
+        blaze_core::OutputFingerprint::of(&values, row_len)
+    };
+    planner::verify_settled_choice(&mut probe);
+}
+```
+
+Three things about that shape are load-bearing rather than stylistic. **Poll every step rather than checking once** — a drift-triggered re-selection settles again and reopens the flag, so polling is what makes re-verification free. **Call it after the step's own sync**, so the chosen plan is fully in force and nothing is in flight. And **the probe must not be cheap-but-wrong**: it has to run the computation whose output the application actually cares about, because the gate can only compare what the probe returns. `blaze-bench`'s `observe_adaptive_runtime` is the worked consumer.
+
+The cost is two extra forward passes, once per settle, and the bench charges them to its own wall clock deliberately — a correctness check the timing pretends not to have paid for is not an honest number.
 
 **This crate reads no environment variables at all.** Verified by grep: there is no `env::var` and no `BLAZE_` string anywhere in `src/`. The `BLAZE_*` variables belong to the Burn-side patch and are read inside `vendor/burn-blaze/crates/burn-fusion/src/blaze_plan_control.rs`:
 
@@ -275,44 +297,65 @@ Two of those three survive. The third was wrong. There were six defects, each wi
 
 ## Gaps and planned work
 
-**1. The live path selects on speed alone and never fingerprints its winner** — task 27, and the only open item on this path since `65f1b00` closed the sensitivity work (task 26). This is a real gap between the stated design and the shipped system: the bench fingerprints every candidate, and the v2 design calls numerical verification a **hard gate** — a plan that changes predictions is rejected however fast it is. The runtime has no such gate. The mitigating evidence is that the one winner measured so far was bit-identical to Burn's pick to all printed digits, but that is luck to confirm rather than a property to design around. The work is to run an equivalence check on the winner before locking it in `settle()`, and to route a failure through `fall_back()` like every other failure here.
+**1. ✓ CLOSED 2026-08-24 — the live path now proves its winner equivalent.** Task 27, the last open item on this path. The bench fingerprinted every candidate while the runtime selected on speed alone; the v2 design calls numerical verification a **hard gate**, and the runtime had none. It does now, and the shape of the fix is the part worth keeping.
+
+**The check could not go where the analogous bench check goes.** `settle()` runs inside the sync hook, which has no model, no tensors and no idea what the application's output is — so verification is inverted rather than inlined. The caller supplies a **probe**, and `verify_settled_choice` drives it twice: once under the winner (already in force) and once under the framework's plan. Two fingerprints, judged by `blaze-core`'s existing `OutputFingerprint::compare_to`, whose doctrine is untouched.
+
+Three consequences that a reader will otherwise rediscover:
+
+- **The planner's lock is released around every probe call.** The hook takes that same `Mutex` and it is not reentrant, so a probe that synchronises while the lock is held would hang the training loop — the precise outcome this crate promises cannot happen. The gate is therefore a sequence of short locked phases with the probes between them, never one locked block.
+- **A `verifying` flag makes `on_execution` a complete no-op while a probe runs** — no sample, no drift observation, no state transition. A probe's forward passes are not the application's work, and attributing them would be the planner manufacturing evidence out of its own measurement. `last_fired` is reset afterwards so the next real step is not charged for the pause.
+- **Rejection is permanent and failure is distinct from it.** An unacceptable verdict routes through `fall_back()` like every other failure here; a check that could not complete reports `Failed` rather than `Rejected`, because nothing was proven about the winner's arithmetic and saying otherwise would be a claim the evidence does not carry.
+
+Verified on the live path, attention `b8 s256 d256 d4`, 900 steps: settled at step 506 on the intermediate `[0 1 2 3][4 5 6 7 8]`, verdict **bit-identical** against the framework's own plan — matching what the bench records for this workload. Fourteen unit tests cover the states with no GPU, including a flipped prediction and a NaN each driving the fallback, and the rejection path is proven only at unit level because no real plan measured so far is anything other than equivalent.
+
+**The residual is a reporting property, not a hole.** The gate is caller-driven, so an application that supplies no probe still gets adaptive selection and `describe_choice()` says *"equivalence unverified — no probe supplied"*. That is deliberate: a check that did not run must not read like one that passed.
 
 **2. Parked anomaly — blaze's settled unfused rate on mlp looks faster than stock's hard-disable.** 85 ms/step marginal against stock's `max_explorations = 0` path at 97.7 ms flat. Possibly the hard-disable path carries config-path overhead the veto route avoids. *Parked, not claimed.* **Reopens when:** alternating runs of the two configurations have been done, the same way every other cross-binary comparison in this project is done. Until then it is an observation, and it is exactly the shape of thing this project has three times found to be an instrument artefact.
 
-**3. RECORDED, NOT EXECUTED — `drive_selection_on_live_steps.rs` is a split candidate.** The survey flags it at 757 lines, 1.9× one reading, as structural candidate #3.
+**3. RECORDED, NOT EXECUTED — `drive_selection_on_live_steps.rs` is a split candidate, and the case is now much stronger.** The survey flagged it at 757 lines, 1.9× one reading, as structural candidate #3. The equivalence gate took it to **1427 lines** — roughly 3.5× one reading — and added a sixth region plus a test module. The threshold argument no longer needs making; what stops it is still the same thing.
 
 **The case that stopped me: it is code.** Documents are restructured by a sweep; code is not, because imports, re-exports and dynamic references are a surface no sweep sees in full. This is recorded at execution granularity so a later session with the compiler available can fire it without re-deriving anything.
 
 The file divides into five regions that a reader genuinely seeks separately, and the boundaries are already visible in the source:
 
 ```
-region                        currently at   what it holds
+region                        currently at    what it holds
 ──────────────────────────────────────────────────────────────────────────
-module doc + constants        lines 1–181    the state-machine diagram, the
-                                             attribution argument, and all eleven
-                                             tuning constants with their measured
-                                             justifications. Read on its own more
-                                             often than any other part
-the state machine             184–333        PlannerStatus, AdaptivePlanner,
-                                             new/status/fallback_reason/
-                                             fall_back/apply, on_execution's
-                                             dispatch
-warm-up + discovery           334–382        warm(), take_recorded_merges,
-                                             the first enumerate_forward_round
-the pilot and the cull        383–500        next_live_candidate, window_for_pass,
-                                             drop_hopeless_candidates, sample()
-the gate arithmetic           501–695        settle() — CandidateStats, stats_for,
-                                             passes_agree, the σ comparison, the
-                                             finalist round, the greedy advance.
-                                             A single 195-line function
-reporting + the Burn hooks    696–757        describe_choice(), the PLANNER
-                                             static, install(), status(),
-                                             the free-function accessors
+module doc + constants        lines 1–231     the state-machine diagram, the
+                                              attribution argument, the
+                                              equivalence-gate rationale, and all
+                                              eleven tuning constants with their
+                                              measured justifications. Read on its
+                                              own more often than any other part
+the state machine             232–450         PlannerStatus, EquivalenceState,
+                                              VerificationOutcome,
+                                              AdaptivePlanner, new/status/
+                                              fall_back/apply, on_execution
+warm-up + discovery           451–499         warm(), take_recorded_merges,
+                                              the first enumerate_forward_round
+the pilot and the cull        500–617         next_live_candidate, window_for_pass,
+                                              drop_hopeless_candidates, sample()
+the gate arithmetic           618–819         settle() — CandidateStats, stats_for,
+                                              passes_agree, the σ comparison, the
+                                              finalist round, the greedy advance.
+                                              A single ~200-line function
+the equivalence gate          820–935         record_settled_choice,
+  (NEW 2026-08-24)                            needs_verification, begin/conclude/
+                                              abandon_verification, describe_choice,
+                                              describe_equivalence
+the Burn hooks + entry        936–1083        the PLANNER static, install(),
+  points                                      with_planner, the free functions,
+                                              VerificationEpisode,
+                                              verify_settled_choice
+the tests                     1084–1427       14 unit tests, no GPU required
 ```
 
-The natural split is a folder `drive_selection_on_live_steps/` with `mod.rs` holding the module doc, the constants and the struct, plus `warm_up_and_discover.rs`, `run_pilot_and_cull.rs`, `decide_from_samples.rs` and `install_burn_hooks.rs`. The gate arithmetic is the strongest single case — it is ~230 lines carrying the project's most consequential reasoning, and it is currently buried in the middle of a file people open to change a constant.
+The natural split is a folder `drive_selection_on_live_steps/` with `mod.rs` holding the module doc, the constants and the struct, plus `warm_up_and_discover.rs`, `run_pilot_and_cull.rs`, `decide_from_samples.rs`, `gate_choice_on_equivalence.rs` and `install_burn_hooks.rs`. Two regions are the strongest single cases. The gate arithmetic is ~200 lines carrying the project's most consequential reasoning, buried in the middle of a file people open to change a constant. The equivalence gate is a genuinely separable concern that shares nothing with selection but the struct it hangs off — it was deliberately kept in-file rather than half-executing this plan, and it is the cleanest seam in the list.
 
-**The evidence the threshold is crossed:** 1.9× one reading; five regions with no shared mutable state beyond `&mut self`; and the module doc already narrates it as separate concerns, which is the tell that the file is a folder wearing a file's name.
+**The evidence the threshold is crossed:** 3.5× one reading; seven regions with no shared mutable state beyond `&mut self`; and the module doc already narrates them as separate concerns, which is the tell that the file is a folder wearing a file's name.
+
+**One more reference the sweep must now carry:** `crates/blaze-bench/src/comparisons/observe_adaptive_runtime.rs` imports `drive_selection_on_live_steps::VerificationOutcome` and calls two free functions from the module path, so the bench is no longer reference-free with respect to this file.
 
 **The reference surface a later session must sweep** — enumerate all of it before moving anything:
 
@@ -330,11 +373,9 @@ crates/blaze-bench, scripts/           grep for `drive_selection_on_live_steps`
 
 `install()` is `pub(crate)` and `status()` / `describe_choice()` are `pub`, so the module path is part of the public surface — a rename without a re-export is a breaking change to any caller.
 
-**4. Two stale doc comments in the source, recorded for the same reason — they are code.**
-- `lib.rs:52-54` documents a `candidates` closure parameter: *"The `candidates` closure supplies the plan space."* `engage_if_configured()` takes no parameters (`lib.rs:55`). The sentence describes an earlier signature.
-- `drive_selection_on_live_steps.rs:34-70` says **four** defects; `5f62693` documents **six**, and the two extra (the greedy-enumeration switch and the sequential-testing check) are both implemented in the file. The module doc was written mid-session and not updated when the last two landed.
-
-Neither is load-bearing for behaviour. Both mislead a stranger, and both belong to whoever next edits the source.
+**4. ✓ FIXED 2026-08-24 — the two stale doc comments.** They were recorded here as belonging to whoever next edited the source, and the equivalence gate was that edit.
+- `lib.rs` documented a `candidates` closure parameter that `engage_if_configured()` does not take. Replaced with what actually happens — the plan space is *discovered* from the merges Burn accepts — plus the worked example of supplying a verification probe.
+- The module doc said **four** defects where the record documents **six**. Retitled, and the two missing bullets written out: the sequential-testing check, and exhaustive enumeration leaving the runtime entirely.
 
 ---
 

@@ -49,9 +49,36 @@ pub fn adaptive_requested() -> bool {
 /// configuration without `planner = "adaptive"` makes this a no-op, which is
 /// what lets an application call it once at startup and forget about it.
 ///
-/// The `candidates` closure supplies the plan space. It is a parameter rather
-/// than something discovered here because discovery needs to *run the
-/// workload*, and only the caller knows what running it means.
+/// The plan space is not a parameter. It is *discovered* from the merges Burn
+/// accepts while running the application's own first steps, because guessing
+/// where a graph's decision points are has been measured to produce five
+/// "different" plans that were the same plan.
+///
+/// # Verifying the choice, which is one optional call
+///
+/// Selection is complete on its own; correctness is opt-in and its absence is
+/// reported rather than assumed away. An application that wants the numerical
+/// gate polls after each synchronisation and hands in a probe:
+///
+/// ```ignore
+/// use blaze_burn::drive_selection_on_live_steps as planner;
+///
+/// if planner::settled_choice_needs_verification() {
+///     let mut probe = || {
+///         let (values, row_len) = my_model.forward_and_read();
+///         blaze_core::OutputFingerprint::of(&values, row_len)
+///     };
+///     planner::verify_settled_choice(&mut probe);
+/// }
+/// ```
+///
+/// The probe runs one forward pass and fingerprints its output. It is called
+/// twice — once under the chosen plan, once under Burn's own — and a plan that
+/// changes the answer is abandoned permanently rather than kept with a warning.
+///
+/// Supply no probe and selection still runs; `describe_choice` then says the
+/// choice is unverified, because a check that did not run is not a check that
+/// passed.
 pub fn engage_if_configured() -> bool {
     if !adaptive_requested() {
         return false;

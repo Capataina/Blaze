@@ -123,11 +123,15 @@ Stated plainly because it is a gap between what this crate asserts and what the 
 
 ```
                         enumerate   confirm   verify   select
-bench (select_best_plan)    ●          ●        ●        ●
-runtime (live steps)        ●          ○        ○        ○   speed alone
+bench (select_best_plan)    ●          ●        ●        ●   every candidate
+runtime (live steps)        ●          ○        ●        ●   the WINNER only
 ```
 
-The invariant below — *verification covers every candidate, not just the winner* — is true of `select_best_plan`, and the v2 design calls verification a hard gate. **The runtime path selects on speed alone and never fingerprints its winner.** Tracked as task 27; the fix belongs in `blaze-burn`, but the invariant it violates is this crate's, which is why it is recorded here.
+The invariant below — *verification covers every candidate, not just the winner* — is a property of `select_best_plan`, and the two paths satisfy the hard gate at different scopes for a reason worth stating rather than reading as a shortfall.
+
+**The runtime verifies its winner, and only its winner** (task 27, closed 2026-08-24). The bench can afford a fingerprint per candidate because a candidate costs it one deliberate forward pass; the runtime's candidates are the application's own training steps, and probing each would mean interrupting a training loop once per candidate rather than once per selection. Verifying the winner is where the whole risk lives anyway: a rejected plan that was never going to be chosen costs nothing to have missed, and the plan that *is* chosen is the only one whose arithmetic reaches the user.
+
+The gate itself lives in `blaze-burn`, because it needs a caller-supplied probe — the planner sits in a sync hook with no access to the model. What it reaches for here is `OutputFingerprint::compare_to`, unchanged: the doctrine is this crate's, and both paths share it.
 
 ## Current state — 2026-08-24
 
@@ -137,7 +141,7 @@ Both enumerators now ship. The live runtime path exists in `blaze-burn` and ride
 
 ## Planned work
 
-- **The runtime must verify its winner.** It selects on speed alone today; the bench fingerprints every candidate. Task 27. The code change is in `blaze-burn`, and this crate's `verify_plan_equivalence` is what it needs to reach.
+- **✓ DONE 2026-08-24 — the runtime verifies its winner.** Task 27. No code in this crate changed: `OutputFingerprint::compare_to` was already public and already carried the whole doctrine, so `blaze-burn` reached it directly and the gate is built out of what was here. That is the dependency-free design paying off in the direction it was meant to — a second consumer with a completely different execution model needed no new core surface. Live-path verdict on attention: bit-identical.
 - **`guard/` is written, tested and wired to nothing.** No consumer imports `ValidityContract` or `check` (verified by grep across `blaze-bench/src` and `blaze-burn/src`). Until something stores a contract and re-checks it, every selection is re-taken from scratch, and the "selection pays for itself once" claim in `guard/mod.rs` is a design intention rather than a shipped behaviour.
 - **Drift is still unmeasured on a real training loop.** Two halves, and the distinction matters. The live path is *mechanism-agnostic by construction* — it attributes elapsed time between hook firings to whichever candidate was active, so it would measure a backward pass and an optimiser step without needing to know they exist. But **every workload that has driven it is forward-only**: no `backward`, no `Autodiff` backend and no optimiser appears anywhere in `blaze-bench/src`, `blaze-baseline/src` or `blaze-burn/src` (verified by grep, 2026-08-24). So the drift evidence in `track_selection_drift.rs` remains what its own header says it is — steady-state stability across forward passes, saying little about a real training loop.
 - `SelectionReport` carries no serialisation. It is deliberately absent until something needs to read a report back; the terminal render is the current consumer.

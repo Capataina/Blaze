@@ -33,12 +33,12 @@
 //! the noise is still a difference, and one that does not is correctly reported
 //! as unmeasured rather than guessed at.
 //!
-//! # The sensitivity gap: diagnosed as four defects, each fixed on evidence
+//! # The sensitivity gap: diagnosed as six defects, each fixed on evidence
 //!
 //! For its first weeks this path could not see the 4.22% intermediate win the
 //! bench resolves on attention at 5.3× signal-to-noise — it kept Burn's plan
 //! every time. That was blamed on the path's nature (riding on executions it
-//! does not control). The real causes were four specific defects here, found
+//! does not control). The real causes were six specific defects here, found
 //! 2026-08-24, each leaving a measured fingerprint:
 //!
 //! - **Discovery was armed too late.** The merge recorder started on the
@@ -64,8 +64,21 @@
 //!   finished. The planner now always runs greedy forward selection: linear
 //!   per round, winner seeds the next round. The exhaustive space stays the
 //!   bench's, where ground truth is the job and offline time is cheap.
+//! - **Selection waited for evidence it already held.** Fixing discovery
+//!   widened the space, and the MLP's 19% winner then had to sit through every
+//!   pass of it — a 400-step run ended before selection did. A decision check
+//!   now runs at every pass boundary under the classic sequential-testing
+//!   guard: an early look pays 5σ and unanimity where the final look pays 3σ
+//!   and majority. A 19% effect proves itself in one pass; a 4% effect fails
+//!   the early bar and correctly keeps sampling. Settling on the MLP moved
+//!   from step 511 to step 121, same winner.
+//! - **Exhaustive enumeration then left the runtime entirely.** Restricting it
+//!   to small spaces was not enough: at five boundaries exhaustive costs 33
+//!   candidates where rounds cost seven, and at zero or one boundary the two
+//!   construct identical sets, so it bought nothing at any size this path
+//!   meets.
 //!
-//! With all four landed, this path chose an intermediate partition on
+//! With all six landed, this path chose an intermediate partition on
 //! attention for the first time — 76.7 s vs stock-full's 78.5 s at N=1800,
 //! full selection cost included, same winner across two runs.
 //!
@@ -73,9 +86,46 @@
 //! controlled protocol and exhaustive space remain the reproducible ground
 //! truth, and this path stays conservative — when it cannot prove a
 //! difference it keeps the framework's plan.
+//!
+//! # The equivalence gate, and why the caller supplies the probe
+//!
+//! Speed alone never settles anything here. A plan that changes the answer is
+//! rejected however fast it is, which is the same hard gate the bench applies
+//! to every candidate it times.
+//!
+//! The planner cannot run that check by itself, and the reason is structural
+//! rather than incidental: it lives in a sync hook and has no model, no
+//! tensors and no idea what this application's output even is. So the check is
+//! inverted — the caller hands in a **probe**, a closure that runs one forward
+//! pass and returns an [`OutputFingerprint`], and
+//! [`verify_settled_choice`] drives it twice: once under the winner, once
+//! under the framework's own plan. Two fingerprints, compared by
+//! `blaze-core`, whose doctrine is unchanged — summary statistics get a
+//! relative tolerance, predictions are compared exactly, non-finite means
+//! broken rather than different.
+//!
+//! Verification runs on the application's thread and never from inside the
+//! hook, which two things make necessary. A probe is free to synchronise, and
+//! a sync fires the hook, so a probe called from within the hook would recurse
+//! through Burn's re-entrancy guard into a planner mid-decision. And the hook
+//! takes the planner's lock, which is not reentrant, so the lock is released
+//! around every probe call — holding it would hang the training loop, the one
+//! outcome this crate promises cannot happen.
+//!
+//! While a probe runs, the planner is a complete no-op: no sample is
+//! attributed, no drift is counted, no state moves. The probe's own executions
+//! are not the application's work and must not be mistaken for it, and the
+//! interval clock is reset afterwards so the next real step is not charged for
+//! the pause.
+//!
+//! **A probe is optional and its absence is reported, never assumed away.** An
+//! application that supplies none still gets adaptive selection; it is told,
+//! in [`describe_choice`], that the choice is unverified. A check that did not
+//! run is not a check that passed.
 
 use blaze_core::enumerate_partition_space::{enumerate_forward_round, Candidate, PlanControl};
 use blaze_core::track_selection_drift::DriftTracker;
+use blaze_core::{EquivalenceVerdict, OutputFingerprint, SelectionBudget};
 use burn_fusion::blaze_plan_control as control;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -180,6 +230,52 @@ const WARMUP_MAX_STEPS: usize = 300;
 /// whichever plan was measured first.
 const SETTLE_AFTER_SWITCH: u64 = 2;
 
+/// Relative tolerance for the live equivalence gate.
+///
+/// Read from the core's own runtime budget rather than restated as a literal,
+/// so the live path and the bench cannot drift apart on what counts as
+/// rounding — one number, one owner. It governs the summary statistics only;
+/// predictions are compared exactly whatever it is.
+fn equivalence_rtol() -> f64 {
+    SelectionBudget::runtime().equivalence_rtol
+}
+
+/// What is known about the numerical standing of the settled choice.
+///
+/// Three states rather than a `bool`, because "not checked" and "checked and
+/// fine" are the two that get conflated, and conflating them is how a report
+/// comes to imply a verification that never ran.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EquivalenceState {
+    /// Settled on a plan of our own choosing that no probe has judged.
+    Unverified,
+    /// Settled on the framework's own plan. Vacuously equivalent: there is no
+    /// second computation for it to disagree with, so this is recorded as
+    /// *nothing to verify* rather than as a passed check.
+    Vacuous,
+    /// A probe compared the winner against the framework's plan.
+    Judged(EquivalenceVerdict),
+}
+
+/// The result of driving the equivalence gate once.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VerificationOutcome {
+    /// Not settled, already judged, or settled on the framework's own plan.
+    NothingToVerify,
+    /// The winner computes the same answers and remains in force.
+    Accepted(EquivalenceVerdict),
+    /// The winner changed the answer. It is abandoned permanently and the
+    /// framework's plan is back in force.
+    Rejected(EquivalenceVerdict),
+    /// Verification could not be completed, for the recorded reason. The
+    /// framework's plan is in force either way.
+    ///
+    /// Deliberately distinct from [`VerificationOutcome::Rejected`]: nothing
+    /// was proven about the winner's arithmetic, so reporting it as having
+    /// changed the answer would be a claim the evidence does not carry.
+    Failed(String),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlannerStatus {
     Discovering,
@@ -215,6 +311,15 @@ pub struct AdaptivePlanner {
     drift: DriftTracker,
     winner: Option<usize>,
     fallback_reason: Option<String>,
+    /// What the equivalence gate knows about the current settled choice.
+    /// Reset by every settle, so a drift-triggered re-selection is re-verified
+    /// rather than inheriting the previous winner's verdict.
+    equivalence: EquivalenceState,
+    /// Set while a probe is running. The planner is a complete no-op in this
+    /// window: a probe's executions are not the application's work, and
+    /// attributing them to whichever candidate is active would charge one
+    /// candidate for a measurement that has nothing to do with it.
+    verifying: bool,
 }
 
 impl AdaptivePlanner {
@@ -235,6 +340,8 @@ impl AdaptivePlanner {
             drift: DriftTracker::new(2_000),
             winner: None,
             fallback_reason: None,
+            equivalence: EquivalenceState::Unverified,
+            verifying: false,
         }
     }
 
@@ -287,6 +394,16 @@ impl AdaptivePlanner {
 
     /// Called once per dispatched strategy.
     fn on_execution(&mut self) {
+        // A probe is running, so this firing is ours rather than the
+        // application's. Returning here is a *complete* no-op — no sample, no
+        // drift observation, no state transition — because every one of those
+        // would be evidence manufactured by the measurement itself. The
+        // interval clock is reset when the episode ends, so the next real step
+        // is not charged for the pause either.
+        if self.verifying {
+            return;
+        }
+
         match self.status {
             PlannerStatus::Settled | PlannerStatus::FellBack => {
                 if self.status == PlannerStatus::Settled && self.drift.observe_step() {
@@ -681,7 +798,7 @@ impl AdaptivePlanner {
             }
         }
 
-        self.winner = Some(chosen);
+        self.record_settled_choice(chosen);
         self.apply(chosen);
         self.status = PlannerStatus::Settled;
         // Counted in synchronisations, which is effectively training steps now
@@ -690,6 +807,84 @@ impl AdaptivePlanner {
         // stable workload converges towards paying nothing.
         self.drift = DriftTracker::new(5_000);
         true
+    }
+
+    /// Lock in a winner and reopen the equivalence question for it.
+    ///
+    /// Every settle passes through here, which is what makes the reset
+    /// automatic: a drift-triggered re-selection that settles again — on the
+    /// same candidate or a different one — starts unverified rather than
+    /// inheriting the verdict earned by the previous episode. The workload may
+    /// have moved, and a verdict is about a computation rather than about a
+    /// candidate index.
+    fn record_settled_choice(&mut self, chosen: usize) {
+        self.winner = Some(chosen);
+        self.equivalence = if self.candidates.get(chosen).is_some_and(|c| c.is_baseline()) {
+            // Nothing to compare against: the framework's plan is the
+            // reference, so it cannot disagree with itself.
+            EquivalenceState::Vacuous
+        } else {
+            EquivalenceState::Unverified
+        };
+    }
+
+    /// Whether a settled, self-chosen plan is still waiting on its verdict.
+    fn needs_verification(&self) -> bool {
+        self.status == PlannerStatus::Settled && self.equivalence == EquivalenceState::Unverified
+    }
+
+    /// Open a verification episode, returning the winner to be probed.
+    fn begin_verification(&mut self) -> Option<usize> {
+        let winner = self.winner?;
+        self.verifying = true;
+        Some(winner)
+    }
+
+    /// Close an episode on a verdict, and act on it.
+    ///
+    /// Acceptance re-applies the winner — the reference plan is in force at
+    /// this point, having just been probed — and records what was proven.
+    /// Rejection is a **hard gate**: the plan is abandoned for the rest of the
+    /// process rather than kept with a warning attached, because a faster
+    /// answer that is a different answer is not a faster answer.
+    fn conclude_verification(
+        &mut self,
+        winner: usize,
+        verdict: EquivalenceVerdict,
+    ) -> VerificationOutcome {
+        let outcome = if verdict.is_acceptable() {
+            self.apply(winner);
+            VerificationOutcome::Accepted(verdict.clone())
+        } else {
+            self.fall_back(format!("winner rejected — {}", verdict.describe()));
+            VerificationOutcome::Rejected(verdict.clone())
+        };
+        self.equivalence = EquivalenceState::Judged(verdict);
+        self.finish_verification();
+        outcome
+    }
+
+    /// Abandon an episode that could not reach a verdict.
+    ///
+    /// This is not a numerical judgement and must never be reported as one.
+    /// The framework's plan goes back in force for the same reason every other
+    /// failure route here does: the worst outcome of adaptive mode is that it
+    /// achieved nothing.
+    fn abandon_verification(&mut self, why: impl Into<String>) -> VerificationOutcome {
+        let why = why.into();
+        self.fall_back(format!("verification abandoned — {why}"));
+        self.finish_verification();
+        VerificationOutcome::Failed(why)
+    }
+
+    /// Reopen the planner to the application's executions.
+    ///
+    /// The clock reset is the part worth stating: the probe pauses the loop for
+    /// two forward passes, and an un-reset `last_fired` would hand that pause
+    /// to the next real step as though the step itself had been slow.
+    fn finish_verification(&mut self) {
+        self.verifying = false;
+        self.last_fired = None;
     }
 
     /// What was chosen, for logging.
@@ -704,14 +899,37 @@ impl AdaptivePlanner {
                     "kept the framework's plan — nothing beat it past the noise band".into()
                 }
                 Some(c) => format!(
-                    "chose {} — {}",
+                    "chose {} — {} · {}",
                     c.kind.label(),
-                    c.render_clusters(&self.discovered_merges)
+                    c.render_clusters(&self.discovered_merges),
+                    self.describe_equivalence()
                 ),
                 None => "settled on an unknown candidate".into(),
             },
             (status, _) => format!("{status:?}"),
         }
+    }
+
+    /// The numerical standing of the choice, in the same breath as the choice.
+    ///
+    /// An unverified plan says so. This is the whole reason the state is not a
+    /// boolean: a report that silently omitted the check would read exactly
+    /// like one that passed it, and the difference is the entire claim.
+    fn describe_equivalence(&self) -> String {
+        match &self.equivalence {
+            EquivalenceState::Unverified => {
+                "equivalence unverified — no probe supplied".into()
+            }
+            EquivalenceState::Vacuous => "equivalence vacuous — this is the reference".into(),
+            EquivalenceState::Judged(verdict) => {
+                format!("equivalence verified, {}", verdict.describe())
+            }
+        }
+    }
+
+    /// What the equivalence gate currently knows.
+    pub fn equivalence(&self) -> &EquivalenceState {
+        &self.equivalence
     }
 }
 
@@ -738,20 +956,472 @@ pub(crate) fn install() -> bool {
     }))
 }
 
-/// Inspect the planner's current state.
-pub fn status() -> Option<PlannerStatus> {
-    PLANNER
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|p| p.status())
+/// Run something against the installed planner, if there is one.
+///
+/// A poisoned lock means a previous hook panicked. Recovering the guard rather
+/// than propagating keeps the promise that adaptive mode cannot take down a
+/// training run — the same reasoning the hook itself uses.
+///
+/// **The lock is held only for the duration of `f`, and `f` must not run a
+/// probe.** The hook takes this same lock and `Mutex` is not reentrant, so a
+/// probe called from inside would deadlock the training loop.
+fn with_planner<T>(f: impl FnOnce(&mut AdaptivePlanner) -> T) -> Option<T> {
+    let mut guard = PLANNER.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_mut().map(f)
 }
 
-/// A one-line description of what the planner decided.
+/// Inspect the planner's current state.
+pub fn status() -> Option<PlannerStatus> {
+    with_planner(|p| p.status())
+}
+
+/// A one-line description of what the planner decided, including whether its
+/// choice has been proven numerically equivalent to the framework's.
 pub fn describe_choice() -> Option<String> {
-    PLANNER
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|p| p.describe_choice())
+    with_planner(|p| p.describe_choice())
+}
+
+/// Whether the planner has settled on a plan of its own that no probe has yet
+/// judged.
+///
+/// Cheap enough to call every step, which is how it is meant to be used: a
+/// caller polls it after each synchronisation and supplies a probe when it
+/// turns true. Polling rather than a one-shot check is what makes a
+/// drift-triggered re-selection get re-verified for free — the planner
+/// re-settles, the flag reopens, the next poll catches it.
+pub fn settled_choice_needs_verification() -> bool {
+    with_planner(|p| p.needs_verification()).unwrap_or(false)
+}
+
+/// Put the framework's own plan in force, for the reference probe.
+///
+/// The generation bump is the load-bearing half, exactly as it is everywhere
+/// else here: Burn explores a graph once and serves the cached plan forever,
+/// so clearing the mask without invalidating the cache changes nothing while
+/// appearing to work. This project has produced three separate controls that
+/// ran clean while changing nothing, and a silently ineffective reference plan
+/// would make every verdict a comparison of the winner against itself — which
+/// passes, always, and means nothing.
+fn apply_reference_plan() {
+    control::set_veto_mask(0);
+    control::set_fusion_disabled(false);
+    control::bump_plan_generation();
+}
+
+/// Restores the planner if a probe unwinds.
+///
+/// A panicking probe is the caller's problem; a planner left flagged as
+/// verifying is ours. It would no-op for the remainder of the process while
+/// still reporting a settled choice — selection silently dead, the report
+/// unchanged. Disarmed on every normal path.
+struct VerificationEpisode {
+    armed: bool,
+}
+
+impl Drop for VerificationEpisode {
+    fn drop(&mut self) {
+        if self.armed {
+            with_planner(|p| p.abandon_verification("the probe panicked"));
+        }
+    }
+}
+
+/// Prove the settled choice computes what the framework's plan computes, and
+/// reject it if it does not.
+///
+/// `probe` must run one forward pass of the application's own model and return
+/// a fingerprint of its output. It is called **twice**: once with the winner in
+/// force, once with the framework's plan in force. Nothing else about the
+/// application is touched, and the model is not modified — a fingerprint is a
+/// read.
+///
+/// # The order, and why there is no warm-up between the two probes
+///
+/// The winner is already in force when this is called, so it is probed first
+/// and the reference is applied second. No settle steps are inserted between
+/// the switch and the reference probe: arithmetic does not warm up. Only
+/// *timing* needs a warm plan, and nothing here is timed.
+///
+/// # What each outcome means for the run
+///
+/// Acceptance re-applies the winner and the run continues under it. Rejection
+/// is permanent — the planner falls back to the framework's plan and stays
+/// there, because a plan that changes the answer cannot be made acceptable by
+/// being fast. A failure to complete the check falls back too, but says so as
+/// a failure rather than as a rejection.
+pub fn verify_settled_choice(probe: &mut dyn FnMut() -> OutputFingerprint) -> VerificationOutcome {
+    let Some(winner) = with_planner(|p| {
+        if p.needs_verification() {
+            p.begin_verification()
+        } else {
+            None
+        }
+    })
+    .flatten() else {
+        return VerificationOutcome::NothingToVerify;
+    };
+
+    let mut episode = VerificationEpisode { armed: true };
+
+    // The lock is deliberately not held across either probe. A probe is free
+    // to synchronise, a sync fires the hook, and the hook takes this same
+    // non-reentrant lock — holding it here would hang the training loop.
+    let under_winner = probe();
+    apply_reference_plan();
+    let under_reference = probe();
+
+    let verdict = under_winner.compare_to(&under_reference, equivalence_rtol());
+
+    episode.armed = false;
+    with_planner(|p| p.conclude_verification(winner, verdict)).unwrap_or_else(|| {
+        // The planner cannot vanish — nothing un-installs it — but the
+        // reference plan is in force at this point, so reporting a failure is
+        // the honest description of the state the process is actually in.
+        VerificationOutcome::Failed("the planner was not installed".into())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Serialises every test that touches the global planner or the Burn-side
+    /// plan controls. Rust runs tests in parallel threads of one process, and
+    /// both of those are process-wide state — without this the tests would
+    /// interleave and fail for reasons that have nothing to do with the code.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// A fingerprint over one two-element row, so `predictions` has one entry
+    /// and a flip is unambiguous.
+    fn fingerprint(values: &[f32]) -> OutputFingerprint {
+        OutputFingerprint::of(values, 2)
+    }
+
+    /// A planner settled on `chosen`, without a GPU anywhere near it.
+    ///
+    /// The candidates are real — built by the same enumeration the live path
+    /// runs — rather than hand-assembled, so a change to the enumeration's
+    /// ordering surfaces here rather than being papered over by a fixture that
+    /// agrees with nothing.
+    fn planner_settled_on(chosen: usize) -> AdaptivePlanner {
+        let mut planner = AdaptivePlanner::new();
+        planner.candidates = enumerate_forward_round(&[], &[4], true);
+        planner.discovered_merges = vec![4];
+        planner.samples = vec![Vec::new(); planner.candidates.len()];
+        planner.dropped = vec![false; planner.candidates.len()];
+        planner.status = PlannerStatus::Settled;
+        planner.record_settled_choice(chosen);
+        planner
+    }
+
+    fn install_for_test(planner: AdaptivePlanner) {
+        *PLANNER.lock().unwrap_or_else(|e| e.into_inner()) = Some(planner);
+    }
+
+    /// Pins what the other tests assume about the fixture. If the enumeration
+    /// ever stops putting the framework's own plan at index 0, every test
+    /// below is testing something different from what its name says.
+    #[test]
+    fn the_fixture_indices_are_what_the_tests_assume() {
+        let planner = planner_settled_on(1);
+        assert!(
+            planner.candidates[0].is_baseline(),
+            "index 0 must be the framework's own plan"
+        );
+        assert!(
+            !planner.candidates[1].is_baseline(),
+            "index 1 must be a plan of our own choosing"
+        );
+    }
+
+    // ---------------------------------------------------------- the no-op flag
+
+    #[test]
+    fn a_running_probe_makes_the_hook_a_complete_no_op_while_sampling() {
+        let mut planner = planner_settled_on(1);
+        planner.status = PlannerStatus::Sampling;
+        planner.pass = 1;
+        planner.verifying = true;
+
+        for _ in 0..50 {
+            planner.on_execution();
+        }
+
+        // Without the flag every one of these firings would be attributed to
+        // the active candidate, inventing fifty samples out of two forward
+        // passes the application never asked for.
+        assert_eq!(planner.executions_on_active, 0);
+        assert!(planner.last_fired.is_none());
+        assert!(planner.samples.iter().all(|by_pass| by_pass.is_empty()));
+        assert_eq!(planner.status, PlannerStatus::Sampling);
+    }
+
+    #[test]
+    fn a_running_probe_does_not_let_drift_reopen_selection() {
+        let mut planner = planner_settled_on(1);
+        // Due for a re-check on the very next step, so the guard is the only
+        // thing standing between the probe and a re-selection.
+        planner.drift = DriftTracker::new(1);
+        planner.verifying = true;
+
+        planner.on_execution();
+        assert_eq!(planner.status, PlannerStatus::Settled);
+
+        // …and the same planner does reopen once the probe is done, which is
+        // what proves the assertion above tested the flag rather than a
+        // tracker that was never going to fire.
+        planner.verifying = false;
+        planner.on_execution();
+        assert_eq!(planner.status, PlannerStatus::Sampling);
+    }
+
+    // ------------------------------------------------------ the verdict states
+
+    #[test]
+    fn settling_on_the_framework_plan_is_vacuous_rather_than_verified() {
+        let planner = planner_settled_on(0);
+        assert_eq!(planner.equivalence, EquivalenceState::Vacuous);
+        assert!(
+            !planner.needs_verification(),
+            "there is no second computation to compare against"
+        );
+    }
+
+    #[test]
+    fn a_choice_of_our_own_starts_unverified_and_says_so() {
+        let planner = planner_settled_on(1);
+        assert_eq!(planner.equivalence, EquivalenceState::Unverified);
+        assert!(planner.needs_verification());
+        assert!(
+            planner.describe_choice().contains("unverified"),
+            "an unverified choice must not read like a verified one: {}",
+            planner.describe_choice()
+        );
+    }
+
+    #[test]
+    fn a_re_settle_reopens_the_equivalence_question() {
+        let mut planner = planner_settled_on(1);
+        planner.equivalence = EquivalenceState::Judged(EquivalenceVerdict::BitIdentical);
+        assert!(!planner.needs_verification());
+
+        // What a drift-triggered re-selection ends in. The previous verdict
+        // must not carry over: it was about a computation, not about an index.
+        planner.record_settled_choice(1);
+        assert_eq!(planner.equivalence, EquivalenceState::Unverified);
+        assert!(planner.needs_verification());
+    }
+
+    // -------------------------------------------------------------- the gate
+
+    #[test]
+    fn an_identical_probe_accepts_the_winner_and_keeps_it_in_force() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        install_for_test(planner_settled_on(1));
+
+        let mut probe = || fingerprint(&[1.0, 2.0, 3.0, 4.0]);
+        let outcome = verify_settled_choice(&mut probe);
+
+        assert_eq!(
+            outcome,
+            VerificationOutcome::Accepted(EquivalenceVerdict::BitIdentical)
+        );
+        assert_eq!(status(), Some(PlannerStatus::Settled));
+        let described = describe_choice().unwrap();
+        assert!(
+            described.contains("verified") && described.contains("bit-identical"),
+            "got {described}"
+        );
+    }
+
+    #[test]
+    fn rounding_scale_drift_is_accepted_rather_than_rejected() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        install_for_test(planner_settled_on(1));
+
+        // The unfused endpoint measured 1.54e-7 relative against the
+        // framework's plan — f32 machine epsilon, and a legitimate consequence
+        // of a reordered accumulation. Rejecting it would throw away correct
+        // plans, which is the symmetric error to accepting a broken one.
+        let mut call = 0;
+        let mut probe = || {
+            call += 1;
+            if call == 1 {
+                fingerprint(&[1.0000001, 2.0, 3.0, 4.0])
+            } else {
+                fingerprint(&[1.0, 2.0, 3.0, 4.0])
+            }
+        };
+        let outcome = verify_settled_choice(&mut probe);
+
+        assert!(
+            matches!(
+                outcome,
+                VerificationOutcome::Accepted(EquivalenceVerdict::WithinRounding { .. })
+            ),
+            "got {outcome:?}"
+        );
+        assert_eq!(status(), Some(PlannerStatus::Settled));
+    }
+
+    #[test]
+    fn a_single_flipped_prediction_rejects_the_winner_and_falls_back() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        install_for_test(planner_settled_on(1));
+
+        // The magnitudes barely move — a tolerance-only check waves this
+        // through. The argmax of the second row flips, which is the
+        // application-visible answer changing, and that is the hard gate.
+        let mut call = 0;
+        let mut probe = || {
+            call += 1;
+            if call == 1 {
+                fingerprint(&[1.0, 2.0, 3.0001, 3.0000])
+            } else {
+                fingerprint(&[1.0, 2.0, 3.0000, 3.0001])
+            }
+        };
+        let outcome = verify_settled_choice(&mut probe);
+
+        assert!(
+            matches!(outcome, VerificationOutcome::Rejected(_)),
+            "a plan that changes the answer must be rejected, got {outcome:?}"
+        );
+        assert_eq!(
+            status(),
+            Some(PlannerStatus::FellBack),
+            "rejection is permanent, not a warning"
+        );
+        let described = describe_choice().unwrap();
+        assert!(
+            described.contains("rejected") && described.contains("predictions changed"),
+            "the reason must name what differed: {described}"
+        );
+    }
+
+    #[test]
+    fn a_non_finite_output_is_rejected_as_broken() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        install_for_test(planner_settled_on(1));
+
+        let mut call = 0;
+        let mut probe = || {
+            call += 1;
+            if call == 1 {
+                fingerprint(&[1.0, f32::NAN, 3.0, 4.0])
+            } else {
+                fingerprint(&[1.0, 2.0, 3.0, 4.0])
+            }
+        };
+        let outcome = verify_settled_choice(&mut probe);
+
+        assert!(
+            matches!(
+                outcome,
+                VerificationOutcome::Rejected(EquivalenceVerdict::Broken(_))
+            ),
+            "got {outcome:?}"
+        );
+        assert_eq!(status(), Some(PlannerStatus::FellBack));
+    }
+
+    #[test]
+    fn a_verdict_is_not_sought_twice_for_one_settle() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        install_for_test(planner_settled_on(1));
+
+        assert!(settled_choice_needs_verification());
+
+        // A `Cell` rather than a plain counter: the closure holds a mutable
+        // borrow for as long as it is callable, and the count has to be
+        // readable between the two calls.
+        let calls = std::cell::Cell::new(0);
+        let mut probe = || {
+            calls.set(calls.get() + 1);
+            fingerprint(&[1.0, 2.0, 3.0, 4.0])
+        };
+        verify_settled_choice(&mut probe);
+        assert_eq!(
+            calls.get(),
+            2,
+            "one probe under the winner, one under the reference"
+        );
+
+        assert!(
+            !settled_choice_needs_verification(),
+            "a judged choice must not be re-probed every step"
+        );
+        assert_eq!(
+            verify_settled_choice(&mut probe),
+            VerificationOutcome::NothingToVerify
+        );
+        assert_eq!(calls.get(), 2, "the second call must not have probed at all");
+    }
+
+    #[test]
+    fn a_vacuous_choice_is_never_probed() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        install_for_test(planner_settled_on(0));
+
+        let mut calls = 0;
+        let mut probe = || {
+            calls += 1;
+            fingerprint(&[1.0, 2.0, 3.0, 4.0])
+        };
+
+        assert!(!settled_choice_needs_verification());
+        assert_eq!(
+            verify_settled_choice(&mut probe),
+            VerificationOutcome::NothingToVerify
+        );
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn an_unsettled_planner_is_never_probed() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut planner = planner_settled_on(1);
+        planner.status = PlannerStatus::Sampling;
+        install_for_test(planner);
+
+        let mut calls = 0;
+        let mut probe = || {
+            calls += 1;
+            fingerprint(&[1.0, 2.0, 3.0, 4.0])
+        };
+
+        assert!(!settled_choice_needs_verification());
+        assert_eq!(
+            verify_settled_choice(&mut probe),
+            VerificationOutcome::NothingToVerify
+        );
+        assert_eq!(calls, 0, "mid-selection there is no choice to verify yet");
+    }
+
+    #[test]
+    fn the_planner_is_reopened_after_an_episode_whatever_the_verdict() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        for flip in [false, true] {
+            install_for_test(planner_settled_on(1));
+            let mut call = 0;
+            let mut probe = || {
+                call += 1;
+                if flip && call == 1 {
+                    fingerprint(&[1.0, 2.0, 3.0001, 3.0000])
+                } else {
+                    fingerprint(&[1.0, 2.0, 3.0000, 3.0001])
+                }
+            };
+            verify_settled_choice(&mut probe);
+
+            // Leaving `verifying` set would silently kill the planner for the
+            // rest of the process: it would keep reporting a settled choice
+            // while ignoring every execution that followed.
+            let (verifying, clock) =
+                with_planner(|p| (p.verifying, p.last_fired.is_some())).unwrap();
+            assert!(!verifying, "flip={flip}");
+            assert!(!clock, "the interval clock must not carry the probe's pause");
+        }
+    }
 }
