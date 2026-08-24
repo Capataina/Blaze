@@ -14,12 +14,19 @@
 //! views, and the viewer can tie them together.
 
 use crate::design_tokens::{BLAZE, DIM, FLAME_1, HAIRLINE_BRIGHT, MUTED, STOCK_A, mono};
-use crate::draw_chart_primitives::{dashed_polyline, map_range, nice_tick_step};
+use crate::draw_chart_primitives::{dashed_polyline, draw_hover_readout, map_range, nice_tick_step};
 use crate::draw_letter_spaced_label::{draw_letter_spaced_text, em_spacing};
 use crate::simulate_race_from_measured_rates::RaceModel;
 use egui::{Align2, Painter, Pos2, Rect, Stroke};
 
-pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64, horizon: f64) {
+pub fn draw(
+    painter: &Painter,
+    area: Rect,
+    model: &RaceModel,
+    step: f64,
+    horizon: f64,
+    hover: Option<Pos2>,
+) {
     let plot = Rect::from_min_max(
         Pos2::new(area.left() + 46.0, area.top() + 14.0),
         Pos2::new(area.right() - 12.0, area.bottom() - 4.0),
@@ -158,6 +165,34 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64, horizon
     {
         let x = to_x(n);
         crate::draw_cumulative_race_chart::draw_diamond(painter, Pos2::new(x, zero_y), 4.0, FLAME_1);
+    }
+
+    // What Blaze is worth at the hovered step, exact, and said in words as well as a
+    // number: the sign is the whole point of this chart and a bare "-0.42 s" is easy to
+    // read the wrong way round.
+    if let Some(pointer) = hover.filter(|p| plot.contains(*p)) {
+        // Rounded once and used for both the header and the values, so the step named
+        // and the figure printed describe the same step.
+        let hovered_step = map_range(
+            pointer.x as f64,
+            (plot.left() as f64, plot.right() as f64),
+            (0.0, horizon as f32),
+        )
+        .max(0.0)
+        .round() as f64;
+        let advantage = model.advantage_seconds(hovered_step);
+        let (colour, wording) = if advantage >= 0.0 {
+            (BLAZE, "ahead")
+        } else {
+            (STOCK_A, "still repaying")
+        };
+        draw_hover_readout(
+            painter,
+            plot,
+            pointer.x,
+            &format!("step {}", hovered_step.max(0.0).round() as u64),
+            &[(colour, format!("{:+.2} s  {wording}", advantage))],
+        );
     }
 }
 

@@ -41,7 +41,8 @@
 
 use crate::design_tokens::{BLAZE, DIM, FLAME_1, MUTED, STOCK_A, STOCK_B, TEXT, mono};
 use crate::draw_chart_primitives::{
-    dashed_polyline, draw_axis_frame, draw_x_tick, draw_y_tick, map_range, nice_tick_step,
+    dashed_polyline, draw_axis_frame, draw_hover_readout, draw_x_tick, draw_y_tick, map_range,
+    nice_tick_step,
 };
 use crate::sample_step_time_noise::per_step_noise;
 use crate::simulate_race_from_measured_rates::{Arm, RaceModel};
@@ -65,7 +66,13 @@ pub fn forecast_horizon(model: &RaceModel, step: f64) -> f64 {
     (step * 1.25).max(crossover * 1.2).max(600.0)
 }
 
-pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64) {
+pub fn draw(
+    painter: &Painter,
+    area: Rect,
+    model: &RaceModel,
+    step: f64,
+    hover: Option<Pos2>,
+) {
     // Room on the left for second labels and below for step labels.
     let plot = Rect::from_min_max(
         Pos2::new(area.left() + 46.0, area.top() + 8.0),
@@ -174,13 +181,45 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64) {
         }
     }
 
-    painter.text(
-        plot.left_top() + Vec2::new(2.0, -2.0),
-        Align2::LEFT_BOTTOM,
-        "seconds of training spent",
-        mono(9.5),
-        DIM,
-    );
+    // Hovering reads the exact model at the hovered step, never the drawn line: the
+    // decoration exists to make the shape honest, and a number a viewer could quote is
+    // the one place it must not reach.
+    if let Some(pointer) = hover.filter(|p| plot.contains(*p)) {
+        // Rounded once, here, and used for both the header and the values. A step is a
+        // whole number of training steps, and reading the rows at the fractional step
+        // under the cursor while the header names the rounded one prints a figure that
+        // belongs to neither.
+        let hovered_step = map_range(
+            pointer.x as f64,
+            (plot.left() as f64, plot.right() as f64),
+            (0.0, horizon as f32),
+        )
+        .max(0.0)
+        .round() as f64;
+        let rows: Vec<(egui::Color32, String)> = Arm::ALL
+            .iter()
+            .map(|arm| {
+                (
+                    arm_colour(*arm),
+                    format!("{:>7.2} s  {}", model.cumulative_seconds(*arm, hovered_step), arm.key()),
+                )
+            })
+            .collect();
+        draw_hover_readout(
+            painter,
+            plot,
+            pointer.x,
+            &format!("step {}", hovered_step.max(0.0).round() as u64),
+            &rows,
+        );
+    }
+
+    // The y axis used to carry a "seconds of training spent" caption here. It was
+    // drawn hard against the plot's top-left corner, where it crowds the topmost
+    // gridline and its own first tick label, and it said nothing the chart was not
+    // already saying twice: the card header reads CUMULATIVE TRAINING TIME and every y
+    // tick is written with its unit ("0 s", "20 s", "40 s"). Removed rather than
+    // relocated, because the honest fix for a redundant label is not a better position.
     painter.text(
         plot.right_bottom() + Vec2::new(0.0, 16.0),
         Align2::RIGHT_TOP,
@@ -500,11 +539,11 @@ mod tests {
 
             for i in 0..3 {
                 for j in (i + 1)..3 {
-                    for k in 0..n {
+                    for (k, (a, b)) in lines[i].iter().zip(&lines[j]).enumerate() {
                         let s = 1500.0 * k as f64 / n as f64;
                         let honest_gap = to_y(m.noisy_cumulative_seconds(Arm::ALL[i], s))
                             - to_y(m.noisy_cumulative_seconds(Arm::ALL[j], s));
-                        let drawn_gap = lines[i][k].y - lines[j][k].y;
+                        let drawn_gap = a.y - b.y;
                         assert!(
                             (honest_gap - drawn_gap).abs()
                                 <= 2.0 * DIFFERENTIAL_JITTER_POINTS + 0.01,

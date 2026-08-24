@@ -401,8 +401,31 @@ fn draw_arm_columns(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f3
         ui.spacing_mut().item_spacing.x = 0.0;
         for (i, arm) in Arm::ALL.into_iter().enumerate() {
             let is_leader = leader == Some(arm);
-            let frame = if is_leader { card_warm(0.75) } else { card() };
             let width = widths[i];
+            // Hovering warms a column's border toward Blaze and eases back out when the
+            // pointer leaves, rather than snapping. The leader already sits at 0.75, so
+            // hover takes it the rest of the way instead of doing nothing visible on
+            // the one column a viewer is most likely to point at.
+            //
+            // The hovered state is read from the *previous* frame's rectangle, because
+            // the frame has to be chosen before its contents are laid out and the
+            // response does not exist until afterwards. That is one frame of latency on
+            // a 0.18s ease, which is not perceptible.
+            let hover_id = ui.id().with(("column_hover", arm.key()));
+            let previous: Option<Rect> = ui.ctx().memory(|m| m.data.get_temp(hover_id));
+            let pointer = ui.ctx().pointer_hover_pos();
+            let hovered = matches!((previous, pointer), (Some(r), Some(p)) if r.contains(p));
+            let warmth = ui.ctx().animate_value_with_time(
+                hover_id.with("warmth"),
+                match (is_leader, hovered) {
+                    (true, true) => 1.0,
+                    (true, false) => 0.75,
+                    (false, true) => 0.45,
+                    (false, false) => 0.0,
+                },
+                0.18,
+            );
+            let frame = if warmth > 0.001 { card_warm(warmth) } else { card() };
             // `allocate_ui_with_layout` rather than `scope`: a scope inherits the
             // surrounding horizontal layout, so every widget in the column would be
             // placed beside the last one instead of beneath it.
@@ -416,7 +439,7 @@ fn draw_arm_columns(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f3
                     // caption is wanted.
                     ui.spacing_mut().item_spacing = inherited_spacing;
                     ui.set_width(width);
-                    frame.show(ui, |ui| {
+                    let shown = frame.show(ui, |ui| {
                         // Floored at zero rather than assumed positive: the offscreen
                         // instrument's own smoke test renders this page at 320x240,
                         // where three columns leave less width than one card's padding,
@@ -426,6 +449,9 @@ fn draw_arm_columns(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f3
                         ui.set_min_height(COLUMN_HEIGHT - 28.0);
                         draw_one_column(ui, state, arm, is_leader, inner, log_height);
                     });
+                    // Recorded for the next frame's hover test, above.
+                    ui.ctx()
+                        .memory_mut(|m| m.data.insert_temp(hover_id, shown.response.rect));
                 },
             );
             if i < Arm::ALL.len() - 1 {
@@ -471,14 +497,46 @@ fn draw_one_column(
     );
 
     ui.add_space(6.0);
+    // The clock and its caption share one row, and the caption is the elastic half.
+    //
+    // **Its width has to be given rather than queried.** Inside a horizontal layout
+    // `available_width` reports the parent's remaining space, which is effectively
+    // unbounded, so a caption too long for the column does not wrap or truncate - it
+    // simply paints past the card and, at 1080 with the rail open, past the window.
+    // "sampling · 44.6 ms/step avg" is exactly that long. Bounding it against the width
+    // the clock actually consumed lets it truncate, which is the correct failure at the
+    // app's floor size.
+    let clock = format!("{:.2} s", model.cumulative_seconds(arm, step));
+    let clock_width = text_width(ui, &clock, display(27.0));
+    let caption_width = (inner - clock_width - 8.0).max(0.0);
     ui.horizontal(|ui| {
+        // Zeroed so the row costs exactly `clock + 8 + caption`. Left at its default,
+        // egui inserts 8pt around each of the three items and the row runs 16pt wider
+        // than the width the caption was sized against, which is enough to push the
+        // card back over the window edge - the same defect this page was just fixed
+        // for, arriving through a different row.
+        ui.spacing_mut().item_spacing.x = 0.0;
         ui.label(
-            egui::RichText::new(format!("{:.2} s", model.cumulative_seconds(arm, step)))
+            egui::RichText::new(&clock)
                 .font(display(27.0))
                 .color(if is_leader { FLAME_1 } else { TEXT }),
         );
         ui.add_space(8.0);
-        ui.label(egui::RichText::new(rate_caption(model, arm, step)).font(mono(11.5)).color(MUTED));
+        ui.allocate_ui_with_layout(
+            Vec2::new(caption_width, 0.0),
+            Layout::top_down(Align::LEFT),
+            |ui| {
+                ui.set_width(caption_width);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(rate_caption(model, arm, step))
+                            .font(mono(11.5))
+                            .color(MUTED),
+                    )
+                    .truncate(),
+                );
+            },
+        );
     });
 
     ui.add_space(6.0);
@@ -567,8 +625,7 @@ fn announced_cuts_at(model: &RaceModel, step: f64) -> Option<Vec<usize>> {
     let latest = model
         .events()
         .iter()
-        .filter(|e| e.kind == PlannerEventKind::CandidateSwitch && (e.step as f64) <= step)
-        .next_back()?;
+        .rfind(|e| e.kind == PlannerEventKind::CandidateSwitch && (e.step as f64) <= step)?;
     let inside = latest.text.split_once('[')?.1.split_once(']')?.0;
     if inside.trim() == "full" {
         return Some(Vec::new());
@@ -667,7 +724,23 @@ fn draw_plan_strip(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) 
         })
         .collect();
 
-    let total_gap: f32 = (1..ops).map(|b| WELD_GAP + (CUT_GAP - WELD_GAP) * openness[b]).sum();
+    // **The gaps give way before the blocks do.** A cut gap is 11pt at the mock's own
+    // width, and nine of them is 88pt - more than the whole strip once the rail is
+    // expanded in a 1080pt window. Held at their nominal size the gaps ate the entire
+    // budget, the blocks collapsed to 1pt slivers and the strip ran on under its own
+    // label. Scaling them down keeps the partition readable at any width: what a viewer
+    // needs is to see *where* the plan cuts, and a 4pt gap says that as clearly as an
+    // 11pt one, while a 1pt block says nothing at all.
+    const MIN_BLOCK: f32 = 3.0;
+    let nominal_gap: f32 = (1..ops).map(|b| WELD_GAP + (CUT_GAP - WELD_GAP) * openness[b]).sum();
+    let room_for_gaps = (strip_width - ops as f32 * MIN_BLOCK).max(0.0);
+    let gap_scale = if nominal_gap > room_for_gaps && nominal_gap > 0.0 {
+        room_for_gaps / nominal_gap
+    } else {
+        1.0
+    };
+    let gap_at = |b: usize| (WELD_GAP + (CUT_GAP - WELD_GAP) * openness[b]) * gap_scale;
+    let total_gap: f32 = (1..ops).map(gap_at).sum();
     let per_op = ((strip_width - total_gap) / ops as f32).max(1.0);
 
     // The no-fusion arm draws its blocks cold. In the mockup every plan block is a
@@ -708,7 +781,7 @@ fn draw_plan_strip(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) 
         painter.rect(block, corners, fill, Stroke::new(1.0, stroke_colour), StrokeKind::Inside);
         x += per_op;
         if op + 1 < ops {
-            x += WELD_GAP + (CUT_GAP - WELD_GAP) * openness[op + 1];
+            x += gap_at(op + 1);
         }
     }
 
@@ -852,6 +925,7 @@ fn draw_charts_and_controls(
             main_response.rect,
             &state.model,
             state.step,
+            main_response.hover_pos(),
         );
 
         let horizon = forecast_horizon(&state.model, state.step);
@@ -866,6 +940,7 @@ fn draw_charts_and_controls(
                 &state.model,
                 state.step,
                 horizon,
+                latency_response.hover_pos(),
             );
         }
 
@@ -879,6 +954,7 @@ fn draw_charts_and_controls(
                 &state.model,
                 state.step,
                 horizon,
+                adv_response.hover_pos(),
             );
         }
     });
@@ -1064,6 +1140,69 @@ mod tests {
         }
     }
 
+    /// Hover is invisible to an ordinary snapshot, so it needs the pointer-holding
+    /// variant or it goes unverified entirely. Held over the cumulative chart, the
+    /// readout must name the step and all three arms.
+    ///
+    /// **And it must quote the exact model rather than the drawn line.** The lines are
+    /// deliberately displaced to read like real training, and a readout is precisely
+    /// what a viewer would quote back, so this checks the figure against
+    /// `cumulative_seconds` at the hovered step rather than merely checking that some
+    /// number appeared.
+    #[test]
+    fn hovering_the_cumulative_chart_reveals_the_exact_value_under_the_pointer() {
+        use crate::inspect_layout_geometry::{snapshot, snapshot_hovering};
+        let size = Vec2::new(1440.0, 920.0);
+
+        let plain = snapshot("lane", size, 4, false);
+        assert!(
+            plain.find("step 1").is_none() && plain.find(" s  blaze").is_none(),
+            "the lane drew its hover readout with no pointer over it"
+        );
+
+        let hovered = snapshot_hovering("lane", size, 4, Pos2::new(600.0, 570.0));
+        for required in ["step ", " s  blaze", " s  stock_full", " s  stock_none"] {
+            assert!(
+                hovered.find(required).is_some(),
+                "hovering the cumulative chart revealed no {required:?}; the strings it \
+                 did draw near the pointer were {:?}",
+                hovered
+                    .texts
+                    .iter()
+                    .map(|t| t.text.as_str())
+                    .filter(|t| t.contains(" s  ") || t.starts_with("step "))
+                    .take(8)
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        // The step named in the readout, and the seconds beside each arm, have to be
+        // the model's own numbers. Recomputing them here from the same model is what
+        // makes this a check on the honesty invariant rather than on the pixels.
+        let step_text = hovered
+            .texts
+            .iter()
+            .find(|t| t.text.starts_with("step "))
+            .expect("a step header")
+            .text
+            .clone();
+        let hovered_step: f64 = step_text
+            .trim_start_matches("step ")
+            .trim()
+            .parse()
+            .expect("the header names a step number");
+        let s = state("attention");
+        for arm in Arm::ALL {
+            let exact = format!("{:>7.2} s  {}", s.model.cumulative_seconds(arm, hovered_step), arm.key());
+            assert!(
+                hovered.find(exact.trim()).is_some(),
+                "the readout did not quote the exact model for {}: expected {exact:?} at \
+                 step {hovered_step}",
+                arm.key()
+            );
+        }
+    }
+
     /// The recorded disagreement this replaced: the strip cycled a hardcoded array on a
     /// 40-step timer while the log announced cut sets from the model's timeline, so the
     /// two could show different plans at the same moment. Asserted directly - whatever
@@ -1087,8 +1226,7 @@ mod tests {
                 .model
                 .events()
                 .iter()
-                .filter(|e| e.kind == PlannerEventKind::CandidateSwitch && e.step <= step)
-                .next_back();
+                .rfind(|e| e.kind == PlannerEventKind::CandidateSwitch && e.step <= step);
             if let Some(event) = announced {
                 let inside = event.text.split_once('[').unwrap().1.split_once(']').unwrap().0;
                 let expected: Vec<usize> = if inside.trim() == "full" {
@@ -1106,6 +1244,51 @@ mod tests {
             }
         }
         assert!(checked > 0, "no sampling step was actually compared, so this proved nothing");
+    }
+
+    /// The strip must fit inside the width it was given, at every window size, or it
+    /// runs on under its own label.
+    ///
+    /// The failure this pins was visible at 1080x720 with the rail open: nine cut gaps
+    /// at their nominal 11pt come to 88pt, which is more than the whole strip once the
+    /// rail is expanded, so the blocks collapsed to 1pt and the row overran. The
+    /// arithmetic is reproduced here rather than driven through the widget tree,
+    /// because what needs pinning is the apportionment rather than the painting.
+    #[test]
+    fn the_plan_strip_fits_its_own_width_at_every_size_a_column_can_be() {
+        const CUT_GAP: f32 = 11.0;
+        const WELD_GAP: f32 = 1.0;
+        const MIN_BLOCK: f32 = 3.0;
+
+        for ops in [2usize, 5, 9, 14, 30] {
+            for strip_width in [18.0f32, 40.0, 80.0, 160.0, 320.0, 640.0] {
+                // The worst case for width is every boundary fully cut.
+                let nominal_gap: f32 = (1..ops).map(|_| CUT_GAP).sum();
+                let room = (strip_width - ops as f32 * MIN_BLOCK).max(0.0);
+                let scale = if nominal_gap > room && nominal_gap > 0.0 {
+                    room / nominal_gap
+                } else {
+                    1.0
+                };
+                let total_gap = nominal_gap * scale;
+                let per_op = ((strip_width - total_gap) / ops as f32).max(1.0);
+                let drawn = per_op * ops as f32 + total_gap;
+
+                assert!(
+                    drawn <= strip_width.max(ops as f32) + 0.01,
+                    "{ops} ops in {strip_width}pt drew {drawn}pt, overrunning the strip"
+                );
+                // And the blocks must stay visible rather than being squeezed away, so
+                // long as the strip has room for them at all.
+                if strip_width >= ops as f32 * (MIN_BLOCK + WELD_GAP) {
+                    assert!(
+                        per_op >= MIN_BLOCK - 0.01,
+                        "{ops} ops in {strip_width}pt left {per_op}pt blocks, which is not a \
+                         partition anyone can read"
+                    );
+                }
+            }
+        }
     }
 
     /// Every arm's strip has to describe a real partition of the operation list, at

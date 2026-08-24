@@ -2,8 +2,87 @@
 //! tick spacing. Kept here rather than duplicated so the charts cannot drift apart
 //! visually, and so a later page can draw a third chart that already matches.
 
-use crate::design_tokens::{DIM, HAIRLINE, mono};
-use egui::{Align2, Color32, Painter, Pos2, Rect, Stroke};
+use crate::design_tokens::{
+    DIM, HAIRLINE, HAIRLINE_BRIGHT, MUTED, PANEL2, TEXT, mono,
+};
+use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+
+/// The vertical rule and value panel a chart shows under the pointer.
+///
+/// **Every figure passed in here is the exact model, never a drawn value.** The charts
+/// decorate their lines to read like real training, and a readout is precisely the
+/// thing a viewer would quote back, so it has to agree with the clocks rather than with
+/// the wobble. That split is the crate's standing invariant and this is the widget most
+/// able to break it.
+///
+/// The panel flips to the other side of the rule near the plot's right edge, and is
+/// clamped vertically, so it is never drawn off its own chart.
+pub fn draw_hover_readout(
+    painter: &Painter,
+    plot: Rect,
+    x: f32,
+    header: &str,
+    rows: &[(Color32, String)],
+) {
+    if !plot.x_range().contains(x) {
+        return;
+    }
+    painter.line_segment(
+        [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
+        Stroke::new(1.0, HAIRLINE_BRIGHT),
+    );
+
+    let font = mono(9.5);
+    let row_height = painter.fonts_mut(|f| f.row_height(&font));
+    let widest = rows
+        .iter()
+        .map(|(_, text)| text.len())
+        .chain(std::iter::once(header.len()))
+        .max()
+        .unwrap_or(0);
+    // Monospace, so a character count is a faithful width estimate and no galley has to
+    // be laid out twice.
+    let char_width = painter.fonts_mut(|f| f.glyph_width(&font, '0'));
+    let panel_width = widest as f32 * char_width + 18.0;
+    let panel_height = row_height * (rows.len() + 1) as f32 + 10.0;
+
+    let left = if x + 10.0 + panel_width <= plot.right() {
+        x + 10.0
+    } else {
+        x - 10.0 - panel_width
+    };
+    let top = (plot.top() + 6.0).min(plot.bottom() - panel_height);
+    let panel = Rect::from_min_size(Pos2::new(left, top), Vec2::new(panel_width, panel_height));
+
+    painter.rect(
+        panel,
+        CornerRadius::same(5),
+        PANEL2,
+        Stroke::new(1.0, HAIRLINE),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        panel.left_top() + Vec2::new(9.0, 5.0),
+        Align2::LEFT_TOP,
+        header,
+        font.clone(),
+        MUTED,
+    );
+    for (i, (colour, text)) in rows.iter().enumerate() {
+        let y = panel.top() + 5.0 + row_height * (i + 1) as f32;
+        painter.line_segment(
+            [Pos2::new(panel.left() + 9.0, y + row_height * 0.5), Pos2::new(panel.left() + 17.0, y + row_height * 0.5)],
+            Stroke::new(2.0, *colour),
+        );
+        painter.text(
+            Pos2::new(panel.left() + 21.0, y),
+            Align2::LEFT_TOP,
+            text,
+            font.clone(),
+            TEXT,
+        );
+    }
+}
 
 /// Maps a value range onto a pixel range. Degenerate ranges collapse to the middle
 /// of the target rather than dividing by zero, which happens on the first frame of

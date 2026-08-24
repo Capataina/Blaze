@@ -21,13 +21,20 @@
 //! change of slope. Here it is a step.
 
 use crate::design_tokens::{DIM, MUTED, mono};
-use crate::draw_chart_primitives::map_range;
+use crate::draw_chart_primitives::{draw_hover_readout, map_range};
 use crate::draw_cumulative_race_chart::arm_colour;
 use crate::draw_letter_spaced_label::{draw_letter_spaced_text, em_spacing};
 use crate::simulate_race_from_measured_rates::{Arm, RaceModel};
 use egui::{Align2, Painter, Pos2, Rect, Stroke};
 
-pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64, horizon: f64) {
+pub fn draw(
+    painter: &Painter,
+    area: Rect,
+    model: &RaceModel,
+    step: f64,
+    horizon: f64,
+    hover: Option<Pos2>,
+) {
     let plot = Rect::from_min_max(
         Pos2::new(area.left() + 46.0, area.top() + 13.0),
         Pos2::new(area.right() - 12.0, area.bottom() - 2.0),
@@ -112,6 +119,37 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64, horizon
             points,
             Stroke::new(width, arm_colour(arm).gamma_multiply(0.85)),
         ));
+    }
+
+    // The exact rate each arm is running at the hovered step, which on the adaptive arm
+    // is the sampling average before the commit and the settled rate after it. The
+    // drawn band wobbles inside its measured spread; the readout does not.
+    if let Some(pointer) = hover.filter(|p| plot.contains(*p)) {
+        // Rounded once and used for both the header and the values, so the step named
+        // and the figure printed describe the same step.
+        let hovered_step = map_range(
+            pointer.x as f64,
+            (plot.left() as f64, plot.right() as f64),
+            (0.0, horizon as f32),
+        )
+        .max(0.0)
+        .round() as f64;
+        let rows: Vec<(egui::Color32, String)> = Arm::ALL
+            .iter()
+            .map(|arm| {
+                (
+                    arm_colour(*arm),
+                    format!("{:>6.1} ms  {}", model.step_ms(*arm, hovered_step), arm.key()),
+                )
+            })
+            .collect();
+        draw_hover_readout(
+            painter,
+            plot,
+            pointer.x,
+            &format!("step {}", hovered_step.max(0.0).round() as u64),
+            &rows,
+        );
     }
 }
 
