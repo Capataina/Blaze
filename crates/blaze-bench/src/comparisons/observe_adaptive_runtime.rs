@@ -24,6 +24,15 @@ use crate::render_terminal_output as ui;
 use burn::prelude::*;
 use std::time::Instant;
 
+/// Forward passes per step.
+///
+/// Must equal `blaze-baseline`'s `PASSES_PER_ITERATION` and the runner's
+/// `PASSES_PER_ITERATION`. They cannot share a constant — the baseline is a
+/// separate crate outside the workspace, compiled against a different Burn —
+/// so this is enforced by the assertion in the head-to-head script and by
+/// checking that per-step times land in the same order of magnitude.
+const PASSES_PER_STEP: usize = 5;
+
 /// Run a plain loop with the planner engaged, and report what it did.
 pub fn run(architecture: Architecture, config: &WorkloadConfig, steps: usize, device: &Device) {
     ui::section("Adaptive runtime — the planner on a loop it does not control");
@@ -54,7 +63,15 @@ pub fn run(architecture: Architecture, config: &WorkloadConfig, steps: usize, de
     let mut last_status = None;
 
     for step in 0..steps {
-        workload.forward();
+        // MUST match the stock arm's passes per step. The two arms are separate
+        // binaries with no shared constant, so nothing catches a divergence at
+        // compile time — and a divergence here does not look like an error, it
+        // looks like a spectacular result. Measured before this was fixed: the
+        // stock arm ran five passes per step against this loop's one, and
+        // branch 2 reported Blaze winning by 77%, which is roughly 1 − 1/5.
+        for _ in 0..PASSES_PER_STEP {
+            workload.forward();
+        }
         device.flush();
         if device.sync().is_err() {
             ui::fail("device sync failed mid-loop — stopping");
@@ -95,4 +112,15 @@ pub fn run(architecture: Architecture, config: &WorkloadConfig, steps: usize, de
 
     // The loop finishing at all is the headline result here, not the timing.
     ui::ok("Loop completed without the planner breaking it.");
+
+    // Machine-readable total, for the head-to-head against stock Burn. This is
+    // wall-clock for the whole loop *including* everything selection cost —
+    // discovery, sampling under suboptimal candidates, the switches themselves.
+    // Reporting only the settled steady-state rate would be the flattering
+    // number rather than the true one.
+    println!(
+        "TOTAL build=blaze arch={} steps={steps} elapsed_s={:.4}",
+        architecture.name(),
+        elapsed.as_secs_f64()
+    );
 }

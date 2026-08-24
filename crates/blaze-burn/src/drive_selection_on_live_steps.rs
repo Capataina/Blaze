@@ -58,25 +58,34 @@ use burn_fusion::blaze_plan_control as control;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Executions each candidate gets before moving to the next.
+/// Synchronisations — effectively training steps — each candidate gets before
+/// moving to the next.
 ///
-/// Small on purpose. These are real steps, so a large value is not "more
-/// thorough", it is a longer stretch spent running a plan already suspected to
-/// be worse. Several short passes over the candidate list beat one long pass
-/// for the same reason interleaving beats blocking: thermal drift is spread
-/// rather than concentrated.
-const EXECUTIONS_PER_CANDIDATE: u64 = 12;
+/// The unit here has been wrong twice and is worth stating precisely. The hook
+/// fires at `sync`, and virtually every training loop synchronises once per
+/// step, so **this counts steps**. Earlier versions counted dispatched
+/// strategies, where a four-block attention step dispatches around seventy, and
+/// a value of 12 measured each candidate over a sixth of one step.
+///
+/// Ten steps per candidate keeps selection short — 33 candidates over three
+/// passes is around a thousand steps — while giving each one a sample the same
+/// size the bench uses. The trade is real and not hidden: a longer window
+/// measures better and spends longer running plans already suspected to be
+/// worse. It is acceptable only because these are real steps doing real work,
+/// so the cost is the *penalty* of a suboptimal plan rather than the whole
+/// duration.
+const EXECUTIONS_PER_CANDIDATE: u64 = 10;
 
 /// Passes over the candidate list before settling.
 const SAMPLING_PASSES: u32 = 3;
 
-/// Executions to discard after switching candidate.
+/// Dispatched strategies to discard after switching candidate.
 ///
 /// A plan switch invalidates the cache and forces a re-exploration, so the
 /// first executions afterwards pay for that exploration rather than for the
 /// plan. Attributing them to the candidate would systematically penalise
 /// whichever plan was measured first.
-const SETTLE_AFTER_SWITCH: u64 = 3;
+const SETTLE_AFTER_SWITCH: u64 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlannerStatus {
@@ -266,7 +275,30 @@ impl AdaptivePlanner {
             self.fall_back("baseline collected no samples");
             return;
         }
-        let baseline_ms = baseline.median_ms();
+
+        // Mean time per dispatch, not the median.
+        //
+        // The bench uses a median, and correctly: it times a controlled unit
+        // and a median is the right defence against a thermal spike. Here the
+        // samples are intervals between individual dispatches, and a median of
+        // those measures *typical dispatch latency* — which is dominated by the
+        // many cheap dispatches and barely moves when total throughput changes
+        // by a few percent. Measured: with a median the planner could not see
+        // the 4.22% difference on attention that the bench resolves at 5.3×
+        // signal-to-noise.
+        //
+        // Total time divided by dispatch count is what actually reflects the
+        // quantity being optimised. It is more exposed to outliers, which is
+        // why the sampling window is several whole steps wide and spread across
+        // rotated passes.
+        let mean_ms = |s: &TimingSamples| -> f64 {
+            if s.is_empty() {
+                return f64::NAN;
+            }
+            s.durations.iter().map(|d| d.as_secs_f64() * 1e3).sum::<f64>() / s.len() as f64
+        };
+
+        let baseline_ms = mean_ms(baseline);
         let baseline_band = baseline.robust_band_pct();
 
         let mut best: Option<(usize, f64)> = None;
@@ -274,16 +306,22 @@ impl AdaptivePlanner {
             if i == baseline_index || s.is_empty() {
                 continue;
             }
-            let median = s.median_ms();
+            let mean = mean_ms(s);
+            if !mean.is_finite() || baseline_ms <= 0.0 {
+                continue;
+            }
+            // The band still comes from the robust percentile spread, because
+            // it is a measure of *dispersion* and the mean is only being used
+            // as the central estimate.
             let band = s.robust_band_pct().max(baseline_band);
-            let delta = (median - baseline_ms) / baseline_ms * 100.0;
+            let delta = (mean - baseline_ms) / baseline_ms * 100.0;
             // Must beat the baseline by more than the noise. Anything inside
             // the band is unmeasured, not a tie, and three wins at 1.8%, 1.6%
             // and 1.2% in this project's history evaporated on reproduction.
             if delta < -band {
                 match best {
-                    Some((_, best_ms)) if best_ms <= median => {}
-                    _ => best = Some((i, median)),
+                    Some((_, best_ms)) if best_ms <= mean => {}
+                    _ => best = Some((i, mean)),
                 }
             }
         }
@@ -292,13 +330,11 @@ impl AdaptivePlanner {
         self.winner = Some(chosen);
         self.apply(chosen);
         self.status = PlannerStatus::Settled;
-        // Counted in *dispatched strategies*, not training steps. One step of a
-        // four-block attention stack dispatches on the order of seventy, so a
-        // value chosen as if it meant steps re-checks roughly thirty times too
-        // often — measured: a 2,000 threshold re-opened selection every 29
-        // steps of a 300-step loop. The name of the unit is the trap; the
-        // planner cannot see steps, only dispatches.
-        self.drift = DriftTracker::new(200_000);
+        // Counted in synchronisations, which is effectively training steps now
+        // that the hook fires at `sync`. Five thousand steps between re-checks
+        // is frequent enough to catch genuine drift and rare enough that a
+        // stable workload converges towards paying nothing.
+        self.drift = DriftTracker::new(5_000);
     }
 
     /// What was chosen, for logging.

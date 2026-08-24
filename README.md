@@ -143,6 +143,68 @@ if let Some(choice) = blaze_burn::drive_selection_on_live_steps::describe_choice
 
 ---
 
+## When Blaze is the better choice — and when it is not
+
+The instinctive question is *"is the selection overhead worth it?"*, and it is the wrong question. The right one is *"is adaptive better than what I would otherwise have done?"* — because the alternative is never free. It is a person deciding, or guessing, or running the experiment themselves.
+
+Every scenario below, with the honest cases last.
+
+### Long training — the overhead rounds to zero
+
+The scenario the project is really for. Selection is paid **once**; the saving is paid on **every step afterwards**.
+
+```
+stock, whichever setting you guessed        8 h 00 min
+adaptive: 15 min selecting, then faster     6 h 15 min
+                                            ─────────
+saved                                       1 h 45 min
+```
+
+At eight hours, even a 1% improvement is worth several minutes, and no plausible selection cost competes with that. There is no length of training at which a one-off cost beats a per-step saving — there is only a length below which it has not yet been repaid, and it is short.
+
+### You do not know which setting is right — and finding out costs a full run
+
+This is the case people underrate, and it is the strongest argument.
+
+Stock Burn gives you full fusion or none. To *know* which is better for your model at your shape on your device, you do not think about it — **you run both**. That is two training runs, or two benchmark harnesses you have to write, set up and interpret.
+
+```
+stock user     run with fusion  +  run without  +  decide    ← two runs
+adaptive       one run, decided from measurement             ← one run
+```
+
+Measured here, the answer genuinely is not guessable: the *same* MLP wants full fusion at width 1024 and loses 19% to it at width **1025**. One unit apart, opposite answers. Nobody predicts that.
+
+### An intermediate plan wins — which stock cannot express at any setting
+
+On the attention stack an intermediate partition beats both endpoints by 4.22%, bit-identically. There is no configuration of stock Burn that produces it. Its best available choice is already behind before Blaze has spent anything.
+
+### Short training — you should not be tuning at all, so set it and forget it
+
+The tempting objection is that adaptive is not worth it for a two-minute job. True, and irrelevant: for a two-minute job **no fusion setting is worth thinking about**, and the minutes you would spend reading about fusion strategies dwarf both the selection cost and the saving.
+
+The honest framing is that the cost of a *human decision* never appears in a benchmark table and is almost always the largest term.
+
+### Your shapes change during the run
+
+A batch that shrinks at the end of an epoch, variable sequence lengths, a fine-tuning stage at a different resolution. Stock Burn's setting is fixed for the process; Blaze's contract records the shape a choice was made under and re-selects when it stops holding.
+
+### You have several models, or move to different hardware
+
+One global setting has to serve every graph in the project. Blaze decides per graph. And a setting tuned on one GPU carries no information about another — the whole premise is that the right answer is device-dependent — so moving hardware means redoing the manual experiment, or letting the measurement redo itself.
+
+### When stock Burn is the better choice
+
+Stating this plainly is what makes the rest credible.
+
+- **You already know the answer, and the shape never changes.** A fixed production graph you have already benchmarked and pinned. Selection would re-derive a known result and charge you for it.
+- **You need bit-reproducible timing across runs for its own sake.** Adaptive measures, and measurement means the first steps of two runs may differ in which plan they used. The *numbers* are unaffected — every candidate is checked for numerical equivalence before it can be selected — but the timing profile is not identical.
+- **A run so short that selection never completes.** Blaze falls back to Burn's plan, so nothing is lost, but nothing is gained either.
+
+The pattern is that stock wins exactly when the answer is already known and stable. Every other case is one where somebody has to find out, and finding out is what this automates.
+
+---
+
 ## Why — the limitation, verified in Burn's source
 
 Every fusion decision in Burn passes through one function, in `crates/burn-cubecl-fusion/src/engine/scoring.rs`:

@@ -155,6 +155,29 @@ fn main() {
             .expect("device sync failed — this makes the measurement invalid, not slow");
     };
 
+    // Total-wall-clock mode, for the head-to-head against adaptive.
+    //
+    // Deliberately has NO warm-up. The comparison it feeds asks what a user
+    // actually waits for, and a user does not get to discard their first
+    // iterations. Charging Blaze its selection cost while letting the stock arm
+    // warm up for free would be exactly the kind of quiet thumb on the scale
+    // that makes a benchmark worthless.
+    if let Ok(steps) = std::env::var("BLAZE_TOTAL_STEPS") {
+        let steps: usize = steps.parse().unwrap_or(300);
+        let started = Instant::now();
+        for _ in 0..steps {
+            forward();
+            sync(&device);
+        }
+        let elapsed = started.elapsed();
+        println!(
+            "TOTAL build=stock arch={} steps={steps} elapsed_s={:.4}",
+            architecture.name(),
+            elapsed.as_secs_f64()
+        );
+        return;
+    }
+
     for _ in 0..warmup {
         forward();
         sync(&device);

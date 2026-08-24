@@ -18,12 +18,42 @@ index b8e88a117..21e98458d 100644
          // Capture state before the fuse attempt so we can log a useful reason
          // if the fuser closes on this op.
          let prev_num_ops = self.num_ops;
+diff --git a/crates/burn-fusion/src/backend.rs b/crates/burn-fusion/src/backend.rs
+index f7a0a80b0..5af0a7942 100644
+--- a/crates/burn-fusion/src/backend.rs
++++ b/crates/burn-fusion/src/backend.rs
+@@ -49,7 +49,24 @@ impl<B: FusionBackend> Backend for Fusion<B> {
+     fn sync(device: &Self::Device) -> Result<(), ExecutionError> {
+         let client = GlobalFusionClient::<B::FusionRuntime>::load(device);
+         let device = device.clone();
+-        client.sync(move || B::sync(&device))
++        let result = client.sync(move || B::sync(&device));
++
++        // BLAZE PATCH: this is where a registered planner observes that work
++        // has genuinely completed.
++        //
++        // It fires here rather than after each dispatched strategy because GPU
++        // execution is asynchronous — a dispatch returns once the work is
++        // *enqueued*, so intervals between dispatches measure host scheduling
++        // rather than execution. A sync blocks until the device is finished, so
++        // the interval between two syncs is real completed work. It is also the
++        // closest thing Burn has to a step boundary, since virtually every
++        // training loop synchronises once per step.
++        //
++        // Re-entrancy is guarded inside the hook; a process that registers
++        // nothing pays one relaxed load and a null check.
++        crate::blaze_plan_control::fire_plan_hook();
++
++        result
+     }
+ 
+     fn ad_enabled(_device: &Self::Device) -> bool {
 diff --git a/crates/burn-fusion/src/blaze_plan_control.rs b/crates/burn-fusion/src/blaze_plan_control.rs
 new file mode 100644
-index 000000000..252b57b4b
+index 000000000..7325915c2
 --- /dev/null
 +++ b/crates/burn-fusion/src/blaze_plan_control.rs
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,499 @@
 +//! BLAZE PATCH — external control over which fusion partition is produced.
 +//!
 +//! This module does not exist upstream. It is the minimal hook that lets an
@@ -268,6 +298,171 @@ index 000000000..252b57b4b
 +    cap != 0 && current_ops as u64 >= cap
 +}
 +
++/// Whether fusion is switched off entirely for the moment.
++///
++/// The unfused endpoint was previously reachable only through `burn.toml`'s
++/// `max_explorations = 0`, and Burn's configuration is a process-global set
++/// once — so that endpoint could only be measured in its own process. A planner
++/// running inside a training loop cannot restart, and the unfused plan is not
++/// optional: it wins outright on some workloads, by 19% on a residual MLP at
++/// width 1025. So it needs a runtime switch alongside the mask.
++static FUSION_DISABLED: AtomicU64 = AtomicU64::new(0);
++
++/// Turn fusion off, or back on. Pair with [`bump_plan_generation`], since a
++/// cached fused plan would otherwise keep being served.
++pub fn set_fusion_disabled(disabled: bool) {
++    FUSION_DISABLED.store(u64::from(disabled), Ordering::Relaxed);
++}
++
++/// Whether fusion is currently switched off at runtime.
++#[inline]
++pub fn fusion_disabled() -> bool {
++    FUSION_DISABLED.load(Ordering::Relaxed) != 0
++}
++
++/// In-process record of accepted merges, when recording is armed.
++///
++/// The stderr log was enough while a human read the output and a shell script
++/// counted lines. A planner running inside the process cannot parse its own
++/// stderr, and needs the same evidence as data: which merges the engine
++/// actually accepted, so two candidates can be compared for whether they are
++/// genuinely different plans before either is timed.
++static MERGE_RECORD: Mutex<Option<Vec<u64>>> = Mutex::new(None);
++
++/// Fused kernels executed while recording was armed.
++static FUSED_EXECUTIONS: AtomicU64 = AtomicU64::new(0);
++/// Operations executed unfused while recording was armed.
++static UNFUSED_EXECUTIONS: AtomicU64 = AtomicU64::new(0);
++
++/// Begin recording, discarding anything previously recorded.
++pub fn start_recording_merges() {
++    *MERGE_RECORD.lock() = Some(Vec::new());
++    FUSED_EXECUTIONS.store(0, Ordering::Relaxed);
++    UNFUSED_EXECUTIONS.store(0, Ordering::Relaxed);
++}
++
++/// Note that a fused kernel executed.
++///
++/// # Why counting merges was not enough
++///
++/// The plan signature originally carried only the accepted-merge set, and that
++/// silently conflated two genuinely different plans: "refuse every merge" and
++/// "do not fuse at all" both accept zero merges. The planner therefore
++/// classified the unfused endpoint as a duplicate of the all-vetoed candidate
++/// and discarded it *before timing it* — which is how a workload whose unfused
++/// plan wins by 19% came back reporting that nothing beat the baseline.
++///
++/// The difference is real and large: vetoing every merge still leaves each
++/// block internally fused, and on the residual MLP that left 262 fused blocks
++/// standing. Counting executions distinguishes them, because it observes what
++/// ran rather than what was refused.
++#[inline]
++pub fn note_fused_execution() {
++    if MERGE_RECORD.lock().is_some() {
++        FUSED_EXECUTIONS.fetch_add(1, Ordering::Relaxed);
++    }
++}
++
++/// Note that `count` operations executed unfused.
++#[inline]
++pub fn note_unfused_execution(count: usize) {
++    if MERGE_RECORD.lock().is_some() {
++        UNFUSED_EXECUTIONS.fetch_add(count as u64, Ordering::Relaxed);
++    }
++}
++
++/// Fused kernels and unfused operations executed since recording started.
++pub fn recorded_execution_counts() -> (u64, u64) {
++    (
++        FUSED_EXECUTIONS.load(Ordering::Relaxed),
++        UNFUSED_EXECUTIONS.load(Ordering::Relaxed),
++    )
++}
++
++/// Executions counted since the last [`take_execution_tally`], regardless of
++/// whether merge recording is armed.
++///
++/// The adaptive runtime path needs to know a step happened, and it cannot use
++/// the recording counters above: those are armed only around a deliberate
++/// observation, whereas selection during training has to ride on ordinary
++/// executions it did not initiate.
++///
++/// This is unconditional and therefore on the hot path, which is exactly the
++/// thing branch 1 of the bench exists to price. It is a single relaxed
++/// increment per dispatched strategy — not per element, not per operation —
++/// and a dispatch is already a device round trip. If it turns out to cost
++/// anything measurable, the honest response is to report that rather than to
++/// argue it should not.
++static EXECUTION_TALLY: AtomicU64 = AtomicU64::new(0);
++
++#[inline]
++pub(crate) fn note_execution_for_tally() {
++    EXECUTION_TALLY.fetch_add(1, Ordering::Relaxed);
++}
++
++/// Read and reset the tally.
++pub fn take_execution_tally() -> u64 {
++    EXECUTION_TALLY.swap(0, Ordering::Relaxed)
++}
++
++/// A callback invoked after each dispatched strategy, if one is registered.
++///
++/// This is the whole mechanism by which adaptive selection needs no user code.
++/// A training step is not a concept Burn has, so something must tell the
++/// planner that execution happened; without this the user would have to call
++/// into Blaze from their own loop, and "change nothing in your training code"
++/// would be false.
++///
++/// A `OnceLock` rather than a mutex on purpose: this is read on the execution
++/// path, and a lock there would be a contended acquisition per dispatch. A
++/// `OnceLock` read is a relaxed load and a null check when empty, which is the
++/// case for every process that never registers one.
++static PLAN_HOOK: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
++
++thread_local! {
++    /// Guards against re-entry.
++    ///
++    /// The hook drives a planner that itself issues tensor operations, which
++    /// dispatch strategies, which would call the hook again. Without this the
++    /// first adaptive step recurses until the stack is gone — and it would do
++    /// so only under adaptive mode, so an unguarded version would look
++    /// perfectly healthy in every test that did not enable it.
++    static IN_HOOK: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
++}
++
++/// Register the callback. Only the first registration takes effect.
++pub fn register_plan_hook(hook: Box<dyn Fn() + Send + Sync>) -> bool {
++    PLAN_HOOK.set(hook).is_ok()
++}
++
++#[inline]
++pub(crate) fn fire_plan_hook() {
++    let Some(hook) = PLAN_HOOK.get() else {
++        return;
++    };
++    IN_HOOK.with(|flag| {
++        if flag.get() {
++            return;
++        }
++        flag.set(true);
++        hook();
++        flag.set(false);
++    });
++}
++
++/// Take the merges accepted since recording started, and stop recording.
++///
++/// Sorted, so two recordings of the same partition compare equal regardless of
++/// the order the engine happened to explore in. Duplicates are kept: a boundary
++/// merged twice is a different structure from one merged once, and collapsing
++/// them would hide a real difference.
++pub fn take_recorded_merges() -> Vec<u64> {
++    let mut guard = MERGE_RECORD.lock();
++    let mut taken = guard.take().unwrap_or_default();
++    taken.sort_unstable();
++    taken
++}
++
 +/// Announce an accepted merge, so the real decision set can be enumerated.
 +///
 +/// Called from `merge_two` only on the path where a merge actually succeeded.
@@ -275,16 +470,32 @@ index 000000000..252b57b4b
 +/// common case.
 +#[inline]
 +pub fn note_merge_accepted(position_a: usize, position_b: usize) {
-+    if LOG_MERGES.load(Ordering::Relaxed) == 0 {
++    let logging = LOG_MERGES.load(Ordering::Relaxed) != 0;
++
++    // The lock is only taken when recording is armed, so an ordinary run pays
++    // one relaxed load and one uncontended `is_some` check.
++    let recording = {
++        let guard = MERGE_RECORD.lock();
++        guard.is_some()
++    };
++    if !logging && !recording {
 +        return;
 +    }
++
 +    let boundary = if position_a > position_b {
 +        position_a
 +    } else {
 +        position_b
-+    };
++    } as u64;
++
++    if recording && let Some(record) = MERGE_RECORD.lock().as_mut() {
++        record.push(boundary);
++    }
++
 +    #[cfg(feature = "std")]
-+    eprintln!("BLAZE_MERGE boundary={boundary} a={position_a} b={position_b}");
++    if logging {
++        eprintln!("BLAZE_MERGE boundary={boundary} a={position_a} b={position_b}");
++    }
 +}
 +
 +#[cfg(not(feature = "std"))]
@@ -406,6 +617,68 @@ index ffceffcab..618886fce 100644
              return Some(base);
          }
      }
+diff --git a/crates/burn-fusion/src/stream/execution/explorer.rs b/crates/burn-fusion/src/stream/execution/explorer.rs
+index 1ffe32fef..eb857007c 100644
+--- a/crates/burn-fusion/src/stream/execution/explorer.rs
++++ b/crates/burn-fusion/src/stream/execution/explorer.rs
+@@ -75,9 +75,15 @@ impl<O: NumOperations> Explorer<O> {
+         // Exploration cap reached: skip the optimizer (both the incremental block-register in
+         // `update` and the search in `optimize`) and run the segment unfused. We mark the deferred
+         // ops as consumed so the processor sees the explorer as up-to-date and stops looping.
+-        if let Some(max) = self.max_explorations
+-            && self.num_explorations >= max
++        // BLAZE PATCH: `|| fusion_disabled()` makes the unfused endpoint
++        // reachable at runtime rather than only through process-global config.
++        // It reuses this existing exit deliberately — the "give up and run
++        // everything unfused" path is already correct and already tested, so
++        // borrowing it is far safer than adding a second way to not fuse.
++        if crate::blaze_plan_control::fusion_disabled()
++            || (self.max_explorations.is_some_and(|max| self.num_explorations >= max))
+         {
++            let _ = &self.max_explorations;
+             self.num_deferred = 0;
+             self.is_still_optimizing = false;
+             let ordering: Vec<usize> = (0..operations.len()).collect();
+diff --git a/crates/burn-fusion/src/stream/queue/execution.rs b/crates/burn-fusion/src/stream/queue/execution.rs
+index 6e05c2c11..e3ca3e44d 100644
+--- a/crates/burn-fusion/src/stream/queue/execution.rs
++++ b/crates/burn-fusion/src/stream/queue/execution.rs
+@@ -154,9 +154,16 @@ fn execute_strategy<R: FusionRuntime>(
+ ) {
+     match strategy {
+         ExecutionStrategy::Optimization { ordering, opt, .. } => {
++            // BLAZE PATCH: observe what actually executed. Counting merges
++            // alone cannot tell "refuse every merge" from "do not fuse at all"
++            // — both accept zero merges — and conflating them made the planner
++            // discard the unfused endpoint as a duplicate before timing it.
++            crate::blaze_plan_control::note_fused_execution();
++            crate::blaze_plan_control::note_execution_for_tally();
+             execution.execute_optimization(opt, context, ordering.clone());
+         }
+         ExecutionStrategy::Operations { ordering } => {
++            crate::blaze_plan_control::note_unfused_execution(ordering.len());
+             execution.execute_operations(&mut context.handles, ordering);
+         }
+         ExecutionStrategy::Composed(items) => {
+@@ -165,4 +172,18 @@ fn execute_strategy<R: FusionRuntime>(
+             }
+         }
+     }
++
++    // NOTE: the plan hook deliberately does NOT fire here.
++    //
++    // It used to, and it could not work. Dispatching a strategy is
++    // asynchronous: the host enqueues work and moves on, so the interval
++    // between two dispatches measures the *enqueue rate*, not how long the GPU
++    // took. A planner timing those intervals is measuring host scheduling
++    // noise, which is why it could not resolve a 4.22% difference in actual
++    // execution time no matter how many samples it collected or how they were
++    // averaged.
++    //
++    // The hook fires at `sync` instead — see `FusionBackend::sync` — because
++    // that is where asynchronous work becomes measurable and the closest thing
++    // Burn has to a step boundary.
+ }
 diff --git a/crates/burn-fusion/src/stream/store/base.rs b/crates/burn-fusion/src/stream/store/base.rs
 index 8ce2e314e..79329a1b9 100644
 --- a/crates/burn-fusion/src/stream/store/base.rs
@@ -469,3 +742,66 @@ index 8ce2e314e..79329a1b9 100644
  
          id
      }
+diff --git a/crates/burn-std/src/config/fusion.rs b/crates/burn-std/src/config/fusion.rs
+index fe5a47213..7e49e5214 100644
+--- a/crates/burn-std/src/config/fusion.rs
++++ b/crates/burn-std/src/config/fusion.rs
+@@ -11,6 +11,15 @@ pub struct FusionConfig {
+     #[serde(default)]
+     pub beam_search: BeamSearchConfig,
+ 
++    /// BLAZE PATCH: how the fusion partition is chosen.
++    ///
++    /// Defaults to [`PlannerMode::Static`], so a configuration that does not
++    /// mention it behaves exactly as stock Burn. That default is load-bearing
++    /// rather than polite: the whole comparison rests on being able to say the
++    /// patch changes nothing unless it is asked to.
++    #[serde(default)]
++    pub planner: PlannerMode,
++
+     /// Maximum number of operations in a single client-cached graph (router graph caching).
+     ///
+     /// The greedy graph fuser keeps accumulating ops into one cached graph; once it reaches this
+@@ -39,10 +48,42 @@ impl Default for FusionConfig {
+             beam_search: BeamSearchConfig::default(),
+             max_graph_size: None,
+             growth_patience: default_growth_patience(),
++            planner: PlannerMode::default(),
+         }
+     }
+ }
+ 
++/// BLAZE PATCH: how the fusion partition is chosen.
++///
++/// ```toml
++/// [fusion]
++/// planner = "adaptive"
++/// ```
++///
++/// This is the entire surface a user touches. Their device constructor, their
++/// network and their training loop are unchanged — which is deliberate, and is
++/// why it lives here rather than in a new device type: an existing project opts
++/// in and reverts by editing one line, and the fusion configuration already
++/// lives in this file.
++#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
++pub enum PlannerMode {
++    /// Fuse greedily, as Burn always has. The default, and bit-for-bit the
++    /// stock behaviour.
++    #[default]
++    #[serde(rename = "static")]
++    Static,
++    /// Measure candidate partitions on live executions and keep the fastest
++    /// that computes the same answer.
++    #[serde(rename = "adaptive")]
++    Adaptive,
++}
++
++impl PlannerMode {
++    pub fn is_adaptive(&self) -> bool {
++        matches!(self, PlannerMode::Adaptive)
++    }
++}
++
+ fn default_growth_patience() -> usize {
+     32
+ }
