@@ -804,6 +804,19 @@ What genuinely remains, in dependency order:
    Consequence for the equivalence gate: it has still never fired under
    autodiff, because a planner that keeps the reference plan has nothing to
    verify. Task 27's gate is exercised on the forward-only path only.
+   THE SCREEN AND THE SEPARATOR ARE BOTH BUILT AND BOTH UNRUN (6b31823).
+   Under the owner's contingency rule the three workloads must be re-screened
+   in the TRAINING regime until one-per-class holds. `--width` and `--dim`
+   expose the two axes the evidence matrix already swept forward-only, so
+   mlp@2049, mlp@1024, attn@257 and attn@384 run through the SAME training
+   workload rather than a second one; defaults stay at the measured cells
+   (1025, 256) and a test asserts it. `--veto-mask` plus
+   BLAZE_MAX_OPS_PER_KERNEL are the planner-blind-vs-headroom-absent
+   separator, and both are VERIFIED to reach the training path structurally —
+   counts move on all three architectures with no timing involved. Caveat that
+   must travel with any forced mask: cut positions are STREAM positions and do
+   not map onto the forward-only ones under a backward pass, so a mask is an
+   exploration tool, never a replay of a forward-only winner.
    The 27-run protocol is built and NOT run — scripts/run-real-workloads.sh
    --full. Sizing from the smoke: a 60 s window gives every architecture at
    least 500 settled steps (cnn ~4770, attention ~1850, mlp ~555) and no run
