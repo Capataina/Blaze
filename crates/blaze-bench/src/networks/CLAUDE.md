@@ -41,7 +41,7 @@ networks/
 │                                             residual add, ×depth. MATMUL-
 │                                             DOMINATED, which is why its plan
 │                                             space is flat — and the source of
-│                                             the width-parity finding
+│                                             the width-ALIGNMENT finding
 ├─ elementwise/     fusion size isolated as the only variable
 │  ├─ mod.rs                                  family doc + re-exports
 │  └─ define_elementwise_chain.rs             (mul, add, tanh) ×N, no matmuls at
@@ -194,11 +194,29 @@ That is why both were re-run on the **ops-per-kernel axis**, where the register-
 
 **`gemm_epilogue/` reproduced the original workload's defect rather than its result, and that is the honest reading.** It was built to recover this project's 21.5% unfused win by reconstructing the deleted five-operation MLP at the shape that produced it. At that shape the whole workload runs in 3.5 ms and the per-sample band is ±10%, so fusion's own worth (+9.62%) sits inside the noise — the workload cannot answer any question, which is precisely the diagnosis that got the original retired as a calibration instrument in the first place. Scaled up to `b1024 × w2048 × d8` it produced an apparent 5.46% intermediate win, reproduced at 7.56% with the same winning cut, and **it is recorded as provisional rather than as a member** because the fusion envelope is still inside the band at that shape and the signal-to-noise never exceeded 1.1×. Three wins at 1.2–1.8% have already evaporated on reproduction in this project; a 1.1× result is not evidence, however tidily it prints.
 
-**The width-parity finding does not generalise to convolutions, and its generalisation *within* the MLP is provisional.** Two separate probes, with two different strengths of answer.
+**The width-sensitivity finding does not generalise to convolutions, and its mechanism was misnamed until 2026-08-24.** Two separate probes, with two different strengths of answer, plus a correction to what the effect actually tracks — see the subsection below before quoting any of this.
 
 Across architectures: depthwise-separable at 65 channels behaves like 64 — full fusion wins either way, +7.75% against +10.23%. So this is not a universal alignment law and must not be written up as one. Scope that claim precisely, because the probe can only see what it could resolve: at a ±2.10% band it rules out a flip *of the magnitude the MLP shows* (−17%), not a subtle one, and it was taken under machine contention.
 
-Within the MLP: width 2049 puts no-fusion fastest in all three runs taken (−5.19%, −5.21%, −4.06%) but resolved it past the band in only one, so it is filed provisional. What survives cleanly is the original narrow claim — a matmul-dominated residual stack flips category on the parity of the matmul's inner dimension **at width 1024/1025**, both sides measured, both clean. Whether it recurs at every odd width is likely and unproven, and the write-up should say so in those words rather than borrowing the 1025 row's confidence.
+Within the MLP: width 2049 puts no-fusion fastest in all six runs now taken (−5.19%, −5.21%, −4.06%, −5.72%, −4.81%, −4.52%) but has resolved past its band in only one, so it stays provisional. The direction is settled at six of six; the magnitude is stable near −5.00%; the resolution is at the instrument's floor for that shape. `../../CLAUDE.md` owns the full six-run table.
+
+### "Parity" was the wrong word, and the corrected claim is stronger in one architecture and weaker across them
+
+**Retired 2026-08-24: the mechanism is not odd-versus-even.** The claim above used to read "flips category on the parity of the matmul's inner dimension", and two controls falsified that framing outright — recorded here rather than silently rewritten, because the parity phrasing had already reached a research packet and would otherwise be re-proposed.
+
+The MLP at **1026** is even and does not return to 1024's behaviour. The decisive row is **1032** — even, *not* a power of two, and divisible by 8 — which behaves exactly like 1024 at +3.61% and 13.5×. So the governing variable is **alignment**: divisibility of the matmul's inner dimension by the vector width. Every MLP width measured is consistent with it, in both directions:
+
+```
+aligned (8 | w)      1024  +6.67%      1032  +3.61%          fusion pays
+not aligned          1025 −15.51%      1026  ≈−2.9%          fusion does not
+                     2049  ≈−5.00%                            (1026 unmeasured)
+```
+
+This is a *better* claim than the parity one, not a retreat: it is mechanistically ordinary — the TVM/Halide padding-for-vectorisation tradition and NVIDIA's own GEMM guidance both describe it — which is exactly why it should be stated in the form the literature would recognise rather than in a novel-sounding form that the data does not support.
+
+**Across architectures the news is worse, and it bounds the write-up.** The odd-width effect *does* exist outside the MLP and is far larger there: attention flips between width 256 and 257 by −28.74% and −28.88% on two runs, at 58–100×. But alignment does not explain attention either — `attention @ 384` is divisible by 8 and by 128 and still puts no fusion ahead at 19.2×. Only 256 makes fusion pay among the four attention widths measured, and no rule tested so far fits all four.
+
+So the write-up carries two claims and must not merge them: **alignment governs the residual MLP**, well supported in both directions; and **attention is at least as shape-sensitive by a mechanism not yet identified**. The second is the more striking measurement and the more dangerous to over-claim. Both together are the argument for measuring on the device rather than predicting from the shape, which is the project's thesis and survives the correction intact — arguably better served by a mechanism nobody can predict than by a tidy parity law.
 
 ## The trap that produced this folder's design
 

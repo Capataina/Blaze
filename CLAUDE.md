@@ -686,8 +686,14 @@ What genuinely remains, in dependency order:
 3. THE 4/4/4 ARCHITECTURE SWEEP — RUN 2026-08-24, and it filled ONE column.
    Full fusion now holds six members (chain, cnn, se, gn, dws, mlp@1024).
    No fusion holds one architecture (mlp@1025, clean at 14.1x its band);
-   the mlp@2049 row that would generalise the parity finding is PROVISIONAL
-   — three runs agree on -4 to -5% but only one resolved it past its band.
+   the mlp@2049 row is PROVISIONAL x6 — six runs agree on -4 to -5% and only
+   one resolved it past its band, which now reads as a genuinely smaller
+   effect than 1025's rather than as an unlucky instrument. Separately, the
+   "parity" framing of that finding was FALSIFIED on 2026-08-24: the MLP
+   tracks ALIGNMENT (mlp@1032, aligned and non-power-of-two, wants fusion
+   like 1024), and attention is strongly width-sensitive by a mechanism
+   alignment does NOT explain (attention@384 is divisible by 128 and still
+   refuses fusion). crates/blaze-bench/CLAUDE.md owns the width sweep.
    Intermediate holds one (attention). Both reduce-then-broadcast leads the
    research packet named — squeeze-excitation and the GroupNorm tower —
    measured FULL FUSION on both axes, so those candidates are spent rather

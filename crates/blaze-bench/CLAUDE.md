@@ -228,6 +228,54 @@ gn  w64 d4 c32  167.111 ms    +3.27%     +2.60%     +4.33%     uncapped wins —
 
 Neither has an interior optimum on either axis, which is what licenses calling them full fusion outright rather than "full fusion on the axis we searched".
 
+## The width sweep — and why "parity" is the wrong word for it
+
+**Different instrument, so a separate table.** These rows come from `../../scripts/measure-fusion-worth.sh`, a forced-plan screen: two fixed plans alternated across processes, no enumeration and no selection. It answers only *what is fusion worth on this shape*, which is the cheap question the classification table pays a full plan search to answer as a side effect. Rows here are **not** interchangeable with rows above, because a number taken under a different protocol cannot be compared with one taken under this one. Same machine, same revision, band still half the p5–p95 spread, 12 rounds unless noted.
+
+```
+architecture   width   8 |  ?   2ⁿ ?     fusion worth    band     SNR   verdict
+──────────────────────────────────────────────────────────────────────────────────
+attention        256    yes      yes           +3.90%   0.13%   30.5×   FULL FUSION
+attention        257     no       no          −28.74%   0.29%   99.7×   no fusion
+attention        257     no       no          −28.88%   0.50%   58.1×   no fusion  (reproduction)
+attention        258     no       no          −16.51%   0.26%   62.5×   no fusion
+attention        384    yes       no           −7.97%   0.42%   19.2×   no fusion
+mlp             1024    yes      yes           +6.67%   1.35%    5.0×   FULL FUSION
+mlp             1025     no       no          −15.51%   5.03%    3.1×   no fusion
+mlp             1026     no       no           −3.07%   4.65%    0.7×   UNMEASURED
+mlp             1026     no       no           −2.67%   3.25%    0.8×   UNMEASURED  (20 rounds)
+mlp             1032    yes       no           +3.61%   0.27%   13.5×   FULL FUSION
+```
+
+Attention is `b8 s256 d4`; mlp is `b256 d8 e4`. Both odd-width shapes passed `BLAZE_BRANCH=smoke` before any of this was believed — `finite=true` with the right value counts (526336 = 8×256×257, 528384 = 8×256×258) — because a shape that quietly produces garbage still yields a respectable median and a tight band.
+
+**The headline: the effect exists outside the MLP, and it is larger there than in the MLP.** Attention flips from full fusion to no fusion between width 256 and 257, at −28.74% and −28.88% on two independent runs, at 58–100× signal-to-noise. That is nearly twice the magnitude of the MLP's own flip and far better resolved than anything else in this project.
+
+**But "parity" does not survive as the explanation, in either architecture, and the word should stop being used.** Two controls kill it:
+
+- Attention at **258** is *even* and still loses fusion, at −16.51% and 62.5×. If the mechanism were odd-versus-even, 258 would return to 256's behaviour. It does not come close.
+- The MLP at **1026** is *even* and does not return to 1024's behaviour either. That row is unmeasured in its own right (0.7× and 0.8× on two attempts), but the comparison that matters is resolved: 1024 sits at +6.67% and 1026 at about −2.9%, a gap of roughly 9.5 percentage points against bands of 1.35% and 3.25%. Whatever 1026 is, it is not 1024.
+
+**Alignment explains the MLP, and `mlp @ 1032` is the row that confirms it positively rather than by elimination.** 1032 is even, is *not* a power of two, and *is* divisible by 8 — and it behaves like 1024, at +3.61% and 13.5×. So the MLP's governing variable is neither parity nor power-of-two-ness but divisibility of the matmul's inner dimension by the vector width. Every MLP row is consistent: 1024 and 1032 are divisible by 8 and want fusion; 1025, 1026 and 2049 are not and do not.
+
+That reading has independent external support the project had already gathered and not yet connected to a measurement. NVIDIA's GEMM guide, quoted in `src/networks/CLAUDE.md`, states that among values of K not divisible by 8, even values still compute faster than odd ones — which is precisely the second-order pattern here, since attention's 258 (even, unaligned) beats its 257 (odd, unaligned) in *both* plans, 27.98 against 47.99 ms fused and 23.36 against 34.13 ms unfused.
+
+**Alignment does not explain attention, and that is the honest limit of the finding.** `attention @ 384` is divisible by 8 — divisible by 128, in fact — and still puts no fusion ahead by 7.97% at 19.2×. Among the four attention widths measured, only 256 makes fusion pay, and 256 is also the width at which `dim` happens to equal `seq`. Whether that coincidence is the mechanism is untested and is written here as a hypothesis, not a result.
+
+So the claim this table supports is two claims, and they should be written separately:
+
+```
+well supported    a matmul-dominated residual MLP flips fusion category on the
+                  ALIGNMENT of the matmul's inner dimension — 4 rows, both
+                  directions, aligned non-power-of-two included, 3.1-13.5×
+
+open              attention is at least as shape-sensitive and by a mechanism
+                  alignment does not capture — 256 pays, 257/258/384 do not,
+                  all resolved at 19-100×. No rule tested so far fits all four
+```
+
+The trap for whoever writes this up: the attention numbers are the most dramatic in the project and the most likely to be over-claimed. They establish extreme shape sensitivity, which is itself a strong argument for measuring rather than assuming — and they do **not** establish a parity law, an alignment law, or any rule that would let someone predict the category from the width without running it.
+
 ### How to read the three verdicts that are not a category
 
 - **UNCLASSIFIABLE** — fusion's own worth is inside the noise band, so no plan comparison on that shape means anything. `gemm` at `b1024 × w512 × d2` runs in 3.5 ms with a ±10.25% band; its +9.62% fusion worth is *smaller than its own measurement error*. The renderer reports the no-winner outcome as "the framework's own plan held", which is indistinguishable from a settled full-fusion verdict at a glance, so this distinction is drawn by the reader and by this table — never by the tool.
