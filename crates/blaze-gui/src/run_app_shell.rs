@@ -16,10 +16,15 @@ use crate::design_tokens::{
 use crate::draw_atmosphere_layers::AtmosphereLayers;
 use crate::draw_letter_spaced_label::{draw_letter_spaced_text, em_spacing};
 use crate::draw_organic_ascii_flame::OrganicAsciiFlame;
+use crate::load_classification_matrix::ClassificationMatrix;
 use crate::load_measured_rates::MeasuredRates;
+use crate::render_evidence_matrix_page;
+use crate::render_experiment_designer_page::{self, DesignerState};
+use crate::render_guessed_right_page;
+use crate::render_guessed_wrong_page;
 use crate::render_lane_cockpit::{self, LaneCockpitState};
 use crate::render_research_page;
-use crate::render_stub_page::{self, StubPage};
+use crate::render_two_arm_race_lane::GuessedLaneState;
 use crate::show_ignition_overlay::IgnitionOverlay;
 use crate::simulate_race_from_measured_rates::RaceModel;
 use egui::{Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Sense, Stroke, Ui, Vec2};
@@ -98,8 +103,18 @@ const NAV: [NavEntry; 6] = [
 
 pub struct BlazeApp {
     rates: MeasuredRates,
+    /// The evidence matrix's own data: a dated snapshot of the bench folder's
+    /// classification table, in its own file rather than in `rates`, because it answers
+    /// a different question and is stamped at a different commit.
+    matrix: ClassificationMatrix,
+    /// The experiment designer's own shape, transport and synthetic race.
+    designer: DesignerState,
     page: Page,
     lane: LaneCockpitState,
+    /// The two guessed-a-setting lanes. Each keeps its own race so switching tabs
+    /// does not restart the other, and each derives its own opening architecture.
+    guessed_right: GuessedLaneState,
+    guessed_wrong: GuessedLaneState,
     atmosphere: AtmosphereLayers,
     ignition: IgnitionOverlay,
     rail_flame: OrganicAsciiFlame,
@@ -127,11 +142,15 @@ impl BlazeApp {
             // the owner deciding the landing page had become the stronger opening.
             page: Page::Research,
             lane: LaneCockpitState::new(RaceModel::new(attention), rates.provenance.measured.clone()),
+            guessed_right: render_guessed_right_page::initial_state(&rates),
+            guessed_wrong: render_guessed_wrong_page::initial_state(&rates),
             atmosphere: AtmosphereLayers::new(),
             ignition: IgnitionOverlay::new(),
             rail_flame: OrganicAsciiFlame::new(17, 19, 0xB1A2E),
             rail_hovered: false,
             reduced_motion,
+            matrix: ClassificationMatrix::load_embedded(),
+            designer: DesignerState::new(&rates),
             rates,
         }
     }
@@ -297,10 +316,25 @@ impl BlazeApp {
                 Page::HeadlineLane => {
                     render_lane_cockpit::render(ui, &mut self.lane, self.reduced_motion)
                 }
-                Page::GuessedRight => render_stub_page::render(ui, &STUB_GUESSED_RIGHT),
-                Page::GuessedWrong => render_stub_page::render(ui, &STUB_GUESSED_WRONG),
-                Page::Matrix => render_stub_page::render(ui, &STUB_MATRIX),
-                Page::Designer => render_stub_page::render(ui, &STUB_DESIGNER),
+                Page::GuessedRight => render_guessed_right_page::render(
+                    ui,
+                    &mut self.guessed_right,
+                    &self.rates,
+                    self.reduced_motion,
+                ),
+                Page::GuessedWrong => render_guessed_wrong_page::render(
+                    ui,
+                    &mut self.guessed_wrong,
+                    &self.rates,
+                    self.reduced_motion,
+                ),
+                Page::Matrix => render_evidence_matrix_page::render(ui, &self.matrix),
+                Page::Designer => render_experiment_designer_page::render(
+                    ui,
+                    &mut self.designer,
+                    &self.rates,
+                    self.reduced_motion,
+                ),
             });
         });
         if let Some(target) = navigate {
@@ -481,45 +515,6 @@ fn fade(colour: Color32, t: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(colour.r(), colour.g(), colour.b(), (255.0 * t.clamp(0.0, 1.0)) as u8)
 }
 
-const STUB_GUESSED_RIGHT: StubPage = StubPage {
-    title: "You guessed right",
-    summary: "The anti-hype lane. Stock is already on its correct setting, so Blaze pays the selection fee and never fully repays it. Showing that plainly is what makes the other two lanes believable.",
-    planned: &[
-        "the same cockpit with two columns, stock on its best setting against Blaze adaptive",
-        "the gap holding steady at exactly the fee, rather than closing",
-        "the cost of the A/B a real user runs to learn that setting, drawn beside it",
-    ],
-};
-
-const STUB_GUESSED_WRONG: StubPage = StubPage {
-    title: "You guessed wrong",
-    summary: "Stock on the incorrect setting. Blaze passes it early and the gap widens for as long as the run continues, without limit.",
-    planned: &[
-        "two columns, with the crossover arriving in the first seconds",
-        "a gap readout that keeps climbing, to make the unbounded part concrete",
-    ],
-};
-
-const STUB_MATRIX: StubPage = StubPage {
-    title: "The evidence matrix",
-    summary: "Every measured workload as a card: what fusion is worth there, which plan won, by how much, and the noise band it was measured against. Click one to race it.",
-    planned: &[
-        "the four architectures now, growing with the wider sweep",
-        "category badge, winning plan and margin on each card",
-        "the noise band beside every figure, because a gap smaller than the band is unmeasured rather than small",
-    ],
-};
-
-const STUB_DESIGNER: StubPage = StubPage {
-    title: "Design your own",
-    summary: "Pick an architecture, set width, depth, batch and sequence length, then race full fusion, no fusion and adaptive under the measured-rate model.",
-    planned: &[
-        "measured shapes labelled measured, and everything else labelled as an estimate",
-        "the same three columns and the same charts as the headline lane",
-        "deliverable only because nothing real runs, which is the point of the simulator",
-    ],
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,25 +530,10 @@ mod tests {
     }
 
     #[test]
-    fn no_rail_or_stub_copy_contains_an_em_dash() {
+    fn no_rail_copy_contains_an_em_dash() {
         for entry in &NAV {
             assert!(!entry.label.contains('\u{2014}'), "em dash in {:?}", entry.label);
             assert!(!entry.description.contains('\u{2014}'));
-        }
-        for stub in [&STUB_GUESSED_RIGHT, &STUB_GUESSED_WRONG, &STUB_MATRIX, &STUB_DESIGNER] {
-            assert!(!stub.title.contains('\u{2014}'));
-            assert!(!stub.summary.contains('\u{2014}'), "em dash in {:?}", stub.summary);
-            for line in stub.planned {
-                assert!(!line.contains('\u{2014}'), "em dash in {line:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn every_stub_says_what_it_will_hold_rather_than_being_blank() {
-        for stub in [&STUB_GUESSED_RIGHT, &STUB_GUESSED_WRONG, &STUB_MATRIX, &STUB_DESIGNER] {
-            assert!(stub.summary.len() > 40, "{} has no summary", stub.title);
-            assert!(!stub.planned.is_empty(), "{} lists nothing planned", stub.title);
         }
     }
 

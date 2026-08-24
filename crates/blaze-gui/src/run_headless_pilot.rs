@@ -9,12 +9,24 @@
 //! `"type":"verdict"` object last. Every line is independently parseable, which is
 //! what makes `| tail -1 | jq` a usable check.
 
+use crate::derive_guessed_lane_setup::{
+    GuessedLane, GuessedRightOutcome, gap_seconds, guessed_right_outcome, stock_arm_for,
+};
 use crate::load_measured_rates::MeasuredRates;
 use crate::simulate_race_from_measured_rates::{Arm, LOG_EVERY_STEPS, RaceModel};
 
 /// Runs `steps` simulated steps of one architecture and prints the stream.
+///
+/// `lane` is the viewer-facing page this run stands for. The three-arm stream is the
+/// same whichever lane asked for it - the arithmetic does not change - but the two
+/// guessed-a-setting lanes each single out ONE stock arm and make their whole claim
+/// about the gap against that arm alone. Without this the verdict reported the gap
+/// against the *best* stock arm on both pages, which is the right reference on one of
+/// them and silently the wrong one on the other. Passing the lane is what makes
+/// `--lane guessed-wrong` a check on what that page actually draws.
+///
 /// Returns the process exit code: 0 on success, 2 when the architecture is unknown.
-pub fn run(arch_key: &str, steps: u64) -> i32 {
+pub fn run(arch_key: &str, steps: u64, lane: Option<GuessedLane>) -> i32 {
     let rates = MeasuredRates::load_embedded();
     let Some(arch) = rates.architecture(arch_key) else {
         eprintln!(
@@ -110,6 +122,30 @@ pub fn run(arch_key: &str, steps: u64) -> i32 {
     let final_step = steps as f64;
     let best_stock = model.best_stock_arm();
     let crossover = model.crossover_step_vs_best_stock();
+    // Null on the headline lane, which has no single reference arm by design.
+    let lane_view = lane.map(|lane| {
+        let arm = stock_arm_for(&model, lane);
+        let repaid = match guessed_right_outcome(&model) {
+            GuessedRightOutcome::FeeForever { .. } => None,
+            GuessedRightOutcome::Repaid { crossover_step, .. } => Some(crossover_step.ceil() as u64),
+        };
+        serde_json::json!({
+            "lane": lane.page_name(),
+            "reference_arm": arm.key(),
+            // Seconds the reference arm is BEHIND Blaze. Negative on the
+            // guessed-right lane, where the gap is the selection fee; positive and
+            // growing on the guessed-wrong lane.
+            "gap_s": round6(gap_seconds(&model, arm, final_step)),
+            "gap_s_at_half": round6(gap_seconds(&model, arm, final_step / 2.0)),
+            "gap_gain_ms_per_step": round6(
+                (model.rate_ms(arm) - model.rate_ms(Arm::Blaze)).max(0.0),
+            ),
+            "selection_fee_vs_reference_s": round6(model.selection_fee_seconds_vs(arm)),
+            // What the right-hand lane's copy forks on. Null when the fee is never
+            // repaid against the correct setting, which is the fee-forever case.
+            "fee_repaid_at_step": repaid,
+        })
+    });
     println!(
         "{}",
         serde_json::json!({
@@ -131,6 +167,7 @@ pub fn run(arch_key: &str, steps: u64) -> i32 {
             "advantage_gain_ms_per_step": round6(model.advantage_gain_ms_per_step()),
             "loss_identical_across_arms": loss_is_identical_across_arms(&model, steps),
             "verdict": model.verdict_sentence(final_step),
+            "lane_view": lane_view,
         })
     );
     0

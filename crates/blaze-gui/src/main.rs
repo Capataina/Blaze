@@ -12,6 +12,7 @@
 
 mod build_flame_eigenbasis;
 mod capture_page_as_png;
+mod derive_guessed_lane_setup;
 mod design_tokens;
 mod draw_advantage_over_best_stock_chart;
 mod draw_atmosphere_layers;
@@ -26,12 +27,19 @@ mod draw_organic_ascii_flame;
 mod draw_speed_selector;
 mod draw_step_latency_chart;
 mod inspect_layout_geometry;
+mod load_classification_matrix;
 mod load_flame_corpus;
 mod load_measured_rates;
+mod model_designer_shape;
 mod place_row_with_left_and_right;
+mod render_evidence_matrix_page;
+mod render_guessed_right_page;
+mod render_guessed_wrong_page;
+mod render_experiment_designer_page;
 mod render_lane_cockpit;
 mod render_research_page;
 mod render_stub_page;
+mod render_two_arm_race_lane;
 mod simulate_race_from_measured_rates;
 mod run_app_shell;
 mod run_headless_pilot;
@@ -41,13 +49,22 @@ mod show_ignition_overlay;
 
 /// Maps a lane name to the architecture it races. Lanes are the viewer's vocabulary;
 /// architectures are the data file's.
-fn architecture_for_lane(lane: &str) -> Option<&'static str> {
-    match lane {
-        "headline" => Some("attention"),
-        "guessed-right" => Some("mlp1025"),
-        "guessed-wrong" => Some("chain"),
-        _ => None,
+///
+/// The headline lane is the one fixed pairing, because it exists to show the specific
+/// result attention produced and no other architecture stands in for that. The two
+/// guessed-a-setting lanes derive their default from the rates instead - see
+/// `derive_guessed_lane_setup::default_architecture_key` - so `--headless --lane` and
+/// the window agree about which workload a lane opens on, and neither has to be
+/// edited when the sweep adds an architecture. This used to be a hardcoded
+/// `guessed-right => mlp1025` / `guessed-wrong => chain` pair, which was already one
+/// position out of step with what the derivation picks.
+fn architecture_for_lane(lane: &str) -> Option<String> {
+    if lane == "headline" {
+        return Some("attention".to_string());
     }
+    let which = derive_guessed_lane_setup::GuessedLane::from_page_name(lane)?;
+    let rates = load_measured_rates::MeasuredRates::load_embedded();
+    Some(derive_guessed_lane_setup::default_architecture_key(&rates, which))
 }
 
 /// Parses a `WxH` size specifier, as `--screenshot` and nothing else in this binary
@@ -164,6 +181,67 @@ fn main() {
         }
     }
 
+    // The experiment designer's own headless route, and it exists for the same reason
+    // `--headless` does: a page a viewer interacts with has to be checkable by an agent
+    // that cannot look at it. This one matters more than most, because the designer is
+    // the only page that computes rates rather than replaying them, so its estimate
+    // model is the thing most worth being able to interrogate from a command line.
+    //
+    // Presence decides the branch, never a successful parse, for the reason recorded
+    // against `--screenshot` above.
+    if args.iter().any(|a| a == "--design") {
+        let architecture = flag_value(&args, "--design").unwrap_or("mlp1025").to_string();
+        let rates = load_measured_rates::MeasuredRates::load_embedded();
+        if rates.architecture(&architecture).is_none() {
+            eprintln!(
+                "unknown architecture {architecture:?}. Known: {}",
+                rates.keys().join(", ")
+            );
+            std::process::exit(2);
+        }
+        let mut shape = model_designer_shape::ChosenShape::base_for(&architecture);
+        // Each parameter is settable by its own name, so a caller changes exactly what
+        // it means to change and everything else stays at the measured base.
+        for (index, spec) in model_designer_shape::parameters(&architecture).iter().enumerate() {
+            if let Some(raw) = flag_value(&args, &format!("--{}", spec.key)) {
+                match raw.parse::<f64>() {
+                    Ok(value) if value >= spec.min && value <= spec.max => shape.values[index] = value,
+                    Ok(value) => {
+                        eprintln!(
+                            "--{} {value} is outside the measured range {} to {}",
+                            spec.key, spec.min, spec.max
+                        );
+                        std::process::exit(2);
+                    }
+                    Err(_) => {
+                        eprintln!("--{} expects a number, got {raw:?}", spec.key);
+                        std::process::exit(2);
+                    }
+                }
+            }
+        }
+        let designed = model_designer_shape::design(&rates, &shape)
+            .expect("a bundled architecture always designs");
+        let built = &designed.architecture;
+        println!(
+            "{{\"architecture\":{:?},\"shape\":{:?},\"provenance\":{:?},\"work_scale\":{:.6},\
+             \"fusion_worth_pct\":{:.4},\"stock_full_ms\":{:.4},\"stock_none_ms\":{:.4},\
+             \"sampling_avg_ms\":{:.4},\"settled_ms\":{:.4},\"decision\":{:?},\"note\":{:?}}}",
+            architecture,
+            shape.describe(),
+            designed.provenance.badge(),
+            designed.work_scale,
+            designed.fusion_worth_pct,
+            built.stock_full_ms,
+            built.stock_none_ms,
+            built.blaze.sampling_avg_ms,
+            built.blaze.settled_ms,
+            built.blaze.decision,
+            designed.provenance.sentence(&designed.base_shape),
+        );
+        return;
+    }
+
     if args.iter().any(|a| a == "--headless") {
         let steps: u64 = flag_value(&args, "--steps").and_then(|v| v.parse().ok()).unwrap_or(2000);
         // `--arch` names a data-file key directly, which is how the three architectures
@@ -173,7 +251,7 @@ fn main() {
             None => {
                 let lane = flag_value(&args, "--lane").unwrap_or("headline");
                 match architecture_for_lane(lane) {
-                    Some(key) => key.to_string(),
+                    Some(key) => key,
                     None => {
                         eprintln!(
                             "unknown lane {lane:?}. Known lanes: headline, guessed-right, guessed-wrong. \
@@ -184,7 +262,12 @@ fn main() {
                 }
             }
         };
-        std::process::exit(run_headless_pilot::run(&architecture, steps));
+        // The lane is carried through so the verdict can report the gap against the
+        // arm the named page actually races, rather than always against the best
+        // stock arm. `--arch` with no `--lane` is the headline three-arm view.
+        let lane = flag_value(&args, "--lane")
+            .and_then(derive_guessed_lane_setup::GuessedLane::from_page_name);
+        std::process::exit(run_headless_pilot::run(&architecture, steps, lane));
     }
 
     let reduced_motion = args.iter().any(|a| a == "--reduced-motion") || prefers_reduced_motion();
@@ -272,8 +355,14 @@ mod tests {
         let rates = load_measured_rates::MeasuredRates::load_embedded();
         for lane in ["headline", "guessed-right", "guessed-wrong"] {
             let key = architecture_for_lane(lane).expect("lane must map");
-            assert!(rates.architecture(key).is_some(), "lane {lane} maps to missing {key}");
+            assert!(rates.architecture(&key).is_some(), "lane {lane} maps to missing {key}");
         }
+        // The two guessed lanes are one story told twice, so they must agree about
+        // the workload. The window derives the same pair through the same function.
+        assert_eq!(
+            architecture_for_lane("guessed-right"),
+            architecture_for_lane("guessed-wrong")
+        );
         assert!(architecture_for_lane("nonsense").is_none());
     }
 

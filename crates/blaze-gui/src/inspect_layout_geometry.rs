@@ -1411,6 +1411,91 @@ mod tests {
         }
     }
 
+    /// **The one check the geometry laws structurally cannot make.**
+    ///
+    /// A non-scrolling page whose content is taller than the window does not report an
+    /// error: egui culls every widget below the fold before it is painted, and an
+    /// instrument that collects painted shapes therefore reports the page clean. This
+    /// crate already records that trap for scrolling pages; the same mechanism hides
+    /// the opposite failure here. It fired for real on both these lanes at 1080x720
+    /// with the rail open - the transport row was entirely absent from the window and
+    /// every law still passed - and the fix was to derive the body height from the
+    /// space actually left rather than from assumed row heights.
+    ///
+    /// So the transport is asserted PRESENT at the app's floor size, on both lanes and
+    /// both rail states. Anything that pushes it off the bottom again fails here.
+    #[test]
+    fn both_guessed_lanes_keep_their_transport_on_screen_at_the_narrowest_window() {
+        for page in ["guessed-right", "guessed-wrong"] {
+            for (w, h) in [(1080.0f32, 720.0f32), (1440.0, 920.0)] {
+                for rail in [false, true] {
+                    let snap = snapshot(page, Vec2::new(w, h), 4, rail);
+                    for required in ["Pause", "Restart", "1x", "25x"] {
+                        assert!(
+                            snap.find(required).is_some(),
+                            "{page} at {w}x{h} (rail open: {rail}) painted no {required:?}: the \
+                             transport has been pushed below the fold, which no geometry law \
+                             can see because egui culls it before it is painted"
+                        );
+                    }
+                    // And the workload picker, which is the other row a viewer needs to
+                    // reach and the other one an overflow would silently eat.
+                    assert!(snap.find("WORKLOAD").is_some(), "{page} at {w}x{h} lost its picker");
+                }
+            }
+        }
+    }
+
+    /// The arm columns say which arm they are, at every size. The badge beside the
+    /// title is allowed to disappear when the column is narrow; the title is not.
+    #[test]
+    fn both_guessed_lanes_keep_their_column_headings_legible_at_every_size() {
+        for page in ["guessed-right", "guessed-wrong"] {
+            for (w, h) in [(1080.0f32, 720.0f32), (1440.0, 920.0)] {
+                for rail in [false, true] {
+                    let snap = snapshot(page, Vec2::new(w, h), 4, rail);
+                    assert!(
+                        snap.find("BLAZE · ADAPTIVE").is_some(),
+                        "{page} at {w}x{h} (rail open: {rail}) truncated its adaptive \
+                         column heading, which is the one thing the column cannot lose"
+                    );
+                    assert!(
+                        snap.find("STOCK · FULL FUSION").is_some()
+                            || snap.find("STOCK · NO FUSION").is_some(),
+                        "{page} at {w}x{h} (rail open: {rail}) truncated its stock column heading"
+                    );
+                }
+            }
+        }
+    }
+
+    /// **The footer must agree with the page above it.**
+    ///
+    /// The transport's running verdict used to come from `RaceModel::verdict_sentence`,
+    /// which is computed against the best stock arm. On the guessed-wrong lane that is
+    /// the arm the viewer did NOT choose, so the footer read "matched the best stock
+    /// setting and stays 0.39 s behind it" directly underneath a page arguing that
+    /// Blaze was tens of seconds ahead of the setting they did choose. Every geometry
+    /// law passed; it was caught by reading a capture. This pins the fix.
+    #[test]
+    fn the_wrong_guess_lanes_footer_never_reports_blaze_as_the_one_falling_behind() {
+        let wrong = snapshot("guessed-wrong", Vec2::new(1440.0, 920.0), 4, false);
+        assert!(
+            wrong.find("ahead of fusion").is_some(),
+            "the guessed-wrong footer should report Blaze ahead of the chosen setting"
+        );
+        assert!(
+            wrong.find("matched the best stock setting").is_none(),
+            "the guessed-wrong footer is quoting the best stock arm, not the arm this \
+             lane actually races"
+        );
+        let right = snapshot("guessed-right", Vec2::new(1440.0, 920.0), 4, false);
+        assert!(
+            right.find("selection fee and nothing else").is_some(),
+            "the guessed-right footer should name the fee as the whole of the loss"
+        );
+    }
+
     /// The two lanes must be visibly opposite. The right-hand lane's badge says the
     /// guess was correct and the wrong-hand lane's says it was not, and neither page
     /// may carry the other's.

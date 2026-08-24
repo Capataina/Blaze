@@ -43,6 +43,11 @@ app shell + rail      ██████████  done, and re-measured agai
                                   fade curve, clipped labels, corrected geometry
 ignition              ██████████  done
 the headline lane     ██████████  done: three arm columns and three charts
+the two guessed lanes ██████████  done 2026-08-24: two-column races against ONE stock
+                                  arm each, a workload picker over all four
+                                  architectures, a gap chart that settles flat on the
+                                  fee (right) or climbs without limit (wrong), hover
+                                  readouts, and copy that forks on what the data does
 the research page     ██████████  done, and rebuilt 2026-08-24 against the owner's
                                   feedback ledger: it is the LAUNCH page now, its fusion
                                   diagrams genuinely animate, its duplicated spread
@@ -50,7 +55,15 @@ the research page     ██████████  done, and rebuilt 2026-08-
                                   badges carrying derived figures, and both of its
                                   recorded edge-inset failures are fixed
 step-time noise       ██████████  done, every line wobbles inside its measured band
-four stub pages       ██░░░░░░░░  styled placeholders naming their planned contents
+the evidence matrix   ██████████  done 2026-08-24: the real classification matrix from
+                                  its own dated snapshot. Category counts against the
+                                  5/5/5 target, provisional cells hatched and excluded,
+                                  the fusion-worth spread across both instruments, the
+                                  two flippers drawn as a seam, and the batch-axis null
+the experiment        ██████████  done 2026-08-24: architecture chooser, shape steppers
+designer                          with measured-value chips, the MEASURED/ESTIMATE
+                                  contract on every figure, and the lane's own charts
+                                  over a synthetic architecture. Headless via --design
 ```
 
 187 tests pass. The count reached 187 at the component layer landing (2026-08-24), up from 164 before it, and **re-measured at 187 after the typeface swap** — `cargo test -p blaze-gui`, 187 passed, 0 failed, exit 0, run fresh against `d3b9eec`: the swap changed metrics rather than assertions, and no test was relaxed to absorb it. The jump from 164 was 20 new tests across the four component modules, plus a handful from concurrent work on the layout inspector and the screenshot instrument that landed the same day. It includes six tests that drive synthetic pointer presses through the real widget tree to prove a rail click changes the page and a transport click reaches the lane, and a PNG-capture path (`capture_page_as_png`) with its own tests. `cargo build` at the workspace root succeeds with this crate in it. **This count is a snapshot rather than an invariant** — it has moved several times in one day already and will keep moving; a stale figure here should be re-measured with `cargo test -p blaze-gui` rather than trusted.
@@ -64,10 +77,18 @@ blaze-gui/
 ├─ Cargo.toml
 ├─ CLAUDE.md                       this file
 ├─ assets/
-│  ├─ measured_rates.json          THE ONLY SOURCE OF NUMBERS. Four architectures,
-│  │                               each with stock rates, the planner's timeline, its
+│  ├─ measured_rates.json          THE SOURCE OF EVERY RATE. Four architectures, each
+│  │                               with stock rates, the planner's timeline, its
 │  │                               decision, and a provenance stamp. Embedded with
 │  │                               include_str!, so the binary is cwd-independent
+│  ├─ classification_matrix.json   THE SOURCE OF EVERY VERDICT, and a DATED SNAPSHOT
+│  │                               rather than a live view: 37 rows transcribed from
+│  │                               crates/blaze-bench/CLAUDE.md's classification table
+│  │                               and width sweep at bench-file commit 5c88444. Two
+│  │                               instruments, four groups, per-row band, SNR,
+│  │                               provisional and cited flags, plus the two flippers.
+│  │                               Read only by the evidence matrix page. Its own
+│  │                               provenance contract has a section below
 │  ├─ flame_corpus.txt             The flame's shape source: 149 frames of ASCII level
 │  │                               grids from four reference animations, generated from
 │  │                               design/flame/flame-data.js by the command in its own
@@ -171,7 +192,19 @@ blaze-gui/
    │                               content width. Its verdict columns ("Blaze wins when"
    │                               / "loses when") are animated badges whose every figure
    │                               is derived through `RaceModel`, never written
-   ├─ render_stub_page.rs          the four placeholders
+   ├─ derive_guessed_lane_setup.rs which architecture and which stock arm each of the two
+   │                               guessed-a-setting lanes opens on, and what its outcome
+   │                               is. Pure arithmetic over the rates; no egui. Nothing in
+   │                               it names an architecture
+   ├─ render_two_arm_race_lane.rs  the two-column race BOTH guessed lanes are drawn from:
+   │                               arm columns, the cumulative and gap charts, the hover
+   │                               readout, the explanation column and the transport. One
+   │                               module for both, so the pair cannot drift apart
+   ├─ render_guessed_right_page.rs the anti-hype lane's identity and its own acceptance
+   │                               tests: the gap settles onto exactly the fee
+   ├─ render_guessed_wrong_page.rs the runaway lane's identity and its own acceptance
+   │                               tests: the gap only ever grows
+   ├─ render_stub_page.rs          orphaned, see Gaps
    ├─ draw_diverging_bars.rs       bars anchored at zero: right for a gain, left for a
    │                               loss, at equal weight. Linear or signed-logarithmic,
    │                               because +1411% and -4.2% cannot share a linear axis
@@ -187,6 +220,28 @@ blaze-gui/
    │                               because the point is that it is a space rather than a
    │                               third setting
    ├─ draw_chart_primitives.rs     axes, ticks, dashed lines, range mapping
+   ├─ load_classification_matrix.rs
+   │                               serde types over assets/classification_matrix.json, plus
+   │                               every derivation the matrix page draws: the category
+   │                               counts, the spread's row set and its two extremes, the
+   │                               per-category card lists, the unresolved rows and the
+   │                               batch-axis sweep. The counting rule lives here, in one
+   │                               function, because it is the page's whole honesty claim
+   ├─ render_evidence_matrix_page.rs
+   │                               the evidence matrix: provenance strip, the three category
+   │                               cards against the 5/5/5 target, the fusion-worth spread,
+   │                               one card per measured cell with provisional cells hatched,
+   │                               the two category flippers drawn as a seam, the batch-axis
+   │                               null, and the shapes that resolved nothing
+   ├─ model_designer_shape.rs      the designer's model, and the only place in the crate that
+   │                               COMPUTES a rate rather than reading one. Turns a chosen
+   │                               shape into the four rates RaceModel consumes, and decides
+   │                               what may be estimated from what. Pure arithmetic, no egui
+   ├─ render_experiment_designer_page.rs
+   │                               the experiment designer: architecture chooser, shape
+   │                               steppers with measured-value chips, transport, the
+   │                               MEASURED/ESTIMATE contract, three arm readouts and the
+   │                               lane's own two charts over a synthetic architecture
    ├─ draw_cumulative_race_chart.rs
    │                               solid lines are the run as drawn, dashed are the exact model
    ├─ draw_step_latency_chart.rs   milliseconds per step, per arm. The only view where the
@@ -224,6 +279,18 @@ cargo run -p blaze-gui -- --screenshot lane --out /path/to/lane.png --size 1440x
     simulated time) and must stay there or higher for a page carrying an
     `egui::Area` — see capture_page_as_png's own module doc and the trap
     below for why. Exit 2 on an unknown page or a write failure.
+
+cargo run -p blaze-gui -- --design mlp1025 --width 1024
+    The experiment designer's model with no window, as one JSON object: the four
+    rates, the work scale, the fusion worth, the decision, whether the shape is
+    MEASURED or an ESTIMATE, and the sentence saying where the worth came from.
+    --design takes an architecture key from measured_rates.json and defaults to
+    mlp1025. Every shape parameter of that architecture is settable by its own
+    name: --batch, --width, --depth, --seq, --dim, --size, --channels.
+    Exit 2 on an unknown architecture, a non-numeric value, or a value outside
+    the measured range. This is how the estimate model is checked without
+    looking at the page, and it is what proves the alignment flip: --width 1024
+    and --width 1025 return opposite decisions.
 
 cargo run -p blaze-gui -- --flame-preview --seconds 3
     Render the ignition flame as text.
@@ -326,6 +393,55 @@ Drawing one rectangle per *operation* rather than per *group* is what makes both
 
 **Hover is real everywhere the mock has it.** Result cards warm their border through `card_warm` and lift 2pt, height-neutrally, so nothing below them moves as a pointer travels along the row. A hovered bar swaps its annotation for the exact seconds behind the percentage, in place, rather than raising a tooltip that would cover the neighbouring bars the hovered one is being compared against.
 
+---
+
+## The two guessed-a-setting lanes
+
+A user of stock Burn has one switch with two positions, `fusion = full | none`, and no way to know which position is right for the architecture in front of them. These two pages are that switch shown in both positions, against Blaze.
+
+**They open on the same workload on purpose.** `derive_guessed_lane_setup::default_architecture_key` ranks the bundled architectures by `switch_leverage` - the ratio of the slower stock rate to the faster one - and both lanes take the winner, so the pair reads as two positions of one switch rather than as two unrelated races. On today's data that is the elementwise chain at 14.4x. Nothing names an architecture; adding a fifth to the data file re-decides both defaults on its own. The right-hand lane applies one extra filter first, described below.
+
+| | guessed-right | guessed-wrong |
+|---|---|---|
+| stock arm raced | the faster setting | the slower one |
+| what Blaze does | matches its rate, or beats it | beats it, always |
+| the gap chart | dives to the fee, then flat | climbs, and keeps climbing |
+| crossover marker | drawn when there genuinely is one | never drawn, and that is correct |
+| headline figure | the selection fee, in seconds | ms wasted per step |
+
+**The right-hand lane's copy forks, and the fork is derived.** `guessed_right_outcome` returns `FeeForever` when the settled rate merely matches the correct setting - the case on the chain, the CNN and the residual MLP - and `Repaid { crossover_step }` when Blaze beats even the correct setting, which is attention, where the plan it finds is one the switch cannot express at either position. The page says "the entire cost of measuring, paid once" in the first case and "repaid by step 673" in the second. `the_right_hand_lanes_headline_figure_matches_the_architectures_own_outcome` pins that per architecture, so the page cannot claim a repayment that never happens.
+
+The default deliberately prefers a `FeeForever` workload. An architecture where Blaze overtakes the lucky guess flatters Blaze and thereby defeats the lane, whose whole job is to be the honest column that makes the other two believable. Attention is one picker click away for anyone who wants it.
+
+**The wrong-hand lane draws no crossover marker, and that is a decision rather than an omission.** Blaze warms up on the framework's own plan, which is never slower than the wrong setting, so it leads from the first step and there is nothing to cross. `RaceModel::crossover_step_vs` reports the settle step there off a negative fee, and drawing it would put a diamond on a moment where nothing happened. The forward element on that lane is the projection instead, captioned with the gap at the horizon, because "widens without limit" is an adverb until it is a number at a stated step.
+
+### What is derived, and from what
+
+Every figure on both pages comes through `RaceModel` from `assets/measured_rates.json`. Nothing is written into the UI. The load-bearing ones:
+
+```
+the fee            selection_fee_seconds_vs(the lane's own arm)
+the gap            cumulative_seconds(arm) - cumulative_seconds(Blaze), at the step
+the per-step gain  rate_ms(arm) - rate_ms(Blaze), floored at zero
+the crossover      crossover_step_vs(the lane's own arm), and only when the fee is positive
+the A/B figure     cumulative_seconds(StockFull) + cumulative_seconds(StockNone) at 1200 steps
+```
+
+The 1200 steps in that last row match the project's own branch 2 table, which is reported at N=1200, so the A/B figure and the across-workloads block are comparable with the record rather than with a run length chosen for this page.
+
+The fee the right-hand lane leads with on its default workload is **0.3888 s**, which is the root record's chain fee of 0.38 s reproduced through the simulator rather than restated.
+
+### Checking them without a screen
+
+```
+cargo run -p blaze-gui -- --headless --lane guessed-right --steps 1200 | tail -1
+cargo run -p blaze-gui -- --headless --lane guessed-wrong  --steps 1200 | tail -1
+cargo run -p blaze-gui -- --headless --lane guessed-right --arch attention --steps 1200 | tail -1
+```
+
+The verdict object carries a `lane_view` block: the reference arm, the gap at the end and at half the run, the per-step gain, the fee against that arm, and the repayment step or null. **`--lane` now changes the verdict, not only the architecture.** It used to select an architecture and nothing else, so the verdict reported the gap against the *best* stock arm on both pages - the right reference on one of them and silently the wrong one on the other. The three commands above are the two lanes' two shapes plus the repaid branch: a gap flat at -0.3888 s at both horizons, a gap that doubles from 24.79 to 49.96 s, and a repayment at step 673.
+
+
 ## The data contract
 
 `assets/measured_rates.json` is the only place a number enters this crate. Per architecture:
@@ -352,6 +468,43 @@ The adaptive arm's cumulative time is piecewise linear with two knots: it runs a
 
 **Adding an architecture is a data edit, not a code edit.** Add an object to the array and it is immediately reachable through `--arch`.
 
+### `assets/classification_matrix.json` is a dated snapshot, and that is a contract rather than a caveat
+
+The second data file, added 2026-08-24 with the evidence matrix page. It answers a different question from `measured_rates.json` (what category is this architecture in, rather than how fast does it run) and it is stamped at a different commit, which is why it is a separate file rather than more fields on the first.
+
+**It is a transcription of `crates/blaze-bench/CLAUDE.md`'s classification table and width sweep, taken at that file's commit `5c88444`, with repository head `109d198`.** The sweep that fills that table is still running, so rows may have been appended upstream since. The snapshot therefore carries `provenance.kind = "dated snapshot"`, `snapshot_commit`, `repo_head_at_snapshot` and a `staleness_note`, and the page prints all four in its provenance strip. **Refreshing it means re-transcribing from the bench file and re-stamping the commit**, and the tests that pin the counts and the spread's two extremes are what tell you the refresh changed something.
+
+Four rules govern what the data may claim, and each one exists because the alternative would overstate the result:
+
+| Rule | Why |
+|---|---|
+| `instrument` is `classification` or `width_sweep`, and the two are never mixed into a count | A classification row pays a full plan search and takes a verdict. A width-sweep row is a forced-plan screen with no enumeration and no selection, so it answers only what fusion is worth. The bench file states plainly that a number taken under one protocol cannot be compared with one taken under the other |
+| Category counts are distinct `(architecture, verdict)` pairs over classification rows, excluding `provisional` and `unclassifiable` | Counting cells rather than architectures would put the chain's four batch rows into the full-fusion total and read as a far more complete sweep than the one that ran |
+| An architecture that flips category is counted in **both** | The residual MLP genuinely is a full-fusion workload at width 1024 and a no-fusion workload at width 1025. That is the finding, not a double count |
+| `group = "batch_axis"` rows are off the spread and off the category cards | They are a swept null about one axis rather than a classification. Their largest cell reads +3733% and would dominate any scale it shared. They have their own section on the page |
+
+`short_label` exists because the spread chart's label column is a fixed width and a clipped label hid exactly the distinction the page exists to draw: the first capture rendered `attention dim 256` and `attention dim 257` as the same visible string. A test pins every spread label to fifteen characters and to uniqueness.
+
+**The derived figures the snapshot currently produces are 8 full fusion, 2 intermediate and 2 no fusion against a target of 5 each**, with two provisional intermediates and one architecture unresolved. That imbalance is the recorded story rather than a defect: the intermediate category is the one the sweep was launched to fill and it is still the emptiest.
+
+### The designer is the only place in the crate that computes a rate
+
+Everywhere else, a number is read from a file. `model_designer_shape.rs` derives one, which is a different kind of claim, so the whole module is built around saying so.
+
+It produces the four rates `RaceModel` consumes, from four derivations: a work scale (an arithmetic cost proxy against the architecture's measured base shape), the fusion worth at the chosen shape, the selection fee (carried across as the base's own sampling premium over its settled rate, so it scales with step cost on its own), and the intermediate advantage, which applies only where an intermediate plan was actually measured to win.
+
+**At the base shape it replays rather than models.** `design()` returns the bundled architecture untouched when every parameter is at its measured value. That is not an optimisation: running the base shape through the derivation produced numbers *close* to the measurements and not equal to them, because the fusion-worth figure the sweep recorded for a shape and the figure the branch-2 rates were taken under are two different measurements. A test caught it, and the fix is what makes the `MEASURED` badge a claim rather than a decoration. A reader can verify it by moving a parameter and moving it back.
+
+Three refusals are load-bearing, and each cites the bench folder rather than inventing a mechanism:
+
+- **The residual MLP is interpolated within its alignment class and never across it.** The governing variable is divisibility of the matmul inner dimension by the vector width, on four rows in both directions. Averaging 1024 and 1025 would manufacture a value at a width the mechanism says cannot exist.
+- **That mechanism is not applied to attention.** The bench file says alignment explains the MLP and does not explain attention: dim 384 is divisible by 128 and still refuses fusion. Attention interpolates over its own measured dims and claims no rule. Because dim is a whole number and the measured points either side of the flip are 256 and 257, no interpolated value is ever produced across the discontinuity.
+- **Nothing is estimated outside the measured range.** Every parameter's range is what was swept, and neither the chooser nor `--design` can leave it.
+
+An architecture with no swept axis (the CNN) holds its fusion worth at the base value and says so in words, rather than inventing an axis it was never measured on.
+
+**Trap: `--design`'s per-parameter flags include `--width`, which `--layout-report` also uses.** The two never collide, because `--layout-report` is a presence-triggered branch checked earlier and returns before `--design` is reached. Anything added between them needs to keep that ordering.
+
 ---
 
 ## Invariants
@@ -373,6 +526,7 @@ Each of these produced a plausible-looking result rather than an obvious failure
 - **`ui.scope` inherits the surrounding layout.** A scope inside a horizontal row lays its children out *side by side*, so a column built with `scope` puts its clock beside its title instead of beneath it. Use `allocate_ui_with_layout` with `Layout::top_down`.
 - **`Layout::right_to_left` places an item's *left* edge at the rectangle's right edge and grows outward.** Measured directly: a 35pt string in a row ending at x=400 was drawn across 400..435. `place_row_with_left_and_right` right-aligns by choosing the origin instead, which needs the right-hand width to be *measured* rather than guessed.
 - **A wrapping label placed beside another widget has no width to wrap inside** and collapses into a vertical column of single words. Put the bullet character inside the string.
+- **A screenshot cannot tell you a glyph is missing, and the glyph guard can.** Building the designer's shape stepper, its minus control was written as `\u{2212}` MINUS SIGN, which is the typographically correct character next to a plus. None of the five bundled faces carries it. The capture of the page looked entirely correct: at 12.5pt the fallback rendered as something close enough to a dash that it read as one, in three separate reviews of three separate screenshots. What caught it was `inspect_layout_geometry::tests::no_page_draws_a_character_the_copy_rules_ban_or_the_fonts_lack`, mechanically, on a character nobody had thought to check. The fix is an ASCII hyphen. The general property: **the screenshot instrument answers whether a page is beautiful and cannot answer whether a glyph exists**, so a new character in copy is a question for the guard rather than for the eye, and the two instruments are not substitutes.
 - **egui's bundled fonts do not contain `★ ✂ ✓ ✗ ⚙`.** They render as empty boxes. The mockup this app is ported from uses all five. `design_tokens::verified_glyphs` and its tests are the guard; every glyph there was checked against the Hack cmap. **The 2026-08-24 typeface swap did not invalidate that check, and only because Hack was kept** — the five bundled faces were added *in front of* egui's own rather than replacing them, so the glyph set the app can draw only grew, and a check that passed against Hack still passes. Had Hack been dropped, every one of these verifications would have become unfounded in silence; see the fallback-chain row in Decisions.
 - **A port of a numeric program is a port of its rounding, not only its formulas.** The flame engine matched its reference exactly at frame 30 and differed in 455 of 2128 cells by frame 120, because the crossfade counter was an `f32` accumulating a sixth per update while the reference accumulates in `f64`. The drift moved a transition boundary by a whole frame, and from there the walk was on a different path for good. A second instance of the same class: the frame distance that ranks jump candidates subtracted in `f32` and widened afterwards, which moved the result by one part in ten million and swapped two equally distant candidates. Neither looked wrong on screen. Both were caught only by asserting equality against reference frames, which is why that fixture exists.
 - **epaint panics on drop if a font atlas update was never consumed.** The layout inspector has no renderer, so it clears `textures_delta` explicitly each frame.
@@ -408,6 +562,9 @@ Each of these produced a plausible-looking result rather than an obvious failure
   **The deeper finding is that the arm columns grew on content, not on chrome.** Inter is wider than Ubuntu-Light, so at the narrowest supported window the three column descriptions wrap to more lines, and the arm-column card rendered **366pt against the 300pt `COLUMN_HEIGHT` claimed** — pure text reflow. That is why the fix is `log_height`, derived from the window's own budget: the log pane is the lane's only genuinely elastic row (everything else is one line of real content whose height the fonts decide, while the log is a scrolling tail where two fewer lines cost nothing), so it is what absorbs a short window. It evaluates to the mock's full 140pt at 1440x920 and only starts giving ground below roughly 820pt of content height. **The general rule: a reserved dimension that is not measured from the font is a latent break waiting for the next typeface, and it fails by pushing content off-screen rather than by erroring.**
 
 ---
+- **`Ui::scope_builder` charges its content's height to the parent a second time, and `Ui::new_child` does not.** The two look interchangeable and differ in exactly one line: `scope_builder` calls `advance_cursor_after_rect(child.min_rect())` on the way out. Drawing into a rectangle that has *already* been allocated with `allocate_exact_size` therefore advances the parent cursor twice. Measured on the guessed lanes at 1080x720: a 490pt body allocated once, drawn as two `scope_builder` columns, left the parent cursor at y=759 in a 720pt window, and the transport row below it was pushed off the bottom. `new_child` builds the same child `Ui` and leaves the cursor alone, which is what a fixed two-column body actually wants. `place_row_with_left_and_right::place_row` uses the `scope_builder` form on the same allocate-then-draw shape; it has not bitten there because its content is a single short row, but the mechanism is identical and it is the first place to look if a row ever grows unexpectedly.
+- **A non-scrolling page that overflows reports NO layout problem, because egui culls the overflow before it is painted.** This file already records the mirror of this for scrolling pages checked at window height; the same mechanism hides the opposite failure. Both guessed lanes at 1080x720 with the rail open had their entire transport row below the fold - no Pause, no Restart, no speed selector - while the edge-inset, gutter, overlap and off-screen laws all reported clean, because a widget that is never painted emits no shape for any of them to see. **A geometry law can only ever be evidence about what was drawn.** The guard is a positive assertion instead: `both_guessed_lanes_keep_their_transport_on_screen_at_the_narrowest_window` requires the transport's own strings to be *present* at the floor size, in both rail states. Any fixed-height page added later needs its own version of that assertion; the laws will not supply one.
+- **A card's width is a request, and an over-wide row inside it is granted rather than clipped.** `ui.set_width(inner)` does not stop an `ui.horizontal` whose children total more than `inner` - the card grows instead, and every sibling to its right moves. On the guessed lanes this put the explanation card 8pt from the right window edge at 1080x720 rail-open, which the edge-inset law did catch, and the cause was two rows inside a column card: a clock beside a rate, and a title beside a badge. `place_row_with_left_and_right::place_row` is the fix, because it bounds both halves against a width the caller already knows. Two further guards came with it, both derived rather than tuned: the clock's font shrinks to whatever fits when the number reaches three digits of seconds, and the badge beside a column title is dropped entirely when keeping it would truncate the title, since which arm a column is is the one thing that column cannot afford to lose.
 
 ## Findings
 
@@ -452,6 +609,12 @@ Each of these produced a plausible-looking result rather than an obvious failure
 
 ## Gaps, and what is deliberately not done
 
+- **`render_stub_page.rs` is now orphaned and is deliberately left in place for one more pass.** The evidence matrix and the experiment designer were the last two pages routed to it, and both were replaced on 2026-08-24; `StubPage` compiles with a dead-code warning and nothing constructs it. It was not deleted in that change because the two guessed-a-setting pages were being replaced concurrently by another hand in the same file set, and removing a module while a sibling is still editing around it is how a merge loses work rather than code. **The next pass over this crate should delete `render_stub_page.rs` and its `mod` line**, confirming first that a search for `StubPage` returns nothing outside the module itself.
+
+- **The matrix page's snapshot will go stale, and nothing warns you automatically.** `assets/classification_matrix.json` is stamped at bench-file commit `5c88444`; the sweep that fills the upstream table is still running. The page says so in words, which is the honest floor rather than the fix. A real fix would be a check that compares the stamped commit against the bench file's current one and fails when they diverge, and it is not built. Until it is, refreshing the snapshot is a manual re-transcription, and the tests pinning the counts and the spread's extremes are what tell you the refresh moved something.
+
+- **The designer's work-scale proxy is unvalidated against any measurement.** The fusion-worth half of the model is anchored to measured cells and labelled per figure; the work scale is arithmetic (`b·d·w²` and friends) with nothing measured to check it against, because no architecture here was swept on batch and width and depth. So an estimate's *ratio* between arms rests on measured evidence while its *absolute* rate rests on a proxy. The page's ESTIMATE badge covers both, and it does not distinguish them. Distinguishing them would need a shape sweep that has not been run.
+
 - **The typeface gap is CLOSED as of 2026-08-24 — the mock's three families are bundled.** This bullet used to record it as the fleet's most valuable open decision; it was taken, before the page fleet ran, on the argument that it is one table today and four broken pages later. What remains open is one role, `body_strong`, described below.
 
   `assets/fonts/` carries five faces, all **SIL Open Font License 1.1**: `SpaceGrotesk-Bold.ttf` and `SpaceGrotesk-Medium.ttf` (Space Grotesk v2.0.0), `InterVariable.ttf` (Inter v4.1), and `JetBrainsMonoNL-Regular.ttf` / `-Bold.ttf` (JetBrains Mono, the **NL / no-ligatures** cut). They are `include_bytes!`-embedded so the binary stays cwd-independent, exactly as `measured_rates.json` is, and they cost about 5.7 MB.
@@ -486,7 +649,7 @@ Each of these produced a plausible-looking result rather than an obvious failure
 - **The landing page's appearance is unjudged.** Its geometry is checked exhaustively at four sizes plus a tall frame, its spacing rhythm was matched to the mockup's own margins, and every block it should carry is asserted present. Whether it *looks* like the approved mockup is a human judgement nobody has made, and the layout report cannot make it.
 - **The landing page's win/loss tripwire will fire on the next architecture, by design.** `the_page_shows_three_losses_and_one_win` asserts exactly that ratio, and the 4/4/4 sweep is the next thing in the project's queue, so the first architecture added will break it. That sits against this file's own claim that adding an architecture is a data edit rather than a code edit, and the tension is deliberate: the assertion exists so that a data edit which quietly turns every bar warm gets a human's attention. Update the expected counts in the same change that adds the architecture, and treat a failure as a prompt rather than a defect.
 - **The advantage chart's y-domain samples the noisy curve at 49 points.** At a very long horizon on an architecture with no crossover the per-pixel line can exceed that domain by up to the two arms' combined wobble, which on the residual MLP is about 0.7 s against a domain of 1.2 times a 1.5 s fee. Unreachable today, because the lane is fixed to attention, and it becomes reachable the moment another architecture gets a page.
-- **Four pages are stubs**: you guessed right, you guessed wrong, the evidence matrix, design your own. Each names its planned contents on screen.
+- **No page is a stub any more.** You guessed right and you guessed wrong were built on 2026-08-24; the evidence matrix and the experiment designer were replaced the same day. `render_stub_page.rs` survives as dead code and its own bullet above owns the deletion.
 - **The chain's and the CNN's noise bands were never measured.** They carry 0.7%, borrowed from the residual MLP's cross-round figure, and are labelled as a substitution in the data file's `noise_note`. Everything drawn from them is the right shape and the wrong amplitude.
 - **Visual quality is unverified.** Layout *correctness* is checked exhaustively by `--layout-report`; whether the result is beautiful is a human judgement nobody has made yet. Say so rather than implying a design review happened.
 - **The flame's fidelity is proven, its appearance is not.** The engine reproduces `design/flame/flame-lab.html` at every one of 2128 cells on four reference frames, twenty seconds apart and on two seeds, so the port is right. What nobody has judged is the *painting*: the lab draws square cells with a 1.35x font, and this app draws 0.62-aspect character cells with a 1.4x font, so glyph density and overlap differ from the lab whatever the engine does. If the flame ever looks wrong beside the lab, that geometry is the first thing to look at and the engine is the last.

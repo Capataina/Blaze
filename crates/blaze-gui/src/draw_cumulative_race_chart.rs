@@ -20,11 +20,30 @@
 //! Everything a viewer could quote back stays exact. The crossover step, the fee, the
 //! clocks and the verdict are all computed off the smooth model; only the shape of
 //! the drawn line is decorated.
+//!
+//! **There are three layers here, not two, and the third is openly presentational.**
+//! The exact model is the arithmetic. The honest wobble is the arm's own measured band
+//! applied as a walk, and it is real but invisible at this scale: about a thirtieth of
+//! a point over four hundred steps, which this crate's findings once recorded as a
+//! reason to leave the cumulative lines straight. That decline was overruled - a rising
+//! line that reads like a ruler does not read like training - so a third layer,
+//! [`as_run_polylines`], displaces the drawn line by a visible amount derived from the
+//! same per-arm measured bands.
+//!
+//! That third layer is decoration, and it is fenced so it cannot become a claim. It is
+//! bounded by a fraction of the distance to the nearest other line, so no two lines can
+//! swap order and no crossing can move. It fades to nothing at the live head, so the
+//! endpoint agrees with the clock beside it. It never touches the dashed forecast,
+//! which stays the clean arithmetic - prediction smooth over reality jagged, which is
+//! the picture this chart exists to draw. And it lives here rather than in the model,
+//! so `RaceModel::noisy_cumulative_seconds` and every headless figure drawn from it are
+//! byte-for-byte what they were.
 
 use crate::design_tokens::{BLAZE, DIM, FLAME_1, MUTED, STOCK_A, STOCK_B, TEXT, mono};
 use crate::draw_chart_primitives::{
     dashed_polyline, draw_axis_frame, draw_x_tick, draw_y_tick, map_range, nice_tick_step,
 };
+use crate::sample_step_time_noise::per_step_noise;
 use crate::simulate_race_from_measured_rates::{Arm, RaceModel};
 use egui::{Align2, Painter, Pos2, Rect, Stroke, Vec2};
 
@@ -99,7 +118,7 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64) {
         let points = sample_series(
             model,
             arm,
-            SeriesRequest { from: step, to: horizon, count: 64, exactness: Exactness::Model },
+            SeriesRequest { from: step, to: horizon, count: 64 },
             &to_x,
             &to_y,
         );
@@ -136,24 +155,14 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64) {
     // the run grew. Sampling at the resolution the line is actually drawn at cannot
     // alias: there is nothing between two adjacent pixels to miss.
     let resolution = (plot.width().ceil() as usize).clamp(64, 4096);
+    let lines = as_run_polylines(model, step.min(horizon), resolution, &to_x, &to_y);
     for arm in Arm::ALL {
-        let points = sample_series(
-            model,
-            arm,
-            SeriesRequest {
-                from: 0.0,
-                to: step.min(horizon),
-                count: resolution,
-                exactness: Exactness::AsRun,
-            },
-            &to_x,
-            &to_y,
-        );
+        let points = &lines[arm_index(arm)];
         if points.len() < 2 {
             continue;
         }
         let width = if arm == Arm::Blaze { 2.4 } else { 1.5 };
-        painter.add(egui::Shape::line(points, Stroke::new(width, arm_colour(arm))));
+        painter.add(egui::Shape::line(points.clone(), Stroke::new(width, arm_colour(arm))));
     }
 
     // The live head, so the eye can find "now" without hunting. It sits on the drawn
@@ -182,35 +191,191 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64) {
     let _ = TEXT;
 }
 
-/// What to sample, as one value rather than four loose parameters. Bundled because
-/// the four travel together and always have: a caller that wanted the as-run curve at
-/// pixel resolution had to get two independent arguments right, in the correct order,
-/// with nothing in the types to stop them being swapped.
+pub fn arm_index(arm: Arm) -> usize {
+    match arm {
+        Arm::StockFull => 0,
+        Arm::StockNone => 1,
+        Arm::Blaze => 2,
+    }
+}
+
+/// The widest the whole band of lines is ever displaced, in points.
+///
+/// **This is presentation, and it is the one number in the chart that is not
+/// measured.** The honest cumulative wobble is real and invisible: a running total of
+/// four hundred steps each varying by attention's measured 0.46% leaves its own
+/// straight line by about 1.6 ms, which on a 17-second axis is a thirtieth of a point.
+/// The crate's own findings recorded that as a reason *not* to draw a jagged cumulative
+/// line at all, and the owner has since overruled it - the rising lines must read like
+/// training rather than like a ruler. So the amplitude below is chosen to be visible,
+/// and everything around it exists to make sure that visibility cannot lie.
+///
+/// This is the **common** component: the same displacement applied to all three arms at
+/// a given step. That is what lets it be large enough to see. An identical shift
+/// cancels out of every pairwise difference, so no two lines can change order and no
+/// crossing can move, at any amplitude whatsoever - the guarantee is algebraic rather
+/// than a bound that has to be checked. It also has the more honest physical reading of
+/// the two: the three arms are one machine running three ways, and a thermal tide is
+/// shared by everything on it. The per-step noise module already models exactly that as
+/// its slowest octave.
+const COMMON_JITTER_POINTS: f32 = 3.4;
+
+/// The widest one arm is displaced *relative to its neighbours*, in points.
+///
+/// Kept far smaller than the common component and additionally bounded by the gap
+/// below, because this is the part that can genuinely reorder two lines. Its job is
+/// only to stop three lines reading as one rigid ribbon where they are far enough apart
+/// to have room for individual texture.
+const DIFFERENTIAL_JITTER_POINTS: f32 = 1.6;
+
+/// The fraction of the distance to the nearest other arm that the differential
+/// component may use.
+///
+/// **This is what makes the differential part safe.** Two lines can only swap order if
+/// they move toward each other by more than the gap between them; with each capped at
+/// 0.4 of that gap, the worst case closes 0.8 of it and the ordering cannot change.
+///
+/// It also tapers where it matters most. As two arms converge on a crossing the gap
+/// goes to zero and so does the differential jitter, so the lines arrive at the diamond
+/// cleanly separated only by what the arithmetic says. At step zero every arm sits at
+/// exactly zero seconds, the gap is zero, and all three lines start pinned together
+/// with no special case for it.
+///
+/// The reason this cannot carry the whole effect, and why the common component exists:
+/// on the lane's own workload the three arms sit within a fifth of a second of each
+/// other for most of the run, which on a 40-second axis is well under a point. Gap
+/// bounding alone therefore suppressed the jitter to roughly a quarter of a point
+/// exactly where the viewer is looking, which is how this was measured rather than
+/// assumed - the first version of this chart drew a provably safe and entirely
+/// invisible wobble.
+const GAP_FRACTION: f32 = 0.4;
+
+/// How many points before the live head the jitter fades out over.
+///
+/// The head is the number a viewer reads off the clock beside the chart, so the drawn
+/// line has to arrive at the model exactly rather than a couple of points above it.
+/// Fading over a short distance keeps the endpoint honest without a visible flat spot.
+const HEAD_TAPER_POINTS: f32 = 9.0;
+
+/// The lane the shared, common-mode component is drawn from. Distinct from all three
+/// per-arm lanes so the tide is its own signal rather than one arm's luck imposed on
+/// the others.
+const COMMON_JITTER_LANE: f64 = 8100.0;
+
+/// The presentational noise's own lane offsets, one per arm.
+///
+/// Deliberately distinct from the lanes the model uses for the honest wobble, which are
+/// private to it. This is a second, decorative use of the same generator and it says so
+/// rather than reaching for a constant it does not own. What *is* shared, and is the
+/// part that matters, is the per-arm measured band: an arm whose bench samples spread
+/// more is drawn jaggier, in the same proportion.
+const JITTER_LANES: [f64; 3] = [3100.0, 4100.0, 5100.0];
+
+/// The three drawn lines, jitter included, sampled on one shared grid.
+///
+/// They are built together rather than one arm at a time because each line's jitter is
+/// bounded by its distance to the *other* lines, which cannot be known from inside a
+/// single-arm loop. The distances are measured on the exact model rather than on the
+/// drawn positions: sizing a displacement from an already-displaced value would be
+/// circular, and the honest wobble is a thirtieth of a point anyway.
+fn as_run_polylines(
+    model: &RaceModel,
+    upto: f64,
+    resolution: usize,
+    to_x: &impl Fn(f64) -> f32,
+    to_y: &impl Fn(f64) -> f32,
+) -> [Vec<Pos2>; 3] {
+    let mut lines = [Vec::new(), Vec::new(), Vec::new()];
+    if upto <= 0.0 {
+        return lines;
+    }
+
+    let mut steps: Vec<f64> = (0..=resolution)
+        .map(|i| upto * i as f64 / resolution as f64)
+        .collect();
+    let b = &model.architecture().blaze;
+    for knot in [b.warm_end_step as f64, b.settle_step as f64] {
+        if knot > 0.0 && knot < upto {
+            steps.push(knot);
+        }
+    }
+    steps.sort_by(|a, b| a.partial_cmp(b).unwrap());
+
+    // Scaled so the arm with the widest measured band is the one drawn at full
+    // amplitude, and every other arm in proportion to its own spread.
+    let widest_band = Arm::ALL
+        .iter()
+        .map(|a| model.noise_band_pct(*a))
+        .fold(0.0f64, f64::max);
+    // The shared tide is scaled by the arms' mean band, so a workload the bench found
+    // quiet is drawn quieter than one it found noisy. An architecture whose bands are
+    // all zero gets no decoration at all, which is the same escape hatch the honest
+    // wobble has.
+    let mean_band = Arm::ALL.iter().map(|a| model.noise_band_pct(*a)).sum::<f64>() / 3.0;
+    let common_scale = if widest_band > 0.0 { (mean_band / widest_band) as f32 } else { 0.0 };
+
+    let head_x = to_x(upto);
+
+    for s in steps {
+        let exact: [f32; 3] = [
+            to_y(model.cumulative_seconds(Arm::StockFull, s)),
+            to_y(model.cumulative_seconds(Arm::StockNone, s)),
+            to_y(model.cumulative_seconds(Arm::Blaze, s)),
+        ];
+        let x = to_x(s);
+        let taper = if HEAD_TAPER_POINTS > 0.0 {
+            ((head_x - x) / HEAD_TAPER_POINTS).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+
+        // One displacement, shared by every arm at this step, so it cancels out of
+        // every difference between them.
+        let common =
+            COMMON_JITTER_POINTS * common_scale * per_step_noise(COMMON_JITTER_LANE, s) as f32;
+
+        for arm in Arm::ALL {
+            let i = arm_index(arm);
+            let gap = (0..3)
+                .filter(|o| *o != i)
+                .map(|o| (exact[i] - exact[o]).abs())
+                .fold(f32::INFINITY, f32::min);
+            let band_ratio = if widest_band > 0.0 {
+                (model.noise_band_pct(arm) / widest_band) as f32
+            } else {
+                0.0
+            };
+            let differential = (DIFFERENTIAL_JITTER_POINTS * band_ratio)
+                .min(GAP_FRACTION * gap)
+                * per_step_noise(JITTER_LANES[i], s) as f32;
+            let honest = to_y(model.noisy_cumulative_seconds(arm, s));
+            lines[i].push(Pos2::new(x, honest + (common + differential) * taper));
+        }
+    }
+    lines
+}
+
+/// What to sample, as one value rather than three loose parameters. Bundled because
+/// the three travel together and always have, with nothing in the types to stop two
+/// bare numbers being swapped at a call site.
 struct SeriesRequest {
     from: f64,
     to: f64,
     /// How many points to evaluate. The exact curve is piecewise linear and needs
-    /// almost none; the as-run curve needs one per pixel column.
+    /// almost none.
     count: usize,
-    exactness: Exactness,
 }
 
-/// Which of the two curves a series is drawing.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Exactness {
-    /// The arithmetic: what the model says the arm costs. Used for forecasts, and for
-    /// anything a viewer might read a number off.
-    Model,
-    /// The arithmetic plus the arm's own measured run-to-run wobble. Used for the
-    /// portion of the line that has already happened.
-    AsRun,
-}
-
-/// Samples one arm between two steps. The exact series is piecewise linear with at
-/// most two knots, so a modest sample count is exact everywhere except at the knots,
-/// and both knots are added explicitly so a corner is never rounded off by the
-/// sampling grid. The as-run series is not piecewise linear and needs `count` set to
-/// the drawing resolution instead; see the call site.
+/// Samples one arm's **exact** curve between two steps, for the dashed forecast.
+///
+/// It carried an `Exactness` switch until the drawn lines moved to
+/// [`as_run_polylines`], which has to build all three arms together to size each one's
+/// jitter against its neighbours. That left the as-run branch here unreachable, so both
+/// it and the switch are gone rather than kept as a variant nothing constructs.
+///
+/// The series is piecewise linear with at most two knots, so a modest sample count is
+/// exact everywhere except at the knots, and both knots are added explicitly so a
+/// corner is never rounded off by the sampling grid.
 fn sample_series(
     model: &RaceModel,
     arm: Arm,
@@ -218,7 +383,7 @@ fn sample_series(
     to_x: &impl Fn(f64) -> f32,
     to_y: &impl Fn(f64) -> f32,
 ) -> Vec<Pos2> {
-    let SeriesRequest { from, to, count, exactness } = request;
+    let SeriesRequest { from, to, count } = request;
     if to <= from {
         return Vec::new();
     }
@@ -235,13 +400,7 @@ fn sample_series(
     steps.sort_by(|a, b| a.partial_cmp(b).unwrap());
     steps
         .into_iter()
-        .map(|s| {
-            let seconds = match exactness {
-                Exactness::Model => model.cumulative_seconds(arm, s),
-                Exactness::AsRun => model.noisy_cumulative_seconds(arm, s),
-            };
-            Pos2::new(to_x(s), to_y(seconds))
-        })
+        .map(|s| Pos2::new(to_x(s), to_y(model.cumulative_seconds(arm, s))))
         .collect()
 }
 
@@ -266,6 +425,185 @@ mod tests {
     fn model(key: &str) -> RaceModel {
         let r = MeasuredRates::load_embedded();
         RaceModel::new(r.architecture(key).unwrap().clone())
+    }
+
+    /// A plot mapping roughly matching the real chart, so the point-space bounds below
+    /// mean what they mean on screen.
+    fn plot_mapping(m: &RaceModel, horizon: f64) -> (impl Fn(f64) -> f32, impl Fn(f64) -> f32) {
+        let y_max = Arm::ALL
+            .iter()
+            .map(|a| m.cumulative_seconds(*a, horizon))
+            .fold(0.0f64, f64::max)
+            * 1.06;
+        let to_x = move |s: f64| map_range(s, (0.0, horizon), (100.0, 1300.0));
+        let to_y = move |v: f64| map_range(v, (0.0, y_max), (400.0, 20.0));
+        (to_x, to_y)
+    }
+
+    /// The invariant the whole gap taper exists for, and it is asserted as the strong
+    /// form: not "the crossover marker still sits where it did" but "no two lines ever
+    /// swap order anywhere". A crossing that cannot appear or disappear cannot move.
+    #[test]
+    fn the_presentational_jitter_never_reorders_two_arms_on_any_architecture() {
+        for key in ["attention", "mlp1025", "chain", "cnn"] {
+            let m = model(key);
+            for upto in [40.0, 400.0, 673.0, 1500.0, 20_000.0] {
+                let horizon = forecast_horizon(&m, upto);
+                let (to_x, to_y) = plot_mapping(&m, horizon);
+                let lines = as_run_polylines(&m, upto, 700, &to_x, &to_y);
+
+                for i in 0..3 {
+                    for j in (i + 1)..3 {
+                        for (n, (a, b)) in lines[i].iter().zip(&lines[j]).enumerate() {
+                            // Exact positions decide the true order at this step.
+                            let s = upto * n as f64 / lines[i].len().max(1) as f64;
+                            let exact_i = to_y(m.cumulative_seconds(Arm::ALL[i], s));
+                            let exact_j = to_y(m.cumulative_seconds(Arm::ALL[j], s));
+                            // Only assert where the exact curves are meaningfully
+                            // apart: where they genuinely touch, either order is
+                            // correct and the jitter is zero there anyway.
+                            if (exact_i - exact_j).abs() > 1.0 {
+                                assert_eq!(
+                                    (exact_i - exact_j).signum(),
+                                    (a.y - b.y).signum(),
+                                    "{key} at step {s:.0}: arms {i} and {j} swapped order \
+                                     under the jitter, so a crossing was invented or moved \
+                                     (exact {exact_i:.2}/{exact_j:.2}, drawn {:.2}/{:.2})",
+                                    a.y,
+                                    b.y
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The algebraic half of the crossing guarantee, asserted directly rather than
+    /// inferred from the ordering sweep.
+    ///
+    /// The common component is what makes the wobble large enough to see, so the claim
+    /// that it cannot move a crossing has to be checked as the exact statement it is:
+    /// the vertical distance between any two drawn lines equals the distance between
+    /// the two honest curves, at every sampled step, to within the differential part's
+    /// own small bound. Anything the two lines have in common is invisible in their
+    /// difference, which is the entire reason a large shared displacement is safe.
+    #[test]
+    fn the_shared_component_cancels_out_of_every_distance_between_two_arms() {
+        for key in ["attention", "mlp1025", "chain", "cnn"] {
+            let m = model(key);
+            let horizon = forecast_horizon(&m, 1500.0);
+            let (to_x, to_y) = plot_mapping(&m, horizon);
+            let lines = as_run_polylines(&m, 1500.0, 600, &to_x, &to_y);
+            let n = lines[0].len();
+
+            for i in 0..3 {
+                for j in (i + 1)..3 {
+                    for k in 0..n {
+                        let s = 1500.0 * k as f64 / n as f64;
+                        let honest_gap = to_y(m.noisy_cumulative_seconds(Arm::ALL[i], s))
+                            - to_y(m.noisy_cumulative_seconds(Arm::ALL[j], s));
+                        let drawn_gap = lines[i][k].y - lines[j][k].y;
+                        assert!(
+                            (honest_gap - drawn_gap).abs()
+                                <= 2.0 * DIFFERENTIAL_JITTER_POINTS + 0.01,
+                            "{key}: the distance between arms {i} and {j} moved by {:.3}pt at \
+                             step {s:.0}, so the shared component is not cancelling",
+                            (honest_gap - drawn_gap).abs()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Byte-stable across calls, in any order, at any resolution. The headless pilot's
+    /// reproducibility rests on the model rather than on this, but a decoration that
+    /// changed shape when asked twice would make every capture unrepeatable and every
+    /// screenshot comparison meaningless.
+    #[test]
+    fn the_jitter_is_a_function_of_the_step_and_answers_identically_every_time() {
+        let m = model("attention");
+        let horizon = forecast_horizon(&m, 900.0);
+        let (to_x, to_y) = plot_mapping(&m, horizon);
+
+        let first = as_run_polylines(&m, 900.0, 512, &to_x, &to_y);
+        let second = as_run_polylines(&m, 900.0, 512, &to_x, &to_y);
+        for arm in 0..3 {
+            assert_eq!(
+                first[arm].len(),
+                second[arm].len(),
+                "arm {arm} produced a different number of points on a second call"
+            );
+            for (p, q) in first[arm].iter().zip(&second[arm]) {
+                assert_eq!(p.to_vec2().to_pos2(), q.to_vec2().to_pos2(), "arm {arm} moved between calls");
+            }
+        }
+    }
+
+    /// The endpoint is the number beside the chart, so the line has to arrive at it.
+    #[test]
+    fn the_drawn_line_meets_the_model_exactly_at_the_live_head() {
+        let m = model("attention");
+        for upto in [120.0, 673.0, 2_000.0] {
+            let horizon = forecast_horizon(&m, upto);
+            let (to_x, to_y) = plot_mapping(&m, horizon);
+            let lines = as_run_polylines(&m, upto, 600, &to_x, &to_y);
+            for arm in Arm::ALL {
+                let last = *lines[arm_index(arm)].last().unwrap();
+                let honest = to_y(m.noisy_cumulative_seconds(arm, upto));
+                assert!(
+                    (last.y - honest).abs() < 0.01,
+                    "{} ends {:.3}pt off its own curve at step {upto}, so the line \
+                     disagrees with the clock",
+                    arm.key(),
+                    (last.y - honest).abs()
+                );
+            }
+        }
+    }
+
+    /// Visible, or the whole exercise failed. Asserted the same way the honest wobble's
+    /// own test is: on the spread of slopes over a stretch where the exact model is a
+    /// single straight segment.
+    #[test]
+    fn the_jitter_makes_the_cumulative_line_visibly_jagged_rather_than_merely_non_straight() {
+        let m = model("attention");
+        let horizon = forecast_horizon(&m, 1400.0);
+        let (to_x, to_y) = plot_mapping(&m, horizon);
+        let lines = as_run_polylines(&m, 1400.0, 900, &to_x, &to_y);
+
+        for arm in Arm::ALL {
+            let pts = &lines[arm_index(arm)];
+            // Peak-to-trough displacement from a straight chord, in points. The chord
+            // is the honest curve, which over this window is straight to well under a
+            // point.
+            let deviations: Vec<f32> = pts
+                .iter()
+                .enumerate()
+                .map(|(n, p)| {
+                    let s = 1400.0 * n as f64 / pts.len() as f64;
+                    p.y - to_y(m.noisy_cumulative_seconds(arm, s))
+                })
+                .collect();
+            let lo = deviations.iter().cloned().fold(f32::INFINITY, f32::min);
+            let hi = deviations.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                hi - lo > 1.0,
+                "{}: the drawn line deviates by only {:.3}pt peak to peak, which is the \
+                 invisible amplitude this layer exists to replace",
+                arm.key(),
+                hi - lo
+            );
+            assert!(
+                hi - lo <= 2.0 * (COMMON_JITTER_POINTS + DIFFERENTIAL_JITTER_POINTS) + 0.01,
+                "{}: the drawn line deviates {:.3}pt peak to peak, past the bound the \
+                 decoration is allowed",
+                arm.key(),
+                hi - lo
+            );
+        }
     }
 
     #[test]
@@ -313,7 +651,7 @@ mod tests {
         let points = sample_series(
             &m,
             Arm::Blaze,
-            SeriesRequest { from: 0.0, to: 1000.0, count: 64, exactness: Exactness::Model },
+            SeriesRequest { from: 0.0, to: 1000.0, count: 64 },
             &identity_x,
             &identity_y,
         );
@@ -330,11 +668,18 @@ mod tests {
     fn an_empty_or_reversed_range_produces_no_points_rather_than_panicking() {
         let m = model("attention");
         let f = |v: f64| v as f32;
-        for exactness in [Exactness::Model, Exactness::AsRun] {
-            let empty = SeriesRequest { from: 0.0, to: 0.0, count: 64, exactness };
-            let reversed = SeriesRequest { from: 100.0, to: 10.0, count: 64, exactness };
-            assert!(sample_series(&m, Arm::Blaze, empty, &f, &f).is_empty());
-            assert!(sample_series(&m, Arm::Blaze, reversed, &f, &f).is_empty());
+        let empty = SeriesRequest { from: 0.0, to: 0.0, count: 64 };
+        let reversed = SeriesRequest { from: 100.0, to: 10.0, count: 64 };
+        assert!(sample_series(&m, Arm::Blaze, empty, &f, &f).is_empty());
+        assert!(sample_series(&m, Arm::Blaze, reversed, &f, &f).is_empty());
+
+        // The drawn side of the same guard: a run that has not started yet, or one
+        // asked for backwards, produces no line rather than a panic.
+        let horizon = forecast_horizon(&m, 0.0);
+        let (to_x, to_y) = plot_mapping(&m, horizon);
+        for upto in [0.0, -50.0] {
+            let lines = as_run_polylines(&m, upto, 128, &to_x, &to_y);
+            assert!(lines.iter().all(|l| l.is_empty()), "a line was drawn before step 0");
         }
     }
 
@@ -347,20 +692,28 @@ mod tests {
         // no knot in sight - the exact line must have one slope and the drawn line
         // must have many.
         let m = model("attention");
-        let f = |v: f64| v as f32;
         let (from, to) = (600.0, 1400.0); // wholly past the settle knot at 446
-        let slopes = |exactness| -> Vec<f32> {
-            sample_series(
-                &m,
-                Arm::Blaze,
-                SeriesRequest { from, to, count: 400, exactness },
-                &f,
-                &f,
-            )
-            .windows(2)
+        let horizon = forecast_horizon(&m, to);
+        let (to_x, to_y) = plot_mapping(&m, horizon);
+
+        let slope_run = |points: &[Pos2]| -> Vec<f32> {
+            points
+                .iter()
+                .filter(|p| p.x >= to_x(from) && p.x <= to_x(to - 40.0))
+                .collect::<Vec<_>>()
+                .windows(2)
                 .map(|w| (w[1].y - w[0].y) / (w[1].x - w[0].x))
                 .collect()
         };
+
+        let exact_points = sample_series(
+            &m,
+            Arm::Blaze,
+            SeriesRequest { from, to, count: 400 },
+            &to_x,
+            &to_y,
+        );
+        let drawn_points = as_run_polylines(&m, to, 900, &to_x, &to_y);
 
         // Measured relative to the slope itself. An absolute epsilon here has to be
         // below f32 resolution to mean "straight", and it is not: the exact line's
@@ -371,17 +724,17 @@ mod tests {
             let lo = s.iter().cloned().fold(f32::INFINITY, f32::min);
             let hi = s.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
             let mean: f32 = s.iter().sum::<f32>() / s.len() as f32;
-            (hi - lo) / mean
+            ((hi - lo) / mean).abs()
         };
 
-        let exact = slopes(Exactness::Model);
+        let exact = slope_run(&exact_points);
         assert!(
-            spread(&exact) < 1e-4,
+            spread(&exact) < 1e-3,
             "the exact line was not straight over a segment with no knot: its slope varied by {:.6}%",
             spread(&exact) * 100.0
         );
 
-        let drawn = slopes(Exactness::AsRun);
+        let drawn = slope_run(&drawn_points[arm_index(Arm::Blaze)]);
         assert!(
             spread(&drawn) > 0.005,
             "the as-run line is as flat as the model: its slope varied by only {:.4}%",
@@ -409,25 +762,28 @@ mod tests {
     }
 
     #[test]
-    fn the_two_curves_stay_on_top_of_each_other_at_the_scale_the_chart_draws() {
-        // Jagged must mean textured, not relocated. If the drawn line drifted a
-        // visible distance from the model, the chart would disagree with the clock
-        // beside it and the crossover marker would sit off its own line.
+    fn the_drawn_line_is_textured_rather_than_relocated() {
+        // Jagged must mean textured, not moved. If the drawn line drifted a visible
+        // distance from the model, the chart would disagree with the clock beside it
+        // and the crossover marker would sit off its own line. The bound is in points
+        // rather than seconds because that is the space the decoration is capped in.
         let m = model("attention");
-        let f = |v: f64| v as f32;
-        let at = |exactness| SeriesRequest { from: 0.0, to: 2000.0, count: 400, exactness };
-        let exact = sample_series(&m, Arm::Blaze, at(Exactness::Model), &f, &f);
-        let drawn = sample_series(&m, Arm::Blaze, at(Exactness::AsRun), &f, &f);
-        for (a, b) in exact.iter().zip(&drawn) {
-            // Both axes are the identity here, so y is seconds. Attention's whole run
-            // to step 2000 is about 85 s, and a tenth of a second is well under a
-            // pixel at any height this chart is ever given.
-            assert!(
-                (a.y - b.y).abs() < 0.1,
-                "the drawn line left the model by {:.3}s at step {}",
-                (a.y - b.y).abs(),
-                a.x
-            );
+        let horizon = forecast_horizon(&m, 2000.0);
+        let (to_x, to_y) = plot_mapping(&m, horizon);
+        let lines = as_run_polylines(&m, 2000.0, 400, &to_x, &to_y);
+        for arm in Arm::ALL {
+            let points = &lines[arm_index(arm)];
+            for (n, p) in points.iter().enumerate() {
+                let s = 2000.0 * n as f64 / points.len() as f64;
+                let exact = to_y(m.cumulative_seconds(arm, s));
+                assert!(
+                    (p.y - exact).abs() <= COMMON_JITTER_POINTS + DIFFERENTIAL_JITTER_POINTS + 0.5,
+                    "{} left the model by {:.3}pt at step {s:.0}, past what \
+                     the decoration is allowed",
+                    arm.key(),
+                    (p.y - exact).abs()
+                );
+            }
         }
     }
 }

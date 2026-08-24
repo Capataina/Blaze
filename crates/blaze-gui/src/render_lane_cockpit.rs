@@ -165,6 +165,7 @@ struct ChartHeights {
     advantage: Option<f32>,
 }
 
+#[cfg(test)]
 impl ChartHeights {
     fn drawn(&self) -> usize {
         1 + self.latency.is_some() as usize + self.advantage.is_some() as usize
@@ -248,7 +249,6 @@ fn apportion_chart_heights(budget: f32, row_height: f32) -> ChartHeights {
 /// log pane inside them has a fixed height and the rest of the column is a known
 /// stack: deriving it would make the charts below jitter as the text changed.
 const COLUMN_HEIGHT: f32 = 300.0;
-const CONTROLS_HEIGHT: f32 = 40.0;
 const COLUMN_GAP: f32 = 13.0;
 
 /// What a `design_tokens` frame costs horizontally beyond the content inside it: its
@@ -989,7 +989,7 @@ mod tests {
         for _ in 0..1_200 {
             s.advance(1.0 / 60.0);
         }
-        assert!(s.step > 0.0 && s.logs[2].len() > 0);
+        assert!(s.step > 0.0 && !s.logs[2].is_empty());
         s.restart();
         assert_eq!(s.step, 0.0);
         assert_eq!(s.logged_to, 0);
