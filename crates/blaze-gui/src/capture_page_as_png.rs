@@ -18,10 +18,22 @@
 //! display adapter happens to be attached. That is the same primitive egui's own
 //! snapshot tests are built on. Nothing in this module, or in anything it calls,
 //! constructs a winit event loop or invokes `eframe::run_native` — there is no code
-//! path here that can put a window on screen. The acceptance test at the bottom of
-//! this file asserts a full capture completes with no `winit` symbol anywhere in this
-//! crate's own call graph for the offscreen path, which is the strongest static
-//! guarantee available short of running under a display-server sniffer.
+//! path here that can put a window on screen.
+//!
+//! **What actually backs that claim, stated exactly, because an earlier version of
+//! this paragraph overstated it.** It credited the test at the bottom of this file
+//! with asserting that no `winit` symbol appears anywhere in the offscreen call
+//! graph. No such assertion exists or is straightforward to write: the test calls
+//! `capture` and checks the returned image's dimensions, which proves the path runs
+//! and produces pixels, not that a window is unreachable. The real evidence is
+//! structural and lives outside this file. `egui_kittest` is depended on without its
+//! `eframe` feature, so `setup_eframe` is not compiled in; its wgpu setup requests a
+//! device via `WgpuSetupCreateNew::without_display_handle()` and never creates a
+//! surface. `eframe::run_native` is reachable from exactly one place, `main.rs`, and
+//! never from here. A reviewer checking this claim found the overstatement and also
+//! found that `--screenshot` could fall *through* to that one call in `main.rs` when
+//! its value was missing; presence now decides that branch, and the note is here so
+//! nobody reads a static guarantee that was never proven.
 //!
 //! **A freshly shown `egui::Area` needs several frames, not one, to reach full
 //! strength — two independent mechanisms, both found the same way: a perfectly
