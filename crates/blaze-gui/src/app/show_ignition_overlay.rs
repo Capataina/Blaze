@@ -105,34 +105,49 @@ impl IgnitionOverlay {
             Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), ((c.a() as f32) * self.fade) as u8)
         };
 
-        // Flame, centred, above the wordmark.
-        let flame_height = (screen.height() * 0.40).clamp(160.0, 380.0);
+        // A gentle radiating glow from each corner, so the launch screen owns its
+        // whole canvas instead of floating in a black void. Painted before the flame
+        // and the text so both sit on top of it. Bottom corners run slightly warmer
+        // than the top pair, because the light source this screen implies is the
+        // flame, and fire lights from below.
+        draw_corner_glow(&painter, screen, self.fade);
+
+        // Flame, centred, above the wordmark. The owner's verdict on the first
+        // version was that the screen was too empty, so the flame takes half the
+        // window's height rather than 40%, and the clamp's ceiling no longer cuts
+        // it down on a large display.
+        let flame_height = (screen.height() * 0.52).clamp(220.0, 560.0);
         let flame_size = self.flame.preferred_size(flame_height / self.flame.rows() as f32);
-        let flame_rect = Rect::from_center_size(
-            Pos2::new(screen.center().x, screen.center().y - flame_height * 0.42 - 30.0),
+        // Centre the WHOLE stack (flame + wordmark + tagline + settling block), not
+        // the flame alone: the first version of the scale-up centred the flame and
+        // left a dead band under the text exactly as tall as everything added above.
+        let text_block = 34.0 + 72.0 + 48.0 + 24.0 + 16.0 + 40.0;
+        let stack_top = screen.center().y - (flame_height + text_block) / 2.0;
+        let flame_rect = Rect::from_min_size(
+            Pos2::new(screen.center().x - flame_size.x / 2.0, stack_top),
             Vec2::new(flame_size.x, flame_height),
         );
         self.flame.paint(&painter, flame_rect);
 
-        let mut y = flame_rect.bottom() + 28.0;
+        let mut y = flame_rect.bottom() + 34.0;
         painter.text(
             Pos2::new(screen.center().x, y),
             Align2::CENTER_TOP,
             "B L A Z E",
-            display(36.0),
+            display(56.0),
             dim(TEXT),
         );
-        y += 48.0;
+        y += 72.0;
         painter.text(
             Pos2::new(screen.center().x, y),
             Align2::CENTER_TOP,
             "contract-guarded adaptive kernel fusion",
-            mono(12.0),
+            mono(14.5),
             dim(MUTED),
         );
 
         // The settling line and its bar.
-        y += 40.0;
+        y += 48.0;
         let converging = if self.progress() < 0.5 { "diverging" } else { "converging" };
         painter.text(
             Pos2::new(screen.center().x, y),
@@ -141,11 +156,11 @@ impl IgnitionOverlay {
                 "step time settling: {:.1} ms · windows {converging}",
                 self.settling_ms
             ),
-            mono(11.0),
+            mono(12.5),
             dim(DIM),
         );
-        y += 20.0;
-        let bar = Rect::from_center_size(Pos2::new(screen.center().x, y), Vec2::new(340.0, 3.0));
+        y += 24.0;
+        let bar = Rect::from_center_size(Pos2::new(screen.center().x, y), Vec2::new(460.0, 3.0));
         painter.rect_filled(bar, CornerRadius::same(2), dim(HAIRLINE));
         let filled = Rect::from_min_size(
             bar.min,
@@ -189,6 +204,55 @@ impl IgnitionOverlay {
         }
         let _ = FLAME_2;
         false
+    }
+}
+
+/// A very gentle radial glow anchored in each corner of the screen: a triangle fan
+/// whose corner vertex carries a faint flame tint and whose arc vertices are fully
+/// transparent, so the rasteriser's own interpolation does the falloff. Bottom
+/// corners run a touch warmer and stronger than the top pair. The strongest vertex
+/// is under 6% opacity, which is the "very gentle" the owner asked for — this is
+/// ambience, not a lightshow.
+fn draw_corner_glow(painter: &egui::Painter, screen: Rect, fade: f32) {
+    use egui::epaint::{Mesh, Vertex, WHITE_UV};
+    let radius = screen.width().min(screen.height()) * 0.62;
+    // (corner, x direction into the screen, y direction into the screen, tint, peak alpha)
+    let corners = [
+        (screen.left_top(), 1.0, 1.0, FLAME_3, 8.0),
+        (screen.right_top(), -1.0, 1.0, FLAME_3, 8.0),
+        (screen.left_bottom(), 1.0, -1.0, FLAME_2, 14.0),
+        (screen.right_bottom(), -1.0, -1.0, FLAME_2, 14.0),
+    ];
+    for (corner, dx, dy, tint, peak) in corners {
+        let alpha = (peak * fade) as u8;
+        if alpha == 0 {
+            continue;
+        }
+        let mut mesh = Mesh::default();
+        mesh.vertices.push(Vertex {
+            pos: corner,
+            uv: WHITE_UV,
+            color: Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), alpha),
+        });
+        // A quarter arc from one screen edge to the other, subdivided so the rim
+        // reads as a curve rather than a chord.
+        let steps = 12;
+        for i in 0..=steps {
+            let angle = std::f32::consts::FRAC_PI_2 * i as f32 / steps as f32;
+            let pos = Pos2::new(
+                corner.x + dx * radius * angle.cos(),
+                corner.y + dy * radius * angle.sin(),
+            );
+            mesh.vertices.push(Vertex {
+                pos,
+                uv: WHITE_UV,
+                color: Color32::TRANSPARENT,
+            });
+        }
+        for i in 1..=steps {
+            mesh.indices.extend([0, i as u32, i as u32 + 1]);
+        }
+        painter.add(egui::Shape::mesh(mesh));
     }
 }
 
