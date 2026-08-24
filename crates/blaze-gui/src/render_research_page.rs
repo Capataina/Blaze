@@ -27,7 +27,7 @@
 //! drift apart.
 
 use crate::design_tokens::{
-    BLAZE, DIM, FLAME_1, GLYPH_SEP, MUTED, STOCK_A, TEXT, body, card, display, mono,
+    BLAZE, DIM, FLAME_1, GLYPH_SEP, MUTED, STOCK_A, TEXT, body, card, display, display_medium, mono,
 };
 use crate::draw_button::{ButtonKind, draw_button};
 use crate::draw_diverging_bars::{BarScale, DivergingRow};
@@ -287,7 +287,7 @@ fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
 fn draw_headline_comparison(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
     ui.label(
         egui::RichText::new("Against a user who already guessed right")
-            .font(display(21.0))
+            .font(display_medium(21.0))
             .color(TEXT),
     );
     ui.add_space(6.0);
@@ -323,7 +323,7 @@ fn draw_spread_and_honesty(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
         |ui: &mut Ui, left: f32| {
             ui.label(
                 egui::RichText::new("No single rule survives all four")
-                    .font(display(21.0))
+                    .font(display_medium(21.0))
                     .color(TEXT),
             );
             ui.add_space(6.0);
@@ -379,7 +379,7 @@ fn honest_card(ui: &mut Ui, width: f32, title: &str, colour: egui::Color32, poin
         card().show(ui, |ui| {
             let inner = width - 32.0;
             ui.set_width(inner);
-            ui.label(egui::RichText::new(title).font(display(15.0)).color(colour));
+            ui.label(egui::RichText::new(title).font(display_medium(15.0)).color(colour));
             ui.add_space(8.0);
             for point in points {
                 // The bullet is prefixed into the string rather than drawn as a

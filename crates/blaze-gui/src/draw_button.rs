@@ -48,6 +48,23 @@ impl ButtonKind {
     }
 }
 
+/// The vertical space a button of this kind occupies, derived from the font metrics
+/// the button will actually use.
+///
+/// **A caller that needs to reserve room for a button must ask for this rather than
+/// asserting a constant.** The lane reserved a hardcoded 40pt for its transport row,
+/// which was true for as long as the app drew in Ubuntu-Light and stopped being true
+/// the moment the bundled faces landed: Space Grotesk's row height at 12.5pt is taller,
+/// the row grew past its reserve, and the whole row was pushed 2pt off the bottom of a
+/// 1080x720 window with the rail open — the one size the lane has no slack at. Nothing
+/// errored; the controls simply were not on screen. This is the same class as the
+/// legend that reserved its width by formula and under-reserved it, on the other axis.
+pub fn button_height(ui: &Ui, kind: ButtonKind) -> f32 {
+    let font = display_medium(kind.font_size());
+    let row = ui.painter().fonts_mut(|f| f.row_height(&font));
+    row + kind.padding().y * 2.0
+}
+
 /// Draws one button and returns its response, so a caller reads `.clicked()` exactly
 /// as it would from `ui.button()`.
 pub fn draw_button(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {

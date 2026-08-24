@@ -16,7 +16,7 @@ use crate::design_tokens::{
 };
 use crate::draw_advantage_over_best_stock_chart;
 use crate::draw_badge::{BadgeTone, badge_size, draw_badge};
-use crate::draw_button::{ButtonKind, draw_button};
+use crate::draw_button::{self, ButtonKind, draw_button};
 use crate::draw_cumulative_race_chart::{self, arm_colour, forecast_horizon};
 use crate::draw_letter_spaced_label::{draw_letter_spaced_label, draw_letter_spaced_label_bounded, em_spacing};
 use crate::draw_speed_selector::draw_speed_selector;
@@ -186,11 +186,24 @@ pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
     let content_width = ui.available_width();
     let content_height = ui.available_height();
 
+    // **The log pane is the lane's only elastic row, so it is what absorbs a short
+    // window.** Everything else in an arm column is a single line of real content
+    // whose height the fonts decide; the log is a scrolling tail where showing two
+    // fewer lines costs nothing. At 1440x920 this evaluates to the full 140pt the
+    // mock specifies, and it only starts giving ground below roughly 820pt of content
+    // height. Deriving it is what stopped the lane overflowing when the bundled faces
+    // landed: Inter is wider than Ubuntu-Light, the column descriptions wrap to more
+    // lines at the narrowest supported window, and the arm-column card grew from 300pt
+    // to 366pt on content alone - pushing the transport row off the bottom of a
+    // 1080x720 window with the rail open, which is the one size this lane has never
+    // had slack at.
+    let log_height = (content_height - 560.0).clamp(96.0, 140.0);
+
     ui.vertical(|ui| {
         ui.set_width(content_width);
         draw_provenance_strip(ui, state);
         ui.add_space(10.0);
-        draw_arm_columns(ui, state, content_width);
+        draw_arm_columns(ui, state, content_width, log_height);
         ui.add_space(10.0);
         let header_and_columns = ui.min_rect().height();
         let remaining = (content_height - header_and_columns - 10.0).max(180.0);
@@ -242,7 +255,7 @@ fn draw_provenance_strip(ui: &mut Ui, state: &LaneCockpitState) {
     // charts, where it costs no layout at all.
 }
 
-fn draw_arm_columns(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f32) {
+fn draw_arm_columns(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f32, log_height: f32) {
     let leader = if state.step > 30.0 { Some(state.model.leader(state.step)) } else { None };
     // The adaptive column earns more room: it is the only one whose contents change.
     let unit = (content_width - COLUMN_GAP * 2.0) / 3.22;
@@ -265,7 +278,7 @@ fn draw_arm_columns(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f3
                         let inner = width - CARD_PADDING;
                         ui.set_width(inner);
                         ui.set_min_height(COLUMN_HEIGHT - 28.0);
-                        draw_one_column(ui, state, arm, is_leader, inner);
+                        draw_one_column(ui, state, arm, is_leader, inner, log_height);
                     });
                 },
             );
@@ -282,6 +295,7 @@ fn draw_one_column(
     arm: Arm,
     is_leader: bool,
     inner: f32,
+    log_height: f32,
 ) {
     let model = &state.model;
     let step = state.step;
@@ -341,7 +355,7 @@ fn draw_one_column(
     });
 
     ui.add_space(6.0);
-    draw_log_pane(ui, state, arm, inner);
+    draw_log_pane(ui, state, arm, inner, log_height);
 }
 
 fn rate_caption(model: &RaceModel, arm: Arm, step: f64) -> String {
@@ -470,11 +484,11 @@ fn draw_plan_strip(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) 
     );
 }
 
-fn draw_log_pane(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) {
+fn draw_log_pane(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32, log_height: f32) {
     let entries = &state.logs[LaneCockpitState::slot(arm)];
     log_pane().show(ui, |ui| {
         ui.set_width(inner - 22.0);
-        ui.set_height(140.0);
+        ui.set_height(log_height);
         egui::ScrollArea::vertical()
             .max_height(140.0)
             .auto_shrink([false, false])
@@ -503,7 +517,12 @@ fn draw_charts_and_controls(
     content_width: f32,
     height: f32,
 ) {
-    let card_height = (height - CONTROLS_HEIGHT - 8.0).max(160.0);
+    // The transport row's height is measured from the button component rather than
+    // taken from CONTROLS_HEIGHT, which was a constant asserting what the row used to
+    // cost in Ubuntu-Light. See `draw_button::button_height` for what that cost when
+    // the bundled faces landed.
+    let controls_height = draw_button::button_height(ui, ButtonKind::Compact).max(24.0) + 10.0;
+    let card_height = (height - controls_height - 8.0).max(160.0);
     let inner = content_width - CARD_PADDING;
 
     card().show(ui, |ui| {
@@ -531,10 +550,15 @@ fn draw_charts_and_controls(
             .map(|n| SWATCH_WIDTH + spacing + text_width(ui, n, mono(10.5)) + spacing)
             .sum::<f32>()
             + GAP_AFTER_ENTRY * (names.len() - 1) as f32;
+        // Measured, not asserted. An 18pt literal was true in Ubuntu-Light and became
+        // an under-reservation the moment the bundled faces landed: the row grew, the
+        // card grew with it, and the transport row below was pushed off the bottom of
+        // a 1080x720 window. Same defect class as the legend's width, other axis.
+        let header_row_height = ui.painter().fonts_mut(|f| f.row_height(&mono(11.0))).max(18.0);
         place_row(
             ui,
             inner,
-            18.0,
+            header_row_height,
             legend_width,
             |ui: &mut Ui| {
                 // `.ch-head h3{letter-spacing:.08em}`.
@@ -623,10 +647,11 @@ fn draw_controls(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f32) 
     // Read before the closures, because the left side takes `state` mutably.
     let (readout, readout_colour) = forecast_readout(&state.model, state.step);
     let readout_width = text_width(ui, &readout, mono(11.5));
+    let row_height = draw_button::button_height(ui, ButtonKind::Compact).max(24.0);
     place_row(
         ui,
         content_width,
-        30.0,
+        row_height,
         readout_width,
         |ui: &mut Ui| {
             // `.controls .btn` for Pause/Restart, and `.speed` — one bordered

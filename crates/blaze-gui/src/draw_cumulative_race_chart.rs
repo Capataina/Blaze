@@ -67,7 +67,16 @@ pub fn draw(painter: &Painter, area: Rect, model: &RaceModel, step: f64) {
     let to_y = |v: f64| map_range(v, (0.0, y_max), (plot.bottom(), plot.top()));
 
     // ── grid and axes ─────────────────────────────────────────────────────────
-    let y_step = nice_tick_step(y_max, 4.0);
+    // **How many ticks fit is a property of the plot, not a constant.** Asking for
+    // four y ticks is a claim that the plot is tall enough to draw four labels without
+    // them touching, and that claim failed the moment the bundled faces landed: at
+    // 1080x720 with the rail open the chart is short enough that "0 s" and "10 s" were
+    // drawn on top of each other. Deriving the count from the height actually available
+    // and the label's own row height fixes it for any font and any window, rather than
+    // re-tuning a literal until this one case passes.
+    let label_row = painter.fonts_mut(|f| f.row_height(&mono(9.5)));
+    let y_ticks = (plot.height() / (label_row * 2.2)).clamp(2.0, 4.0);
+    let y_step = nice_tick_step(y_max, y_ticks as f64);
     let mut v = 0.0;
     while v <= y_max + y_step * 0.5 {
         draw_y_tick(painter, plot, to_y(v), &format!("{v:.0} s"), v > 0.0);

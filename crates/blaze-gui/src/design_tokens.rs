@@ -11,7 +11,88 @@
 //! checked against the Hack cmap before being used, and `verified_glyphs` plus the
 //! test at the bottom of this file keep it that way.
 
-use egui::{Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Stroke};
+use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Stroke};
+use std::sync::Arc;
+
+// ── the bundled faces ──────────────────────────────────────────────────────────
+// All three families are SIL Open Font License 1.1; the licence note lives in this
+// crate's CLAUDE.md. They are embedded rather than loaded from disk so the binary
+// stays self-contained and cwd-independent, exactly as the measurements file is.
+
+/// Display: the mock's `font-weight:700` headings, clocks and result figures.
+const SPACE_GROTESK_BOLD: &[u8] = include_bytes!("../assets/fonts/SpaceGrotesk-Bold.ttf");
+/// Display at the mock's `font-weight:500`: section headings and button labels.
+const SPACE_GROTESK_MEDIUM: &[u8] = include_bytes!("../assets/fonts/SpaceGrotesk-Medium.ttf");
+/// Body prose. A variable font whose **default instance is Regular**, which is the
+/// body role; `ab_glyph` renders a variable font at its default instance and exposes
+/// no axis control, so this supplies Regular and nothing heavier. See `body_strong`.
+const INTER_VARIABLE: &[u8] = include_bytes!("../assets/fonts/InterVariable.ttf");
+/// Every number, log line and structural label.
+const JETBRAINS_MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMonoNL-Regular.ttf");
+const JETBRAINS_MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/JetBrainsMonoNL-Bold.ttf");
+
+/// The named family for Space Grotesk Bold.
+const FAMILY_DISPLAY: &str = "blaze-display";
+/// The named family for Space Grotesk Medium.
+const FAMILY_DISPLAY_MEDIUM: &str = "blaze-display-medium";
+/// The named family for JetBrains Mono Bold.
+const FAMILY_MONO_BOLD: &str = "blaze-mono-bold";
+
+/// Registers the bundled faces and returns the definitions.
+///
+/// **egui's bundled faces are kept as the last entry in every family rather than
+/// replaced.** A `FontFamily` is a fallback chain, tried in order, so leaving
+/// Ubuntu-Light behind Inter and Hack behind JetBrains Mono means a glyph the new
+/// faces happen to lack still renders instead of becoming a tofu box. That mattered
+/// concretely here: the whole glyph-verification apparatus in this file was built
+/// against Hack's cmap, and dropping Hack would have invalidated it silently.
+fn bundled_fonts() -> FontDefinitions {
+    let mut fonts = FontDefinitions::default();
+    for (name, bytes) in [
+        (FAMILY_DISPLAY, SPACE_GROTESK_BOLD),
+        (FAMILY_DISPLAY_MEDIUM, SPACE_GROTESK_MEDIUM),
+        ("blaze-body", INTER_VARIABLE),
+        ("blaze-mono", JETBRAINS_MONO),
+        (FAMILY_MONO_BOLD, JETBRAINS_MONO_BOLD),
+    ] {
+        fonts
+            .font_data
+            .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
+    }
+
+    // Prose and monospace take over the two built-in families, so every existing
+    // call site moves to the new faces without being touched.
+    fonts
+        .families
+        .entry(FontFamily::Proportional)
+        .or_default()
+        .insert(0, "blaze-body".to_owned());
+    fonts
+        .families
+        .entry(FontFamily::Monospace)
+        .or_default()
+        .insert(0, "blaze-mono".to_owned());
+
+    // The three weighted roles are named families, because egui cannot synthesise a
+    // weight and a face is the only way to get one.
+    for (family, first) in [
+        (FAMILY_DISPLAY, "blaze-display"),
+        (FAMILY_DISPLAY_MEDIUM, "blaze-display-medium"),
+        (FAMILY_MONO_BOLD, "blaze-mono-bold"),
+    ] {
+        fonts.families.insert(
+            FontFamily::Name(family.into()),
+            vec![first.to_owned(), "blaze-body".to_owned()],
+        );
+    }
+    // The mono-bold chain falls back to mono rather than to prose, so a missing
+    // glyph keeps its advance width and a numeric column stays aligned.
+    fonts.families.insert(
+        FontFamily::Name(FAMILY_MONO_BOLD.into()),
+        vec!["blaze-mono-bold".to_owned(), "blaze-mono".to_owned()],
+    );
+    fonts
+}
 
 // ── palette ────────────────────────────────────────────────────────────────────
 // Taken from the mockup exactly. Orange always means Blaze; the full ramp is
@@ -193,8 +274,14 @@ pub fn ease(curve: (f32, f32, f32, f32), t: f32) -> f32 {
 // Proportional for prose, monospace for every number, log line and structural
 // glyph. That split is the whole typographic system.
 
+/// Headings, clocks and result figures: Space Grotesk Bold, the mock's `font-weight:700`.
+///
+/// This is the app's dominant display call and it resolves to the bold face, because
+/// almost everything drawn through it — the hero title, the page titles, the arm
+/// clocks, the four result figures — is 700 in the mock. The handful of places the
+/// mock sets 500 call [`display_medium`] instead.
 pub fn display(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Proportional)
+    FontId::new(size, FontFamily::Name(FAMILY_DISPLAY.into()))
 }
 
 pub fn body(size: f32) -> FontId {
@@ -234,15 +321,30 @@ pub fn mono(size: f32) -> FontId {
 /// Headings, clocks and the big result figures. The mock's `font-weight:700` display
 /// face; here the heaviest proportional face available.
 pub fn display_bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Proportional)
+    FontId::new(size, FontFamily::Name(FAMILY_DISPLAY.into()))
 }
 
 /// Section headings and button labels: the mock's `font-weight:500` display face.
 pub fn display_medium(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Proportional)
+    FontId::new(size, FontFamily::Name(FAMILY_DISPLAY_MEDIUM.into()))
 }
 
 /// Emphasised body text, the mock's `<b>` inside a paragraph (`font-weight:600`).
+/// Emphasised body text, the mock's `<b>` inside a paragraph (`font-weight:600`).
+///
+/// **This is the one role the bundled faces cannot render at its intended weight, and
+/// it resolves to Regular.** Inter ships here as a variable font, and `ab_glyph` — the
+/// rasteriser egui uses — instantiates a variable font at its *default* instance with
+/// no axis control, so `InterVariable.ttf` supplies Regular and nothing heavier. There
+/// is no SemiBold static face bundled to fall back to.
+///
+/// The practical loss is smaller than it sounds, because the mock does not carry that
+/// emphasis on weight alone: `.hero p` is `var(--muted)` while `.hero p b` is both
+/// `font-weight:600` *and* `var(--text)`, so the brightness step does most of the
+/// work and survives intact. Call sites should keep pairing this with [`TEXT`] against
+/// a [`MUTED`] paragraph rather than relying on weight. Closing the gap properly means
+/// bundling a static Inter SemiBold and giving it its own named family, which is a
+/// one-face change to [`bundled_fonts`].
 pub fn body_strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
@@ -250,7 +352,7 @@ pub fn body_strong(size: f32) -> FontId {
 /// Monospace at the mock's `font-weight:500`/`700`, used for the accented fragments
 /// inside otherwise dim mono strings, such as the lane's `SIMULATED`.
 pub fn mono_bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Monospace)
+    FontId::new(size, FontFamily::Name(FAMILY_MONO_BOLD.into()))
 }
 
 // The mock's literal sizes, so no page invents one. Named for the role rather than
@@ -396,6 +498,7 @@ pub fn flame_depth_colour(depth: f32) -> Color32 {
 /// Applies the palette to egui's own widget styling, so buttons and scrollbars
 /// belong to the same design system as everything drawn by hand.
 pub fn install(ctx: &egui::Context) {
+    ctx.set_fonts(bundled_fonts());
     ctx.all_styles_mut(|style| {
         let v = &mut style.visuals;
         v.dark_mode = true;
