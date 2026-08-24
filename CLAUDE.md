@@ -6,14 +6,23 @@ A standalone research repository testing whether GPU fusion plans should be **me
 
 `README.md` is the canonical design document — the problem, the science, the measurement protocol, the full system design. **This file does not repeat it.** This file carries current state, the decision record, what is verified versus assumed, the traps, and what happens next.
 
-> [!important] There is no git repository yet, by decision
-> Version control has not been initialised. Until it is, **this file is the substitute for commit history**: every decision, reversal and dead end goes here, because there is nowhere else for it to live. When git is initialised, the decision log below becomes the seed for the first commit body, and new reasoning moves into commit messages.
+> [!important] Git is initialised, and the decision record has handed over
+> Version control now exists — 15 commits as of 2026-08-24, `aab4554` through `65f1b00`. The exit condition the earlier version of this callout named has fired, so the arrangement has changed:
+>
+> **The decision record below is history, preserved rather than extended.** It carries the reasoning from before git existed and from the sessions that seeded it, and it stays because the commit log cannot reach back past its own first commit. **New reasoning goes in commit bodies**, which is where every decision made after `aab4554` already lives — the six planner defects, the vendor split, the generation counter, the N=1200 table. Read `git log --format=full` for anything dated after this file's newest record entry.
+>
+> The rest of this file — current state, the ledger, the traps, next actions — is maintained forward as normal, and the map plus the ledger are the two things that rot fastest.
 
 ---
 
-## Current state — 2026-08-23 (second session)
+## Current state — 2026-08-24
 
-**THE V1 GATE IS PASSED.** An intermediate fusion partition is the global optimum on an attention stack — faster than fusing everything *and* faster than fusing nothing, reproduced, at 7–17× the noise band. Details in the decision record.
+**THE V1 GATE IS PASSED, AND THE LIVE PATH NOW WINS ON IT.** Two separate results, a day apart, and the second is the one that makes a product claim:
+
+- **The gate (2026-08-23).** An intermediate fusion partition is the global optimum on an attention stack — faster than fusing everything *and* faster than fusing nothing, reproduced, at 7–17× the noise band, computing bit-identical numbers. Measured on the bench, which is the controlled instrument.
+- **The product claim (2026-08-24, commit `65f1b00`).** The *runtime* planner now finds that intermediate on live training steps and beats stock Burn's **best** setting — the lucky correct guess — by 1.5% at N=1200 with the entire selection fee charged, 51.730 s against 52.510 s, widening every step after. Against the A/B a user actually runs to learn the right setting, Blaze wins all four workloads by 52–92%.
+
+Both tables live in the decision record and are not duplicated here; the record entry owns them.
 
 ### The complete result matrix
 
@@ -40,25 +49,32 @@ Two things this matrix establishes that no single measurement could:
 
 **The two axes are not interchangeable.** Attention's win lives entirely on the *merge* axis — which blocks are allowed to join — and its ops-per-kernel axis is flat. The chain is the mirror image: its merge axis has nothing in it while the ops axis carries everything. A planner that controls only one axis would find nothing on half these workloads.
 
-Burn is now cloned locally and pinned, the source ledger below has been re-verified against that pinned checkout rather than against GitHub, and `crates/blaze-bench` exists and is compiling for the first time.
+That matrix is the **bench's** verdict — the controlled instrument, one process per plan. The runtime planner reaches the same conclusions on live steps through a different mechanism (greedy forward rounds rather than exhaustive enumeration), which is why the two are reported separately and why the bench remains ground truth for the write-up.
 
-The most important thing this session produced is **an architectural correction to the project's premise** — see the decision record. Burn does not rank fusion partitions with a shape-blind score. It does not rank partitions *at all*.
+The premise correction from the first sessions still stands and is the project's motivation: **Burn does not rank fusion partitions with a shape-blind score. It does not rank partitions at all** — it greedily maximises fusion, then picks which fuser implements each resulting block. See the decision record.
 
 ```
 research and design    ██████████  done
 source re-verified     ██████████  done, against pinned SHA
-blaze-bench builds     ████░░░░░░  first compile in progress
-gate experiment (v1)   ░░░░░░░░░░  not started    ← everything still depends on this
-the system (v2)        ░░░░░░░░░░  gated on v1
+blaze-bench            ██████████  built, four workloads, exhaustive plan spaces
+gate experiment (v1)   ██████████  PASSED — intermediate optimum on attention
+the system (v2)        ████████░░  blaze-core + blaze-burn + blaze-baseline built and
+                                   running; the live path selects, settles and wins.
+                                   Remaining: the equivalence gate (task 27), the
+                                   parked mlp anomaly, the 4/4/4 sweep, the GUI
+the GUI simulator      ██░░░░░░░░  designed in full (record, 2026-08-24), not built
+the write-up           ░░░░░░░░░░  not started — and it is the actual deliverable
 cross-device (v3)      ░░░░░░░░░░  gated on v2
 ```
+
+**The one thing shipped without its guard.** The runtime path selects on **speed alone** and never fingerprints the plan it chose. The bench fingerprints every candidate and found them bit-identical; the live path has no such check, and the v2 design calls verification a *hard gate* rather than a warning. Tracked as task 27, and it is the gap between "faster" and "faster and correct" on the path a user would actually run.
 
 ### The pinned revisions — every number must cite these
 
 | What | Revision | Date |
 |---|---|---|
-| `tracel-ai/burn` at `vendor/burn-stock` | `2c06be351006851d42fdb6df16b976f4a82d9747` | 2026-08-21 |
-| `tracel-ai/cubecl`, pinned by Burn's own workspace | `48348968468e433235be3db6e7c344c34bc446c0` | via `Cargo.toml:225` |
+| `tracel-ai/burn` at `vendor/burn-stock` **and** `vendor/burn-blaze` | `2c06be351006851d42fdb6df16b976f4a82d9747` | 2026-08-21 |
+| `tracel-ai/cubecl`, pinned by Burn's own workspace | `48348968468e433235be3db6e7c344c34bc446c0` | via `vendor/burn-stock/Cargo.toml:225` — Burn's manifest, not Blaze's 17-line root one |
 | Machine | Apple M5, macOS 26.5.2, rustc 1.96.0 | |
 
 Burn's workspace version at this revision is `0.22.0-pre.2`, edition 2024. The clone is 109 MB with full history (3113 commits) — full rather than shallow, deliberately, because `git log` archaeology replaced the Discord question.
@@ -74,32 +90,52 @@ Blaze/
 │                 schedule tuning is not, the v1/v2/v3 gate, the full measurement
 │                 protocol, system design, repository plan, scope boundaries, prior art
 ├─ CLAUDE.md      This file — state, decision record, verified/assumed ledger, traps,
-│                 next actions. The stand-in for commit history until git exists
-├─ Cargo.toml     Workspace root. members = crates/*, and vendor/ is EXCLUDED — without
-│                 that exclusion cargo pulls Burn's ~30 crates in as workspace members
-├─ .gitignore     Written before vendor/ exists, deliberately: the one mistake that
+│                 next actions. Its decision record is pre-git history, preserved;
+│                 reasoning after aab4554 lives in commit bodies
+├─ Cargo.toml     Workspace root. members = crates/*, with TWO exclusions, for two
+│                 different reasons. vendor/ — else cargo pulls Burn's ~30 crates in as
+│                 first-party members. crates/blaze-baseline — it resolves `burn` from
+│                 vendor/burn-stock while every other member resolves it from
+│                 vendor/burn-blaze, and cargo cannot write two same-named packages at
+│                 different paths into one lockfile. The baseline carries its own
+│                 lockfile and builds with `--manifest-path`. That separation IS the
+│                 measurement: patched-vs-pristine needs two binaries by construction
+├─ Cargo.lock     Tracked, alongside crates/blaze-baseline/Cargo.lock — two lockfiles
+│                 by design, per the exclusion above
+├─ .gitignore     Written before vendor/ existed, deliberately: the one mistake that
 │                 would be genuinely expensive is committing a whole Burn checkout
 ├─ burn.toml      Burn's runtime config, read from the working directory. THIS FILE IS
 │                 THE EXPERIMENT'S INDEPENDENT VARIABLE — the driver scripts rewrite it
-│                 between runs, because Burn's config is a process-global singleton
+│                 between runs, because Burn's config is a process-global singleton.
+│                 `[fusion] planner = "adaptive"` is the shipped opt-in switch
 ├─ patches/
-│  └─ burn.patch  TRACKED. The Burn-side change, regenerated with
-│                 `cd vendor/burn-stock && git diff > ../../patches/burn.patch`.
-│                 Since vendor/ is gitignored and Blaze has no repo yet, this file is
-│                 currently the ONLY durable copy of the Burn-side work
+│  └─ burn.patch  TRACKED, 807 lines. The whole Burn-side change. Regenerate from the
+│                 PATCHED checkout — `cd vendor/burn-blaze && git diff >
+│                 ../../patches/burn.patch`. Running that against burn-stock would emit
+│                 an empty diff and destroy the patch, since burn-stock is pristine now
+├─ scripts/       The driver scripts — see below. Not yet carrying a CLAUDE.md
+│  ├─ setup-burn.sh                   reconstructs BOTH vendored checkouts from the
+│  │                                  tracked patch alone, and refuses to continue if
+│  │                                  the baseline has local modifications
+│  ├─ compare-adaptive-against-stock.sh   branch 2: the three-arm fair fight
+│  ├─ compare-patch-overhead.sh       prices the patch against pristine Burn
+│  └─ measure-crossover.sh            the two-point fit for fee and settled rate
 ├─ research/      Dated external-evidence packets (literature surveys, candidate
 │                 lists) — see research/CLAUDE.md. First packet: the 4/4/4
 │                 fusion-policy candidates, 2026-08-24
 ├─ crates/        Blaze's own code — see crates/CLAUDE.md
-│  └─ blaze-bench/   The v1 feasibility rig — see its own CLAUDE.md
-└─ vendor/           GITIGNORED ENTIRELY
-   └─ burn-stock/    Pinned Burn checkout, full history, now carrying the Blaze patch.
-                     A second clean checkout appears only when v2 needs stock-vs-Blaze;
-                     v1 does not need one, because both arms share a binary and an
-                     unset veto mask is bit-identical to stock
+│  ├─ blaze-core/     The planner. ZERO dependencies — see its own CLAUDE.md
+│  ├─ blaze-burn/     The adapter, and the only crate that knows both sides
+│  ├─ blaze-bench/    The v1 feasibility rig — see its own CLAUDE.md
+│  └─ blaze-baseline/ The stock arm: the same workloads against PRISTINE Burn, so the
+│                     patch itself can be priced. Excluded from the workspace
+└─ vendor/           GITIGNORED ENTIRELY. Reconstructed by scripts/setup-burn.sh
+   ├─ burn-stock/    PRISTINE at the pinned revision. The BASELINE, never edited —
+   │                 setup-burn.sh refuses to proceed if it has local modifications
+   └─ burn-blaze/    Same pin, plus patches/burn.patch. The TREATMENT
 ```
 
-Directories from the README's planned layout are still created **when they hold something**. `results/`, `patches/`, `experiments/` and the rest do not exist yet because nothing has produced content for them.
+Directories from the README's planned layout are still created **when they hold something**. `results/` and `experiments/` do not exist yet because nothing has produced content for them.
 
 ---
 
@@ -107,9 +143,11 @@ Directories from the README's planned layout are still created **when they hold 
 
 The single most useful thing in this file. A later session must not promote an inference into a fact.
 
-### Verified against the pinned checkout (`2c06be35`, re-read 2026-08-23 session 2)
+### Verified against the pinned checkout (`2c06be35`) — source rows re-read 2026-08-23 session 2, two rows added 2026-08-24
 
 Every row below was re-confirmed against `vendor/burn-stock` at the pinned SHA, not against GitHub. The paths are exact.
+
+**Every `Where` path in this table is relative to `vendor/burn-stock/crates/`.** Written bare, they look broken to any reference checker and to any reader who tries to open one from the repository root — `vendor/` is gitignored, so nothing in Blaze's own tree carries those names. Prefix before opening.
 
 | Claim | Where |
 |---|---|
@@ -126,17 +164,19 @@ Every row below was re-confirmed against `vendor/burn-stock` at the pinned SHA, 
 | `CUBECL_AUTOTUNE_LEVEL` **does** bind on the Metal path | measured: `full` vs default changed fused timing 0.8749 → 0.8773 ms, i.e. it took effect and changed nothing |
 | Burn builds and runs on Metal + fusion + autotune on this machine | `blaze-bench` runs; Apple M5, macOS 26.5.2, rustc 1.96.0 |
 | **An alternative legal plan beats Burn's pick by 21.5%** at batch 1024 × width 512 on the 5-op MLP | reproduced twice (−21.31%, −21.51%) against a 1.3% band; not an autotune artefact |
+| **An INTERMEDIATE partition wins** — result 2026-08-23, promoted to this table 2026-08-24. Was the project's central open question | Attention, `batch 8 × seq 256 × dim 256`, bench: the intermediate at 41.326 ms beats Burn's pick (43.149 ms, −4.22%) **and** the unfused endpoint (44.673 ms, −7.49%), so it is the global optimum rather than one endpoint in disguise. Every winning mask contains cut b4 and no losing mask does, which attributes the effect to one merge decision; 7–17× signal-to-noise; reproduced (−3.98% ±1.19% discovery, −3.82% ±0.56% confirmation). Bit-identical logits to Burn's pick. Commit `070744d`; the record's gate entry carries the full table |
+| **Plans CAN be switched inside one process** — promoted 2026-08-24, reversing the 2026-08-23 measurement | Fixed by a plan generation counter, not a cache clear: `patches/burn.patch` lines 224–263 (the control) and 690–741 (the parallel `generations: Vec<u64>` and the stale-generation filter in `find`). Measured across four alternating phases, 43.233 / 41.642 / 43.209 / 41.632 ms, −3.66% in-process against −3.82% cross-process, with accepted merges rising 21 → 51 to prove re-exploration. Commit `d606c7d`. `find` short-circuits at generation zero, so an unbumping process behaves exactly as stock |
 
 ### NOT verified — do not treat as fact
 
 | Claim | Status |
 |---|---|
-| That an **intermediate** partition ever wins | The live question. Config levers only reach coarser partitions and the unfused endpoint, never a different cut of the same graph. Needs the `merge_two` patch |
 | That the 21.5% result generalises beyond that one shape | One shape, one graph, f32, one device. Its neighbours at 512/768/1280 showed nothing like it |
-| The backward pass emits ops into the same fusion stream | Still inferred from architecture. Load-bearing for the "forward-only is a third of training" caveat |
+| The backward pass emits ops into the same fusion stream | **Still inferred from architecture, and still load-bearing.** Re-checked 2026-08-24: nothing in `crates/` mentions autodiff or backward, and `run_workload_through_burn.rs:23` defines the workload trait as `fn forward(&mut self)` with `PASSES_PER_ITERATION = 5` forward passes per step. Every number in this project is forward-only, so the "roughly a third of a training step" caveat stands unweakened |
+| That the plan the **runtime** path selects is numerically equivalent | The bench fingerprints every candidate and found the winners bit-identical; the live path selects on speed alone and fingerprints nothing. Task 27. This is the gap between "faster" and "faster and correct" |
 | Burn's maintainers have not already tried plan-level measurement | Searched: `git log -S find_best_optimization_index`, message greps, and a TODO sweep of the whole fusion decision path. **Found nothing either way.** Burn's commit bodies are squashed one-liners with no reasoning, so absence here is weak evidence. The Discord question was **killed by decision** — see the decision record |
 | The "~8% throughput cost" figure | One user's report on CUDA. Motivating anecdote for the sibling project, not measured here |
-| Every timing number in the README's example tables | **Illustrative placeholders**, still. The real numbers live in this file and in `crates/blaze-bench/CLAUDE.md` |
+| Timing numbers in the README's example tables | **Mixed, as of a re-read on 2026-08-24, and the README is not this file's to edit.** It now carries at least one real measured figure in prose (`README.md:180`, the 4.22% intermediate win), while at least one illustrative placeholder survives and is labelled as such (`README.md:615`, "tuning cost 220 ms — illustrative"). Treat an unlabelled README table figure as unverified until traced to this file, a commit body, or `crates/blaze-bench/CLAUDE.md`, which are the three provenance-carrying homes |
 
 ---
 
@@ -544,7 +584,7 @@ Keeping these so they are not re-argued in three months.
 | Folding the autotune-key fix into Blaze | Different artefact, different risk profile; contorts scope | Nothing — decided and accepted 2026-08-23 |
 | "Verified" in the project name | Implies formal methods the project does not do | An actual proof layer |
 | Building the full `crates/` tree up front | Empty folders are not progress | Content that needs a home |
-| Starting with architecture rather than measurement | The premise is unproven; architecture-first risks months on a dead gap | Gate passes |
+| ~~Starting with architecture rather than measurement~~ **RETIRED 2026-08-24** | The premise was unproven, so architecture-first risked months on a dead gap | Its revival condition — "gate passes" — has fired. The gate passed 2026-08-23 and v2's architecture was built immediately after, which is the decision working as designed rather than being overturned |
 | Claiming novelty of measurement-based fusion selection | FusionStitching (2020) and others got there first | Nothing — the honest claim is the *setting*, not the technique |
 | Claiming Blaze improves model accuracy | Fusion changes rounding, not mathematics; any gain is seed noise | Nothing. See the README's control-variable section |
 | Upstream PR as part of this project | Acceptance risk the standalone framing exists to avoid | A maintainer explicitly inviting one, after the fact |
@@ -571,7 +611,7 @@ Keeping these so they are not re-argued in three months.
 - **A "different plan" is frequently the same plan.** `max_blocks = 1` produced a byte-identical partition to the default on the small MLP — same `score=410, 3 ops`. Timing them would have yielded a confident number about nothing. Confirm the plan changed *before* timing it.
 - **Min/max is not a usable noise band.** It reported ±8.5% on a run whose interquartile spread was 1.5%; with a few dozen samples the extremes are unstable. A threshold that swings 5× on re-measurement cannot gate a decision. Use half the p5–p95 spread.
 - **A workload too small to have a plan space cannot answer the question**, and looks fine while failing. The first MLP was five operations and matmul-dominated, capping recoverable headroom at ~1%. Measure what fusion is *worth* on a workload before hunting for a better plan on it.
-- **Burn's config is a process-global singleton**, so plans cannot be switched inside one process. Every plan comparison is across processes, and the interleaving that protects against thermal drift has to live in the driver script.
+- **Burn's config is a process-global singleton** — `set` panics on a second call, so the *configuration* genuinely cannot be changed mid-process, and every `burn.toml`-driven comparison is still across processes with the thermal interleaving living in the driver script. **The plan-switching half of this trap was fixed on 2026-08-24 and no longer applies** (generation counter, commit `d606c7d`): the runtime path switches partitions inside one process without touching config, which is what makes selection on live training steps possible at all. Do not read the singleton as a bar on in-process plan switching — that inference was true for one day and cost a design decision.
 - **`flush` and `sync` are both required and neither is sufficient.** Burn's fusion backend buffers operations to build optimisations; GPU execution is async on top of that.
 - **A shell redirect opens its target before the script's own `mkdir` runs.** Cost one failed sweep.
 
@@ -581,6 +621,7 @@ Keeping these so they are not re-argued in three months.
 
 - **`README.md` is canonical for design.** This file is canonical for state and decisions. When they disagree about *what the project is*, the README wins; about *where it stands*, this file wins. Fix the disagreement rather than living with it.
 - **Update this file in the same change that makes it stale.** Especially the verified/unverified ledger — promoting a row from unverified to verified is the single most valuable edit anyone will make here.
+- **New reasoning goes in the commit body, not the decision record.** Git exists now, so the record is closed to new entries and preserved as pre-git history; a decision made today belongs in the message of the commit that lands it. What still gets edited here is everything else — state, the map, the ledger, the traps, next actions. The failure this prevents is one decision written in two places, drifting apart.
 - **Every number gets its provenance.** Which machine, which Burn revision, which autotune level, how many samples, and the noise band it was measured against. A figure without those is not a measurement.
 - **British English**, matching the rest of the portfolio.
 - Blaze is a **standalone research repository**, not a Burn fork and not a Burn contribution. Keep the intellectual core visibly in `crates/`, and keep Burn-side changes to integration hooks.
@@ -589,83 +630,158 @@ Keeping these so they are not re-argued in three months.
 
 ## Next actions
 
-The first session's list is complete. Steps 1–5 — Burn on Metal, plan readback, fused-vs-unfused, the noise band, and a forced alternative plan — all landed on 2026-08-23. The Discord step was killed by decision.
+**Both earlier lists are complete and are not repeated here.** The first session's five steps (Burn on Metal, plan readback, fused-vs-unfused, the noise band, a forced alternative plan) landed 2026-08-23; the Discord step was killed by decision. The second list — build the patched binary, prove the zero-mask invariant, sweep the veto space, record the gate — landed across `384be95` and `070744d`. The v2 build order (the cache-invalidation spike, the vendor split, blaze-core, blaze-bench as its consumer) landed across `d606c7d` through `5f62693`.
 
-What remains, in order:
+What genuinely remains, in dependency order:
 
 ```
-1. Build the patched binary and prove the veto mask reaches genuinely
-   intermediate partitions — verified through the fusion log, NOT by timing
-2. Prove the zero-mask invariant: with BLAZE_VETO_MASK unset, timings must be
-   statistically indistinguishable from the unpatched binary. Without this the
-   "burn_pick" arm is not Burn's behaviour and every comparison is void
-3. Sweep the veto space on the residual MLP: does any intermediate partition
-   beat Burn's greedy pick past the band, on any shape?
-4. If yes — the gate is passed on the project's own terms, not just the
-   endpoints. Record it, then decide whether v2 starts
-5. If no — extend to the CNN and reduction workloads before concluding.
-   A negative on one topology is not a negative on the technique
+1. THE EQUIVALENCE GATE ON THE LIVE PATH (task 27) — the one open correctness
+   item. The runtime planner selects on speed alone and never fingerprints
+   its winner. blaze-core already owns verify_plan_equivalence and the bench
+   already fingerprints every candidate; the adapter has to call it and REJECT
+   a faster plan that changes predictions, as a hard gate rather than a
+   warning. Until this lands the live claim is "faster", not "faster and
+   correct" — and the bench's bit-identical result is evidence about the
+   bench, not about the live path
+2. RESOLVE THE PARKED MLP ANOMALY — blaze's settled unfused rate on mlp1025
+   reads ~85 ms/step marginal against stock's max_explorations=0 path at 97.7
+   flat. A hard-disable avoiding config-path overhead is the hypothesis. Needs
+   ALTERNATING runs before it is anything at all; block-measured, it is a
+   thermal curve. Parked deliberately rather than claimed — it currently makes
+   Blaze look better than it has earned
+3. THE 4/4/4 ARCHITECTURE SWEEP — four architectures per fusion-policy
+   category. The candidate packet and its mechanisms are already in
+   research/, including the two strongest intermediate-category leads
+   (Squeeze-and-Excitation blocks, training-mode BatchNorm/GroupNorm towers).
+   Cheap now that each architecture is one file
+4. THE GUI SIMULATOR (blaze-gui, egui) — designed in full in the record entry
+   of 2026-08-24, including the arithmetic-simulator pivot. Nothing is built.
+   It renders bundled measured rates; it never runs training, so it needs the
+   provenance file the N=1200 table already provides
+5. THE WRITE-UP — the actual deliverable. Gated on nothing but the above
+   being worth writing about, and it already is
 ```
 
-**Step 2 is the sleeper now**, replacing the noise band. The patch touches `merge_two`, which is on the path of every fusion decision Burn makes. If the zero-mask path is not genuinely inert, the baseline arm silently stops being stock Burn and every number in the project becomes a comparison against a mutant. The module is written to short-circuit before any observable side effect, and that claim needs measuring rather than trusting.
+**The sleeper is now item 1, and it has changed character.** The old sleeper was the zero-mask invariant, which was measured and held. The new one is subtler: the project has verified equivalence *on the instrument that was never going to ship* and left it unverified on the path a user runs. A wrong-but-faster plan chosen live would look exactly like a win in every number in this file.
 
-**The instrument question is settled.** The noise band was the thing that could have killed the measurement design; on the residual MLP it is ±0.22% within a run and ±0.5–0.7% across alternating rounds. Wall-clock timing resolves ~1% effects reliably here, so the fallback to dispatch counts and GPU timestamps is not needed.
+**The instrument question is settled twice over.** The bench's noise band on the residual MLP is ±0.22% within a run and ±0.5–0.7% across alternating rounds. The runtime path's separate resolution problem — it could not see attention's 4.22% — was closed on 2026-08-24 by gating on standard error rather than raw spread, and was six defects rather than an inherent limit.
+
+### Restructure plan recorded, not executed: splitting `README.md`
+
+**Why it is here and not done.** The mechanical survey flags `README.md` as its second split candidate — 40.7k characters, 2.0× one reading, 18 top-level sections at evenness 0.04. **A droid is barred from touching it.** The README is the human-owned outward face of the repository and sits outside every droid's write surface, root or nested. That boundary is the sole reason this is a plan; the threshold argument is genuinely arguable in both directions and is set out below so a later human decides on the evidence rather than on the survey's number.
+
+**The counter-argument, stated first because it may well win.** The memory rule's own carve-out names a README as a document that stays whole however large it is — it is one continuous argument for one outside reader, and a reader arriving cold from a link wants one page, not a folder to navigate. Two of its sections are also load-bearing precisely because they sit next to each other: "When Blaze is the better choice — and when it is not" (7.3k, the largest) only works as positioning because the honest-losses half is immediately adjacent to the wins half. Splitting those apart would be a real regression, not a neutral reorganisation.
+
+**The shape a split would take, if taken.** The natural seam is audience, not size — the document currently serves two readers in one scroll:
+
+```
+README.md                 the outward face: what Blaze is, how to use it,
+                          when it wins and when it loses, reproduction.
+                          Sections: Contents, What Blaze is, Using Blaze,
+                          When Blaze is the better choice, Scope boundaries
+docs/ or the record       the inward argument: the verified limitation in
+                          Burn's source, what Burn actually does today, why
+                          nobody has done this, the gate, how the headroom
+                          gets measured (6.4k), design of the full system,
+                          repository layout
+```
+
+The second group is roughly 18k and duplicates ground this file and `crates/CLAUDE.md` already hold, which points at **consolidation before splitting**: check whether "What Burn actually does today" and "Why — the limitation, verified in Burn's source" restate the verified ledger above rather than citing it. If they do, the honest fix is a pointer, and the README shrinks without a split at all. That is the option worth costing first.
+
+**The reference surface a later session must sweep** — enumerated 2026-08-24, and it is small, which is what makes this cheap whenever it happens:
+
+```
+this file          the map's README line; the operating manual's "README.md is
+                   canonical for design"; the ledger row on README timing
+                   numbers (which cites README.md:180 and README.md:615 by
+                   line and would need re-measuring after any edit)
+crates/*/Cargo.toml   blaze-burn's manifest comment cites "the README's
+                   definition of done"; blaze-core's cites "the README's
+                   75–85% Blaze / 15–25% Burn split"
+crates/CLAUDE.md   and the other folder memories — grep for README before moving
+                   anything, since sibling files are maintained concurrently
+external           the README is the repository's public face and may already be
+                   linked from Linear CAP-234 and the personal site's paper
+                   section. Line-number citations into it are the fragile class
+```
+
+**What stopped it: the human-owned-file boundary.** Not the threshold, not the reference surface, and not an incomplete enumeration.
 
 ---
 
-## The v2 plan — blaze-core
+## v2 — blaze-core, as built
 
-### Step 0 gates the design: can a plan be switched inside one process?
+**This section was a plan and is now mostly state.** It is kept as one section because the design reasoning is still the best explanation of *why* the crates are shaped this way; each subsection now says what shipped and what did not.
 
-**Measured 2026-08-23: currently no.** Four alternating phases flipping the veto mask between 0 and 50 on the attention stack measured 42.976, 42.922, 43.002 and 43.311 ms — a 0.30% spread on plans known to differ by 4% across processes. The merge log shows why: all 21 accepted merges occur during phase 1 and none afterwards. Burn explores once, caches the plan, and never reconsults the mask.
+### Step 0 was the gate, and it resolved in the favourable direction
 
-The fix looks reachable but is **unverified**. `ExecutionPlanStore<O>` lives at `burn-fusion/src/stream/store/base.rs` and `policy.rs:118` already carries a `reset`. Adding an invalidation hook — clearing the store, or a generation counter every lookup compares against — should restore in-process switching. Proving that is the first piece of v2 work, because the two outcomes produce different cores:
+**Asked 2026-08-23, answered 2026-08-24: yes, plans can be switched inside one process.** The original measurement — four alternating phases at 42.976, 42.922, 43.002 and 43.311 ms, a 0.30% spread on plans known to differ by 4% — was correct about stock Burn, which explores a graph once, caches the plan, and never reconsults the mask.
 
-| | in-process works | in-process does not |
-|---|---|---|
-| candidate evaluation | interleaved, milliseconds each | one process each, 1–2 s |
-| thermal drift | cancels properly | handled only by round rotation |
-| guard layer | a v3 concern | **a v2 blocker** — re-measuring on every process start is unaffordable |
-| core complexity | one loop | process orchestration plus aggregation |
+The fix is a **generation counter, not a cache clear**, and the reasoning is worth keeping because it is the kind of choice that gets re-litigated. `ExecutionPlanStore<O>` is owned by `MultiStream` on the fusion server's background thread, so clearing it from a caller's thread needs a channel and a round trip, while a relaxed atomic is readable from anywhere and compares where the lookup already happens. It is safer: clearing frees plans an in-flight execution may still hold, whereas bumping only makes future lookups miss. And it is smaller — the generation lives in a `Vec<u64>` parallel to `plans` rather than as a field on `ExecutionPlan`, keeping the patch off every construction site of that struct, which is the difference between a hook that survives Burn's refactors and one that breaks on the next. Full reasoning in `d606c7d`; the source is `vendor/burn-blaze/crates/burn-fusion/src/stream/store/base.rs`, with the `reset` that prompted the alternative at `stream/execution/policy.rs`.
+
+The favourable branch of the old decision table is therefore the one taken: **candidate evaluation is interleaved at milliseconds each rather than one process per candidate, thermal drift cancels properly, and the guard layer drops from a v2 blocker to a v3 concern** — because a process no longer re-measures from scratch on every start.
 
 ### What blaze-core owns
 
-Six responsibilities, held centrally so a newly added architecture cannot get them wrong — every one of them was got wrong by hand at least once during v1:
+Six responsibilities, held centrally so a newly added architecture cannot get them wrong — every one of them was got wrong by hand at least once during v1. Five are built; the sixth is built in core and not yet wired on the live path.
 
-1. **Enumerate** — instrument the merger for real cut points, then all 2ⁿ clusterings, plus the ops-per-kernel axis.
-2. **Measure** — warm-up, flush and sync, interleaving, median-of-medians, noise band.
-3. **Verify** — fingerprint every candidate. A plan that changes predictions is rejected however fast. This is a hard gate rather than a warning: the one winner measured so far was bit-identical, and that is luck to confirm rather than design around.
-4. **Select** — the fastest verified candidate that clears the band.
-5. **Guard** — record the conditions under which the answer stays true: shape, dtype, layout, alignment, device, Burn revision.
-6. **Report** — category, the exact clustering, speedup, equivalence verdict, and the break-even training duration.
+1. **Enumerate** — built, and it grew a second mode the plan did not anticipate. The bench keeps the exhaustive 2ⁿ space as ground truth; **the runtime now always runs greedy forward rounds instead** (`enumerate_forward_round`), because exhaustive enumeration is exponential and a live run cannot pay it — 8 boundaries on attention meant 2⁸ candidates with selection still running at step 3,000. At five boundaries greedy costs seven candidates against 33, and at zero or one boundary the two construct identical sets. The accepted miss, stated in the code: a *pair* of cuts that only wins together. Every winning set measured so far is built from individually-winning cuts.
+2. **Measure** — built, and rebuilt on its own measurements. Warm-up gating (a `Warming` state blocking all comparison until two consecutive 8-step windows agree within 10%, capped at 300 steps), flush and sync, rotation, and successive halving with a deliberately enormous 50% cull threshold.
+3. **Verify** — built in core (`verify_plan_equivalence`), used by the bench, **and not yet called by the live path**. This is task 27 and the one open correctness gap; see Next actions.
+4. **Select** — built, gating on 3× the standard error of the mean difference rather than raw spread, with a majority-of-passes check and a finalist round, plus sequential testing at every pass boundary under a stricter early-look bar.
+5. **Guard** — `guard/define_validity_contract.rs` and `guard/check_contract_holds.rs` exist. Its urgency was set by Step 0 and Step 0 resolved favourably, so it is a v3 concern rather than a v2 blocker.
+6. **Report** — built (`describe_plan_outcome`), and its output is what the GUI simulator will bundle as provenance.
 
 ### Crate layout
 
+Four crates, not three — and the core is looser-coupled than the plan asked for:
+
 ```
 crates/
-├─ blaze-core/     the planner. Depends on burn-ir ONLY, never burn-fusion,
-│                  so Burn's fusion path calls into it and no cycle forms.
-│                  Keeps the README's 75–85% Blaze / 15–25% Burn split.
-├─ blaze-burn/     the thin adapter Burn calls
-└─ blaze-bench/    the existing rig, becoming a consumer of the core
+├─ blaze-core/     the planner. ZERO dependencies — an empty [dependencies].
+│                  The plan said "burn-ir ONLY, to avoid a cycle with
+│                  burn-fusion"; writing it showed even that was unnecessary,
+│                  because everything the planner needs from outside (apply a
+│                  candidate, run, sync, fingerprint, report what ran) fits
+│                  behind one trait the CALLER implements. So it cannot be
+│                  broken by a Burn refactor it never references, it unit-tests
+│                  against a fake runner with no GPU — which is where a subtle
+│                  selection bug would otherwise be invisible — and the same
+│                  planner could target another framework via one trait.
+│                  23 unit tests pass
+├─ blaze-burn/     the adapter, and the ONLY crate that knows both sides.
+│                  The dependency arrow points this way deliberately: vendored
+│                  Burn takes no path dependency on any Blaze crate, it defines
+│                  a hook and an empty slot this crate fills at startup
+├─ blaze-bench/    the v1 rig, now also a consumer of the core
+└─ blaze-baseline/ NOT in the original plan. The stock arm — the same workloads
+                   against pristine Burn, so the PATCH ITSELF can be priced. If
+                   the patch costs anything, the "framework's own pick" arm is
+                   Burn-plus-overhead and every speedup is measured against a
+                   handicapped opponent; a 1% patch cost turns a claimed 4.2%
+                   win into a real 3.2% one. Excluded from the workspace, with
+                   its own lockfile, for the two-`burn`-packages reason in the
+                   map above
 ```
 
-Files inside `blaze-core` are named for the work they do: `enumerate_partition_space`, `measure_candidate_plans`, `verify_plan_equivalence`, `select_winning_plan`, `describe_plan_outcome`, and a `guard/` subfolder for the contract definition and its check.
+Files inside `blaze-core` are named for the work they do, as planned, and the set grew: `enumerate_partition_space`, `measure_candidate_plans`, `verify_plan_equivalence`, `select_winning_plan`, `describe_plan_outcome`, plus `confirm_plan_changed`, `summarise_timing_samples` and `track_selection_drift`, and a `guard/` subfolder for the contract definition and its check.
 
-### Vendor layout, and a mistake to undo
+### The vendor split, done
 
-The Blaze patch was applied to `vendor/burn-stock`, which was supposed to stay pristine as the baseline. Nothing is lost — all 357 lines are tracked in `patches/burn.patch` — but the arrangement should be corrected before v2:
+The Blaze patch had been applied to `vendor/burn-stock`, which exists to be the untouched baseline — a modified baseline silently stops being a baseline while the resulting numbers look fine. **Corrected on 2026-08-24 in `d606c7d`**, and the arrangement is now:
 
 ```
-vendor/burn-stock    re-cloned pristine at 2c06be35   the BASELINE, never edited
-vendor/burn-blaze    same pin + patches/burn.patch    the TREATMENT
+vendor/burn-stock    pristine at 2c06be35            the BASELINE, never edited
+vendor/burn-blaze    same pin + patches/burn.patch   the TREATMENT
 ```
 
-v1 genuinely did not need two checkouts, because both arms shared one binary and sharing it removed a variable rather than adding one. v2 compares stock Burn against Blaze Burn, which is exactly when the second checkout earns its place.
+`burn-blaze` was created by a local clone rather than a second 109 MB download. `scripts/setup-burn.sh` reconstructs **both** from the tracked patch alone and refuses to continue if the baseline has local modifications, which is the failure worth making loud. The patch is verified to apply cleanly to a fresh pristine clone — that is the README's reproducibility claim.
 
-### The intended user experience
+The earlier reasoning that v1 needed only one checkout was right for v1: both arms shared a binary, and sharing it removed a variable rather than adding one. It stopped being right the moment stock Burn was compared against Blaze Burn, which is exactly what `blaze-baseline` and branch 2 do.
 
-No model code changes. One line in `burn.toml`:
+### The user experience, shipped
+
+No model code changes. One line in `burn.toml`, and it is live rather than intended — `blaze-burn/src/lib.rs:43` reads `config().fusion().planner.is_adaptive()`, and a configuration without it makes installation a no-op:
 
 ```toml
 [fusion]
@@ -674,16 +790,29 @@ planner = "adaptive"
 
 The device constructor, the network and the training loop are untouched. This is preferred over a new device type because an existing project opts in and reverts by editing one line, and because the fusion configuration already lives in this file.
 
-### Build order
+### Build order, as executed
 
 ```
-0. cache-invalidation spike        gates the design — do first
-1. re-clone burn-stock, create burn-blaze
-2. blaze-core: enumerate, measure, verify, select
-3. blaze-bench becomes its consumer; add the `adaptive` arm
-4. the guard layer (urgency set by step 0)
-5. the 4/4/4 architecture sweep — cheap once each architecture is one file
+0. cache-invalidation spike        DONE  d2bc722 measured the blocker,
+                                         d606c7d removed it
+1. re-clone burn-stock, burn-blaze  DONE  d606c7d, plus setup-burn.sh
+2. blaze-core: the four verbs       DONE  ea0c318 — "the planner that refuses to
+                                         time two plans until it has proved they
+                                         are different"
+3. blaze-bench consumes the core    DONE  979e021 — all four hand-measured
+                                         conclusions reproduced through it
+   the adaptive runtime arm         DONE  9ab838d, then a524711 (the hook moved to
+                                         sync — it had been timing enqueues) and
+                                         5f62693 (six defects, the live path finds
+                                         the intermediate for the first time)
+4. the guard layer                  DEFERRED to v3 — step 0 resolved favourably,
+                                         so it stopped being a v2 blocker
+5. the 4/4/4 architecture sweep     OPEN — candidates and mechanisms gathered in
+                                         research/ (9688b56); the sweep itself
+                                         is not run
 ```
+
+Everything still open now lives in Next actions above, which is the single queue.
 
 ---
 
@@ -691,6 +820,8 @@ The device constructor, the network and the training loop are untouched. This is
 
 Blaze sits in the systems-plus-ML corner of the portfolio, alongside the merged Burn A-FINE contribution (PR #4894) that established familiarity with this codebase, NeuroDrive's differential testing and numerical kernels, and the tModLoader profiler's instrumentation work.
 
-It is tracked as **CAP-234** in the Linear Incubator, status Planning. Its sibling **CAP-235** holds the upstream autotune-key work, deliberately out of scope here and the pivot target should this project's gate fail.
+It is tracked as **CAP-234** in the Linear Incubator. Its recorded status was Planning as of 2026-08-23 and has not been re-read since the gate passed — **check Linear rather than trusting this line**, because the project has moved a long way past planning and the card may not have moved with it.
+
+Its sibling **CAP-235** holds the upstream autotune-key work, deliberately out of scope here. It was the pivot target should this project's gate fail; **the gate passed, so CAP-235 is no longer a fallback** — it is simply separate work that stays separate, on the reasoning in the decision record.
 
 **The deliverable is the write-up, not the repository.** A fourth impressive repo nobody reads converts to nothing. Publication is part of the definition of done, not an epilogue.

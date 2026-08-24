@@ -11,7 +11,7 @@ Not on Burn, not on `burn-ir`, not on anything. The plan called for depending on
 Three things that buys, and the second is why it matters most:
 
 - The core cannot be broken by a framework refactor it never references — and Burn moves fast in exactly the fusion code this project touches.
-- It is unit-testable against a fake runner with **no GPU**. 18 tests run in under a millisecond. Selection logic is precisely where a subtle bug is invisible, and this is the only way to test it without a device.
+- It is unit-testable against a fake runner with **no GPU**. 23 tests, all against fakes (counted as `#[test]` attributes across `src/`; 5f62693 records them passing). Selection logic is precisely where a subtle bug is invisible, and this is the only way to test it without a device.
 - The same planner could target a different framework by implementing one trait.
 
 ## The map
@@ -22,25 +22,50 @@ blaze-core/
 ├─ Cargo.toml                     no [dependencies]. Deliberately empty.
 └─ src/
    ├─ lib.rs                      the WorkloadRunner trait, SelectionBudget,
-   │                              the pipeline entry point, break-even
-   ├─ enumerate_partition_space.rs cut points → every 2ⁿ clustering
+   │                              break-even, and `select_best_plan` — the
+   │                              EXHAUSTIVE pipeline, the bench's entry point
+   ├─ enumerate_partition_space.rs both enumerators: `enumerate` (every 2ⁿ
+   │                              clustering, for the bench) and
+   │                              `enumerate_forward_round` (linear greedy
+   │                              rounds, what the runtime calls)
    ├─ confirm_plan_changed.rs      POSITIVE proof a candidate differs
    ├─ verify_plan_equivalence.rs   fingerprints, tolerance, the exact argmax gate
    ├─ measure_candidate_plans.rs   the protocol — the one thing that must not drift
    ├─ summarise_timing_samples.rs  medians, robust bands, significance
    ├─ select_winning_plan.rs       argmin over survivors, band-gated
    ├─ describe_plan_outcome.rs     the report a human reads on every run
-   ├─ track_selection_drift.rs     does the winner stay the winner?
-   └─ guard/
+   ├─ track_selection_drift.rs     does the winner stay the winner? The one
+   │                              module besides the enumerator that the live
+   │                              runtime path consumes
+   └─ guard/                       WRITTEN AND TESTED, WIRED TO NOTHING — no
+      │                            consumer imports it yet (see planned work)
+      ├─ mod.rs                    the reuse economics: measuring is what makes
+      │                            Blaze correct, not re-measuring is what makes
+      │                            it affordable
       ├─ define_validity_contract.rs  what a choice depended on
       └─ check_contract_holds.rs      the cheap reuse test
 ```
 
-## The pipeline, and why confirm precedes measure
+## Two pipelines, and why confirm precedes measure
+
+There is no longer one pipeline. The bench runs the full protocol offline; the runtime rides live training steps and can afford far less. Both are core's code, and the difference between them is a set of deliberate omissions rather than a second implementation.
 
 ```
-enumerate ─▶ confirm ─▶ verify ─▶ measure ─▶ select ─▶ guard
+the bench            `select_best_plan` in lib.rs — the whole protocol
+  enumerate ─▶ confirm ─▶ verify ─▶ measure ─▶ select
+  (exhaustive 2ⁿ)                                 │
+                                                  └─▶ report
+
+the runtime          blaze-burn's live-step driver, which imports exactly
+  enumerate_forward_round ─▶ (its own sampling) ─▶ drift
+  (greedy rounds)                                    │
+                                                     └─▶ NO confirm,
+                                                         NO verify
 ```
+
+**The runtime consumes only two of core's modules** — `enumerate_partition_space::enumerate_forward_round` and `track_selection_drift::DriftTracker` (verified: those are the only `use blaze_core` lines in `blaze-burn/src`). It does its own sampling and its own gate, because a planner inside somebody else's training loop cannot start a clock or run an extra pass. `guard/` is imported by neither.
+
+Nothing calls `guard` at the end of either path, which is why the arrow that used to point there has been removed rather than left as an aspiration.
 
 **Confirmation of difference runs before timing, and that ordering is the single most important design decision in this crate.** Timing two identical things and reporting the gap is this project's defining failure mode. It has happened three times, and each time produced a plausible number rather than an error:
 
@@ -57,7 +82,7 @@ The duplicate rate is reported rather than hidden. "18 of 33 candidates collapse
 ## Invariants
 
 - **The measurement protocol is a stable interface.** Numbers taken under a different protocol cannot be compared with numbers taken under this one, so `measure_candidate_plans` changes with the same care as a public API.
-- **Verification covers every candidate, not just the winner.** One extra forward pass each is negligible beside the timing samples, and it means a numerically broken plan can never win on speed and be discovered afterwards.
+- **Verification covers every candidate, not just the winner.** One extra forward pass each is negligible beside the timing samples, and it means a numerically broken plan can never win on speed and be discovered afterwards. *This holds in `select_best_plan` and is currently violated by the runtime path — see the key finding above.*
 - **Predictions are compared exactly; only summary statistics get a tolerance.** Fusion legitimately changes rounding — measured, the unfused endpoint differs by 1.54e-7 relative, essentially f32 machine epsilon at 1.19e-7 — but rounding must never move an argmax.
 - **A win must beat the *wider* of the two bands.** Using the challenger's own band would let a quiet run manufacture significance against a noisy baseline.
 - **Inside the band is recorded as "unmeasured", never as a tie.** Three candidate wins at 1.81%, 1.55% and 1.20% looked real, were reported, and evaporated on reproduction.
@@ -70,12 +95,49 @@ The duplicate rate is reported rather than hidden. "18 of 33 candidates collapse
 - **`WorkloadRunner::observe_plan` must report what executed, not what was requested.** Returning the candidate back would make the confirm gate vacuous while looking correct.
 - **The unfused endpoint is not "veto every merge".** Vetoing every merge still leaves each block internally fused — measured, 262 fused blocks remained — so `PlanControl` carries a separate `DisableFusion` variant.
 
+## Key findings
+
+### Exhaustive enumeration is a bench luxury the runtime cannot buy (5f62693)
+
+Full-window discovery found **8 boundaries on attention**, and 2⁸ candidates left selection still running at step 3,000. Enumeration is exponential in cut points, so no realistic graph size is affordable on a live run. The measured comparison at five boundaries: 33 candidates exhaustive against **seven** for greedy forward rounds, and at zero or one boundary the two construct identical sets.
+
+So the runtime always runs rounds — the reference, plus each single cut added to it, plus (round 1 only) the unfused endpoint; a round's winner seeds the next; selection ends when the reference holds. `enumerate_forward_round` at `enumerate_partition_space.rs:231` carries this, with two tests.
+
+**The exhaustive path stays in core, and is not dead code.** The bench still calls `enumerate`. The two enumerators serve two different consumers with different budgets.
+
+### The greedy miss is accepted and documented, not unknown
+
+Forward rounds cannot find **a pair of cuts that only wins together** — where each cut alone does nothing and the combination wins. That is a real hole in the runtime's search, and it is accepted for one reason with evidence behind it: every winning set this project has measured is built from individually-winning cuts. On attention, *every* mask containing cut `b4` wins by ~4.2% and every mask without it does not — the effect is attributable to single cuts, not to interactions.
+
+The bench's exhaustive space remains the instrument that would catch a workload where this is false. If one ever turns up, the runtime's enumerator is what needs revisiting, not this note.
+
+### Six runtime defects, zero in this crate — the seam held (5f62693)
+
+The runtime planner spent weeks unable to see the 4.22% intermediate the bench resolves at 5.3× signal-to-noise, and that was blamed on the nature of riding live steps. It was six specific defects, and **every one lived in the adapter's observation of Burn** — discovery armed after Burn's main exploration, a pilot comparing cold candidates against warm, a gate judging means by raw-sample spread.
+
+Core was exonerated on the one real test of the boundary: the bench drives core's own protocol to the 4.22% result, and core's tests pass. That is the strongest evidence so far that the zero-dependency seam is drawn in the right place — the crate that knows nothing about Burn was not where Burn was being misread.
+
+### The verification invariant holds in the bench and is bypassed at runtime
+
+Stated plainly because it is a gap between what this crate asserts and what the shipped system does:
+
+```
+                        enumerate   confirm   verify   select
+bench (select_best_plan)    ●          ●        ●        ●
+runtime (live steps)        ●          ○        ○        ○   speed alone
+```
+
+The invariant below — *verification covers every candidate, not just the winner* — is true of `select_best_plan`, and the v2 design calls verification a hard gate. **The runtime path selects on speed alone and never fingerprints its winner.** Tracked as task 27; the fix belongs in `blaze-burn`, but the invariant it violates is this crate's, which is why it is recorded here.
+
 ## Current state — 2026-08-24
 
-Builds, 18 unit tests pass with no GPU. Driven end to end by `blaze-bench` against Burn on Metal; on the attention stack it independently rediscovered the hand-measured result — an intermediate plan refusing to merge at `b4`, bit-identical, faster than both endpoints — and correctly identified 18 of 33 candidates as duplicates.
+Builds, 23 unit tests pass with no GPU. Driven end to end by `blaze-bench` against Burn on Metal; on the attention stack it independently rediscovered the hand-measured result — an intermediate plan refusing to merge at `b4`, bit-identical, faster than both endpoints — and correctly identified 18 of 33 candidates as duplicates. The root `CLAUDE.md` owns every result number; this crate's own figures are the test count, that duplicate-collapse rate, and the tolerances in the invariants.
+
+Both enumerators now ship. The live runtime path exists in `blaze-burn` and rides core's forward rounds, selecting attention's intermediate and mlp1025's no-fusion plan on real training steps.
 
 ## Planned work
 
-- The runtime path: Burn calling into this crate during training via a registered `PlanSelector`, so `planner = "adaptive"` in `burn.toml` engages selection on live training steps.
-- Drift is still unmeasured on a real training loop. Every number this project has produced is forward-only, with no backward pass and no optimiser.
+- **The runtime must verify its winner.** It selects on speed alone today; the bench fingerprints every candidate. Task 27. The code change is in `blaze-burn`, and this crate's `verify_plan_equivalence` is what it needs to reach.
+- **`guard/` is written, tested and wired to nothing.** No consumer imports `ValidityContract` or `check` (verified by grep across `blaze-bench/src` and `blaze-burn/src`). Until something stores a contract and re-checks it, every selection is re-taken from scratch, and the "selection pays for itself once" claim in `guard/mod.rs` is a design intention rather than a shipped behaviour.
+- **Drift is still unmeasured on a real training loop.** Two halves, and the distinction matters. The live path is *mechanism-agnostic by construction* — it attributes elapsed time between hook firings to whichever candidate was active, so it would measure a backward pass and an optimiser step without needing to know they exist. But **every workload that has driven it is forward-only**: no `backward`, no `Autodiff` backend and no optimiser appears anywhere in `blaze-bench/src`, `blaze-baseline/src` or `blaze-burn/src` (verified by grep, 2026-08-24). So the drift evidence in `track_selection_drift.rs` remains what its own header says it is — steady-state stability across forward passes, saying little about a real training loop.
 - `SelectionReport` carries no serialisation. It is deliberately absent until something needs to read a report back; the terminal render is the current consumer.
