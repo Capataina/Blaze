@@ -192,22 +192,65 @@ fn run_real_training(arguments: &training::parse_training_arguments::TrainingArg
     ui::kv("dataset", arguments.architecture.dataset());
     ui::kv("build", "patched — vendor/burn-blaze");
 
-    // A forced plan and an adaptive planner are two writers to one global
-    // mask, and the planner wins every race. Refused rather than resolved:
-    // running anyway would produce a number attributed to a plan that was
-    // overwritten before the first candidate switch.
-    if arguments.veto_mask.is_some() && blaze_burn::adaptive_requested() {
-        ui::fail(
-            "--veto-mask forces a plan and burn.toml requests the adaptive planner; \
-             the planner would overwrite the mask. Run with a burn.toml that does not \
-             set `planner = \"adaptive\"`.",
-        );
-        std::process::exit(2);
+    // The boundary list reaches the patch through the environment, because the
+    // patch parses it there and exposes no setter. It must be set before ANY
+    // control is touched: `ensure_loaded` reads every variable once behind a
+    // flag, so a variable set after the first fusion decision is never seen.
+    //
+    // SAFETY: this runs at the top of `run_real_training`, before the device is
+    // constructed and therefore before Burn starts any thread. `set_var` is
+    // unsafe in edition 2024 because it races with concurrent readers; there
+    // are none yet.
+    if let Some(boundaries) = arguments.veto_boundaries.as_ref() {
+        let joined = boundaries
+            .iter()
+            .map(|b| b.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        unsafe { std::env::set_var("BLAZE_VETO_BOUNDARIES", &joined) };
+    }
+
+    // A forced plan and an adaptive planner are two writers to one global mask,
+    // and the planner wins every race.
+    //
+    // The guard tests what is IN FORCE rather than what was passed on the
+    // command line, and that distinction was found by attacking it: the patch
+    // reads `BLAZE_VETO_MASK` and `BLAZE_VETO_BOUNDARIES` from the environment
+    // itself, so a run with no flag at all could still be masked. Checking only
+    // the CLI argument let `BLAZE_VETO_MASK=0x3f` through with the planner
+    // engaged — and that mask governs step-1 exploration, which is the window
+    // the planner's entire candidate space is built from, so its "Burn's own
+    // pick" reference arm would have been silently measured under a forced
+    // partition.
+    if blaze_burn::adaptive_requested() {
+        let in_force = burn_fusion::blaze_plan_control::veto_mask();
+        let boundaries = std::env::var("BLAZE_VETO_BOUNDARIES").unwrap_or_default();
+        if in_force != 0 || !boundaries.trim().is_empty() {
+            ui::fail(&format!(
+                "a forced plan is in force (veto mask {in_force:#x}, boundaries {:?}) and \
+                 burn.toml requests the adaptive planner. The planner would overwrite the \
+                 mask, and the forced plan governs the step-1 exploration its candidate \
+                 space is built from. Unset BLAZE_VETO_MASK / BLAZE_VETO_BOUNDARIES and \
+                 drop --veto-mask / --veto-boundaries, or use a burn.toml without \
+                 `planner = \"adaptive\"`.",
+                if boundaries.trim().is_empty() { "none" } else { boundaries.trim() }
+            ));
+            std::process::exit(2);
+        }
     }
 
     let device = Device::metal(DeviceKind::DefaultDevice);
-    let mut observer =
-        comparisons::train_real_workload::AdaptivePlannerObserver::engage(arguments.veto_mask);
+    // The structural counts are armed for a smoke run or a forced-plan run —
+    // never for an ordinary timing run, which would carry an instrument the
+    // pristine baseline arm does not have.
+    let wants_structure = arguments.smoke
+        || arguments.veto_mask.is_some()
+        || arguments.veto_boundaries.is_some()
+        || std::env::var("BLAZE_MAX_OPS_PER_KERNEL").is_ok();
+    let mut observer = comparisons::train_real_workload::AdaptivePlannerObserver::engage(
+        arguments.veto_mask,
+        wants_structure,
+    );
     ui::kv(
         "planner",
         if observer.is_engaged() {
@@ -216,8 +259,31 @@ fn run_real_training(arguments: &training::parse_training_arguments::TrainingArg
             "static — burn.toml does not request adaptive"
         },
     );
+    if let Some(boundaries) = arguments.veto_boundaries.as_ref() {
+        ui::kv(
+            "forced plan",
+            &format!(
+                "veto boundaries {} — no position ceiling",
+                boundaries
+                    .iter()
+                    .map(|b| b.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+        );
+    }
     if let Some(mask) = arguments.veto_mask {
         ui::kv("forced plan", &format!("veto mask {mask:#x}"));
+        // The ceiling, stated wherever the flag's reach is claimed. A mask
+        // sweep that finds nothing is indistinguishable from a winning cut
+        // sitting above 63, and on attention under a backward pass that is
+        // about half the discovered boundaries.
+        ui::warn(
+            "a veto MASK reaches stream positions 0-63 only — the patch tests \
+             `boundary < 64` before consulting it. Training graphs discover \
+             boundaries well past that (attention reaches 197), so use \
+             --veto-boundaries for anything that must address the whole graph.",
+        );
         // The caveat travels with the flag rather than living only in a
         // document, because this is exactly the number someone will quote.
         ui::kv(

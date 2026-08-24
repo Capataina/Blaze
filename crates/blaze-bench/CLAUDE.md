@@ -281,7 +281,7 @@ Anything that compares arms or makes a product claim belongs to the root `CLAUDE
 
 ### Driving it
 
-The flag CLI is shared by source with `blaze-baseline`, so both binaries take exactly these:
+The flag CLI is shared by source with `blaze-baseline`, so both binaries parse all of these. The forced-plan pair is the exception and is refused by the stock binary, which has no plan control to honour it with:
 
 | Flag | Default | What it does |
 |---|---|---|
@@ -293,8 +293,17 @@ The flag CLI is shared by source with `blaze-baseline`, so both binaries take ex
 | `--arm <label>` | `unlabelled` | recorded verbatim. The binary knows whether it is patched or stock; it cannot know which fusion setting `burn.toml` put stock Burn on, so the driver states it |
 | `--repeat N` | 1 | a label for the trace, not a loop |
 | `--lr` / `--seed` / `--data-dir` | 1e-4 / `0xB1A2E_5EED` / `data` | learning rate, sampler seed, tiny-Shakespeare's directory |
+| `--width N` | 1025 | the residual MLP's hidden width. The class-screen axis; the default is the measured cell and a test asserts it |
+| `--dim N` | 256 | the attention model's dimension. Same, and `attn@384` is divisible by 128 and still refused fusion forward-only, which is why this is a separate axis from the MLP's alignment one |
+| `--veto-boundaries L` | none | forced plan by explicit stream position, comma-separated. **No position ceiling — the forced control to prefer** |
+| `--veto-mask N` | none | forced plan as a `u64` bitmask, decimal or `0x`. **Reaches positions 0–63 only** (see below). Patched binary only |
+| `--help` / `-h` | — | prints the flag surface and exits without running |
 
-Unknown arguments are **ignored rather than rejected**, because both binaries are also environment-driven and are launched by scripts that pass their own things.
+Passing `--width` to an architecture without a hidden width, or `--dim` to one without a model dimension, is **refused** rather than ignored: honouring it silently would produce a trace saying `mlp@1025` while the command line said 2049, and the only reader who notices is one explaining a result that was never measured. `--veto-mask` and `--veto-boundaries` together are refused too — the patch OR-s them, so the resulting partition could not be attributed to either.
+
+Every other unknown argument is **ignored rather than rejected**, because both binaries are also environment-driven and are launched by scripts that pass their own things. `--help` is carved out of that because, combined with `--train`, being ignored meant silently starting a sixty-second measurement.
+
+**A veto MASK cannot address a training graph.** `should_veto_merge` tests `boundary < 64` before consulting the bitmask at all, and a training graph's boundaries run far past that — measured on attention under a backward pass, **42 of 99 discovered boundaries are below the ceiling and 57 are not**. So a mask sweep that finds nothing is indistinguishable from a winning cut sitting out of range, which is precisely the question a headroom separator exists to answer. The patch's own boundary-list control has no ceiling and is what `--veto-boundaries` reaches; the trace carries `merge_boundaries_maskable` on every structural run so the ceiling is visible rather than remembered.
 
 `../../scripts/run-real-workloads.sh` is the outer loop and owns everything the binaries cannot: `--fetch-only` verifies the datasets and stops, `--smoke` builds both arms and runs all nine configurations briefly, `--full` runs the 27-run protocol — 3 architectures × 3 arms × 3 repeats, with **arm order rotated between repeats** so no arm systematically occupies the coolest slot. It snapshots and restores `burn.toml` byte-for-byte, and unlike the three older drivers it **does** build both arms rather than assuming a build.
 

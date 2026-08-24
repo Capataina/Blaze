@@ -160,21 +160,48 @@ Added 2026-08-24 under the owner's contingency rule: when a workload lands outsi
 
 The unfused column is the one that carries the proof. Closing a fuser after two operations pushes everything past the cap out of the fused block, so the same work arrives as far more unfused operations — 2.4× to 2.8× more — while the fused-kernel count moves much less, since the blocks are more numerous but each far smaller. That shape is what a binding cap looks like, and it is visible on the *training* path, backward pass included.
 
-`--veto-mask` binds too, on attention with the planner off:
+Both forced controls bind too, on attention with the planner off:
 
 ```
-  mask 0x0                 190 fused / 1272 unfused    the reference plan
-  mask 0x3f                184 / 1401                  six positions vetoed
-  mask 0xffffffffffffffff  520 / 1826                  every position vetoed
+  reference (no control)            190 fused / 1272 unfused
+  --veto-mask 0x3f                  184 / 1401     positions 0-5
+  --veto-mask 0xffffffffffffffff    520 / 1826     positions 0-63 ONLY
+  --veto-boundaries 99,103,104,197  201 / 1278     positions no mask can reach
 ```
 
-The all-vetoed row is worth reading carefully because it looks backwards: vetoing every merge *increases* the fused-kernel count. That is correct and is the distinction the patch was extended to capture — refusing every merge still leaves each block internally fused, so the work arrives as many small fused blocks rather than a few merged ones. "Refuse every merge" and "do not fuse at all" both accept zero merges while executing completely differently, and conflating them once cost this project a 19% win it had already measured.
+The third row is worth reading carefully because it looks backwards twice over, and one of the two readings was wrong in this file's first version.
 
-### The caveat that must travel with every forced mask
+It looks backwards first because vetoing merges *increases* the fused-kernel count. That part is correct and is the distinction the patch was extended to capture: refusing a merge still leaves each block internally fused, so the work arrives as many small fused blocks rather than a few merged ones. "Refuse every merge" and "do not fuse at all" both accept zero merges while executing completely differently, and conflating them once cost this project a 19% win it had already measured.
 
-**Cut positions are stream positions, and under a backward pass they do not map onto the forward-only ones.** The same graph discovers an order of magnitude more of them — attention goes from 5–8 to 99 — so bit *n* of a mask taken from a forward-only run does not select the decision it selected there. A forced mask under autodiff is an **exploration tool, never a replay of a forward-only winner**, and any result from one is about the mask that ran rather than about the plan someone meant to reproduce.
+**It was also labelled "every position vetoed", and that is false.** `should_veto_merge` tests `boundary < 64` before consulting the bitmask at all. A `u64` of all ones vetoes positions 0–63 and nothing above, and its effect on the higher boundaries is by *cascade* — blocking the low positions stops the graph ever reaching the states where the higher merges are proposed. Corrected on 2026-08-25 after an adversarial review measured the graph it was claimed over.
 
-The caveat is printed by the binary whenever `--veto-mask` is passed, not only written here, because this is exactly the number someone will quote.
+### The mask's 64-position ceiling is the reason `--veto-boundaries` exists
+
+Measured on attention under a backward pass: **42 of 99 discovered boundaries are below the ceiling; 57 are not.** Boundaries run out to position 197. So a mask sweep that finds nothing is *indistinguishable* from a winning cut sitting out of range — which is exactly the question a headroom separator is for, and would have been answered wrongly with confidence.
+
+The project had already learned this and already built the fix. The patch's `VETO_BOUNDARIES` control takes a list with no ceiling, and its own doc comment — written when the stride veto failed — says the mask reaches only 0–63 and that a sweep over it *"would look thorough and explore a few percent of the space."* The first version of this work shipped the retired instrument as the CLI separator and left the unlimited one env-only. `--veto-boundaries` now reaches it.
+
+**Prefer `--veto-boundaries`.** The mask is kept because a `u64` is a convenient sweep shape for a small low-numbered partition, and because deleting a working control to prevent a misreading is the wrong trade — but the binary prints the ceiling as a warning whenever `--veto-mask` is passed, and every structural run carries `merge_boundaries_maskable` in its trace.
+
+### The caveat that must travel with every forced plan
+
+**Cut positions are stream positions, and under a backward pass they do not map onto the forward-only ones.** The same graph discovers an order of magnitude more of them — attention goes from 5–8 to 99 — so position *n* taken from a forward-only run does not select the decision it selected there. A forced plan under autodiff is an **exploration tool, never a replay of a forward-only winner**, and any result from one is about the plan that ran rather than about the plan someone meant to reproduce.
+
+The caveat is printed by the binary whenever a forced control is passed, not only written here, because this is exactly the number someone will quote.
+
+### What the trace reports, and why it reports it twice
+
+A forced control can be completely inert while the trace says it was applied — measured, `--veto-mask 0x30` on the MLP produces `328/1394`, byte-for-byte the unmasked reference. "A different plan is frequently the same plan" is this project's most expensive recurring trap, and a summary echoing the *request* back is the same failure `shape_fields` exists to prevent on the shape side.
+
+So a structural run's summary carries `forced_veto_mask_requested` **and** `veto_mask_in_force` **and** `veto_boundaries_in_force`, plus `merge_boundaries` — the boundaries Burn actually accepted — and `merge_boundaries_maskable`. The requested/in-force split is not pedantry: the patch reads `BLAZE_VETO_MASK` and `BLAZE_VETO_BOUNDARIES` from the environment itself, so a run with no flag at all can be masked, and the first version of the adaptive guard checked only the CLI argument and let exactly that through.
+
+### The structural recording is armed only for runs that want it
+
+It was armed on every planner-off run, on the reasoning that counting is not timing. Two independent reviews landed on it and the second found what that reasoning missed: the generation bump takes the process off the patch's own documented fast path — `find` short-circuits at generation zero, commented *"This keeps stock behaviour genuinely untouched"* — so every plan lookup filters and collects instead, allocating per lookup, and the recording adds a lock acquisition and an atomic per dispatch on top.
+
+The patch is priced at |overhead| ≤ 0.14% and that figure was taken with neither active; the stock arm is pristine Burn and pays nothing by construction. Arming this on an ordinary `--window-seconds` run would have put an unpriced instrument on the treatment arm alone — which does not present as an error, it presents as patch overhead.
+
+Armed now only for a smoke run, a forced-plan run, or a run with the ops cap set. All three are runs whose durations nobody intends to quote, and all three are runs where "did the control bind?" is the point. A plain timing run carries no `fused_kernels` field at all, which is how to check it.
 
 ### Three things are refused rather than ignored
 

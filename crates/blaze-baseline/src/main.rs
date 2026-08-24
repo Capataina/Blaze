@@ -80,11 +80,11 @@ fn run_real_training(arguments: &training::parse_training_arguments::TrainingArg
     // treatment — so a forced mask here cannot do anything. Ignoring it would
     // produce a run whose trace named a plan that never existed, which is worse
     // than a run that did not happen.
-    if arguments.veto_mask.is_some() {
+    if arguments.veto_mask.is_some() || arguments.veto_boundaries.is_some() {
         eprintln!(
-            "--veto-mask forces a fusion plan through the Blaze patch, and this binary is \
-             compiled against PRISTINE Burn, which has no such control. Run it against \
-             target/release/blaze-bench instead."
+            "--veto-mask and --veto-boundaries force a fusion plan through the Blaze patch, \
+             and this binary is compiled against PRISTINE Burn, which has no such control. \
+             Run it against target/release/blaze-bench instead."
         );
         std::process::exit(2);
     }

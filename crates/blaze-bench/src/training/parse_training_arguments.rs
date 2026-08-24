@@ -125,11 +125,30 @@ pub struct TrainingArguments {
     pub model_dim: Option<usize>,
     /// A forced merge-veto mask, applied at startup with the planner off.
     ///
-    /// The separator for the question the training runs opened: when the
-    /// planner keeps the framework's plan, is it blind or is the headroom
-    /// genuinely absent? A forced mask answers that without involving the
-    /// search at all. Only the patched binary can honour it.
+    /// **Reaches stream positions 0–63 only, and that is a hard limit in the
+    /// patch** — `should_veto_merge` tests `boundary < 64` before consulting
+    /// the mask at all. Under a backward pass this is a minority of the space:
+    /// attention accepts merges out to boundary 197, half of them at 64 or
+    /// above. A mask sweep that finds nothing is therefore indistinguishable
+    /// from a winning cut sitting above the ceiling, which is precisely the
+    /// question a headroom separator exists to answer.
+    ///
+    /// Kept because it is the cheapest way to force a small, low-numbered
+    /// partition, and because a `u64` is a convenient shape for a sweep. Use
+    /// [`TrainingArguments::veto_boundaries`] for anything that has to be able
+    /// to reach the whole graph.
     pub veto_mask: Option<u64>,
+    /// Forced merge-veto by explicit boundary position, with **no ceiling**.
+    ///
+    /// The instrument the mask should have been. The patch carries a
+    /// boundary-list control alongside the bitmask — added when the stride
+    /// veto failed, precisely because the mask "would look thorough and
+    /// explore a few percent of the space" — and it is bounded by nothing.
+    ///
+    /// It is reachable only through `BLAZE_VETO_BOUNDARIES`, so this flag sets
+    /// that variable before any fusion happens rather than calling a setter
+    /// that does not exist. See `apply_forced_controls_to_environment`.
+    pub veto_boundaries: Option<Vec<u64>>,
 }
 
 /// Steps a `--smoke` run takes unless told otherwise.
@@ -168,6 +187,7 @@ where
     let mut hidden_width: Option<usize> = None;
     let mut model_dim: Option<usize> = None;
     let mut veto_mask: Option<u64> = None;
+    let mut veto_boundaries: Option<Vec<u64>> = None;
 
     // A value-taking flag at the very end of the list is the error this closure
     // exists for. Indexing past the end would panic, and a panic on a typo is a
@@ -242,6 +262,30 @@ where
             "--data-dir" => data_dir = Some(PathBuf::from(value(&mut i)?)),
             "--width" => hidden_width = Some(positive(&value(&mut i)?, "--width")?),
             "--dim" => model_dim = Some(positive(&value(&mut i)?, "--dim")?),
+            "--veto-boundaries" => {
+                let raw = value(&mut i)?;
+                let mut list = Vec::new();
+                for part in raw.split(',') {
+                    let part = part.trim();
+                    if part.is_empty() {
+                        continue;
+                    }
+                    list.push(part.parse::<u64>().map_err(|_| {
+                        format!(
+                            "--veto-boundaries expects comma-separated whole numbers, \
+                             and {part:?} is not one"
+                        )
+                    })?);
+                }
+                if list.is_empty() {
+                    return Err(
+                        "--veto-boundaries was given no boundaries; omit the flag to veto \
+                         nothing"
+                            .into(),
+                    );
+                }
+                veto_boundaries = Some(list);
+            }
             "--veto-mask" => {
                 let raw = value(&mut i)?;
                 // Hex as well as decimal. A mask is a set of bit positions and
@@ -256,6 +300,11 @@ where
                 })?);
             }
             "--smoke" => smoke = true,
+            // Without this, `--help` falls into the ignore-unknown arm and, if
+            // `--train` was also given, silently starts a sixty-second training
+            // run. A driver script or a person asking what the flags are should
+            // not get a measurement.
+            "--help" | "-h" => return Err(usage()),
             // Unknown arguments are ignored rather than rejected. Both binaries
             // are also driven by the environment and are launched by scripts
             // that pass their own things; rejecting the unrecognised would make
@@ -273,19 +322,49 @@ where
     // than ignored. Ignoring it produces a run whose trace says `mlp@1025`
     // while the command line said 2049, and the only reader who ever notices is
     // one trying to explain a result that was never measured.
+    // The hint names the sibling flag only where that flag would actually be
+    // accepted. Suggesting `--dim` to someone running `cnn` earns them a second
+    // exit 2, because the CNN has neither a hidden width nor a model dimension —
+    // its shape axis is channels, which no flag exposes.
+    let sibling = |wanted: TrainingArchitecture, flag: &str| -> String {
+        if architecture == wanted {
+            format!(" — did you mean {flag}?")
+        } else {
+            format!(
+                " — {} is shaped by its channel count and depth, neither of which is \
+                 exposed as a flag",
+                architecture.name()
+            )
+        }
+    };
     if hidden_width.is_some() && architecture != TrainingArchitecture::Mlp {
         return Err(format!(
-            "--width is the residual MLP's hidden width and {} does not have one \
-             — did you mean --dim?",
-            architecture.name()
+            "--width is the residual MLP's hidden width and {} does not have one{}",
+            architecture.name(),
+            sibling(TrainingArchitecture::Attention, "--dim")
         ));
     }
     if model_dim.is_some() && architecture != TrainingArchitecture::Attention {
         return Err(format!(
-            "--dim is the attention model's dimension and {} does not have one \
-             — did you mean --width?",
-            architecture.name()
+            "--dim is the attention model's dimension and {} does not have one{}",
+            architecture.name(),
+            sibling(TrainingArchitecture::Mlp, "--width")
         ));
+    }
+
+    // Both forced controls at once is refused rather than OR-ed. The patch
+    // does OR them, so it would run — but the resulting partition is the union
+    // of two differently-shaped instructions, and no reader of the trace could
+    // reconstruct which control produced which cut. A forced plan whose
+    // provenance is ambiguous is exactly the kind of number this project has
+    // had to throw away before.
+    if veto_mask.is_some() && veto_boundaries.is_some() {
+        return Err(
+            "--veto-mask and --veto-boundaries are two ways of naming the same thing and \
+             the patch OR-s them, so the resulting plan could not be attributed to either. \
+             Pass one."
+                .into(),
+        );
     }
 
     if steps.is_some() && window_seconds.is_some() {
@@ -320,7 +399,43 @@ where
         hidden_width,
         model_dim,
         veto_mask,
+        veto_boundaries,
     }))
+}
+
+/// The flag surface, as a string, so `--help` and an error can share it.
+pub fn usage() -> String {
+    "\
+usage: <binary> --train <cnn|mlp|attention> [options]
+
+  --steps N              run exactly N steps (what --smoke uses)
+  --window-seconds S     settle, then measure for S seconds. Mutually
+                         exclusive with --steps
+  --smoke                a short run, labelled as such in the trace, with the
+                         probe determinism check at the end
+  --trace PATH           write the JSON Lines trace here
+  --arm LABEL            the arm's name, for the trace. The stock binary cannot
+                         know whether burn.toml says full or none, so the
+                         driver states it
+  --repeat R             repeat index, for the trace
+  --lr F                 learning rate (default 1e-4)
+  --seed N               seed for the batch sampler; both arms must match
+  --data-dir PATH        where tinyshakespeare.txt lives (default `data`)
+
+shape, for the class screen — defaults are the measured cells and are never
+moved by omitting these:
+  --width N              the residual MLP's hidden width (default 1025)
+  --dim N                the attention model's dimension (default 256)
+
+forced plans, patched binary only, planner off. Pass one, not both:
+  --veto-boundaries L    comma-separated stream positions to refuse merges at.
+                         NO position ceiling — the instrument to prefer
+  --veto-mask N          a u64 bitmask, decimal or 0x. Reaches positions 0-63
+                         ONLY; training graphs discover boundaries well past
+                         that, so a mask that finds nothing may simply not
+                         reach the winner
+"
+    .into()
 }
 
 /// Parse a shape parameter, refusing zero.
@@ -507,6 +622,70 @@ mod tests {
             Some(0)
         );
         assert!(parse(args(&["--train", "cnn", "--veto-mask", "0xZZ"])).is_err());
+    }
+
+    #[test]
+    fn boundaries_parse_as_a_list_and_are_not_capped_at_63() {
+        // The whole reason this flag exists beside --veto-mask: the mask is
+        // bounded at position 63 by the patch, and a training graph's
+        // boundaries run well past it — attention reaches 197.
+        let parsed = parse(args(&["--train", "attention", "--veto-boundaries", "99,103,197"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.veto_boundaries, Some(vec![99, 103, 197]));
+
+        // Whitespace and a trailing comma are what a shell-built list actually
+        // looks like.
+        let parsed = parse(args(&["--train", "attention", "--veto-boundaries", " 4, 8, "]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.veto_boundaries, Some(vec![4, 8]));
+    }
+
+    #[test]
+    fn a_boundary_list_that_names_nothing_is_refused() {
+        // An empty list silently means "veto nothing", which is the reference
+        // plan wearing the costume of a forced one.
+        assert!(parse(args(&["--train", "cnn", "--veto-boundaries", ""])).is_err());
+        assert!(parse(args(&["--train", "cnn", "--veto-boundaries", " , "])).is_err());
+        assert!(parse(args(&["--train", "cnn", "--veto-boundaries", "4,x"])).is_err());
+    }
+
+    #[test]
+    fn the_two_forced_controls_cannot_both_be_given() {
+        // The patch OR-s them, so it would run and produce a partition nobody
+        // could attribute to either control.
+        let error = parse(args(&[
+            "--train", "cnn", "--veto-mask", "0x3", "--veto-boundaries", "99",
+        ]))
+        .unwrap_err();
+        assert!(error.contains("Pass one"), "{error}");
+    }
+
+    #[test]
+    fn help_returns_the_flag_surface_instead_of_starting_a_run() {
+        // Without this, `--help` falls into the ignore-unknown arm and, with
+        // `--train` also present, silently begins a sixty-second measurement.
+        for flag in ["--help", "-h"] {
+            let error = parse(args(&["--train", "cnn", flag])).unwrap_err();
+            assert!(error.contains("--veto-boundaries"), "{flag}: {error}");
+            assert!(error.contains("--window-seconds"), "{flag}: {error}");
+            // The ceiling belongs in the help text, since the help is where a
+            // reader decides which of the two forced controls to reach for.
+            assert!(error.contains("0-63"), "{flag}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_hint_does_not_send_a_cnn_user_to_a_flag_cnn_also_refuses() {
+        // Following "did you mean --dim?" on cnn earns a second exit 2.
+        let error = parse(args(&["--train", "cnn", "--width", "2049"])).unwrap_err();
+        assert!(!error.contains("did you mean"), "{error}");
+        assert!(error.contains("channel count"), "{error}");
+
+        // …but on the architecture that does have the sibling, the hint stays.
+        let error = parse(args(&["--train", "attention", "--width", "2049"])).unwrap_err();
+        assert!(error.contains("did you mean --dim?"), "{error}");
     }
 
     #[test]

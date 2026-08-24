@@ -49,6 +49,8 @@ pub struct AdaptivePlannerObserver {
     boundaries: Option<usize>,
     /// Whether `before_first_step` armed the structural recording.
     recording: bool,
+    /// Whether this run is one whose purpose needs the structural counts.
+    wants_structural_observation: bool,
     /// Every verdict this run produced, with the step it landed at. A list
     /// rather than one value because a drift-triggered re-selection settles
     /// again and is re-verified, and each of those is its own claim.
@@ -62,10 +64,11 @@ impl AdaptivePlannerObserver {
     /// `planner = "adaptive"` makes this a no-op, and the run then measures
     /// patched Burn on its own greedy plan — which is a legitimate arm rather
     /// than a failure, so it is reported rather than refused.
-    pub fn engage(forced_mask: Option<u64>) -> Self {
+    pub fn engage(forced_mask: Option<u64>, wants_structural_observation: bool) -> Self {
         Self {
             engaged: blaze_burn::engage_if_configured(),
             forced_mask,
+            wants_structural_observation,
             last_status: None,
             settled_at: None,
             boundaries: None,
@@ -150,14 +153,40 @@ impl TrainingObserver for AdaptivePlannerObserver {
             control::set_fusion_disabled(false);
             control::set_veto_mask(mask);
         }
-        // Armed even with no forced mask, because the counts it produces are
-        // the observable that shows whether BLAZE_MAX_OPS_PER_KERNEL reached
-        // this path at all. Counting is not timing: these are structural
-        // totals, so they are safe to collect during a run whose durations
-        // nobody intends to quote.
-        control::start_recording_merges();
-        control::bump_plan_generation();
-        self.recording = true;
+        // Armed only when this run is *for* the observable, never on every
+        // planner-off run.
+        //
+        // The first version armed unconditionally, on the reasoning that
+        // counting is not timing and structural totals are cheap. Two
+        // independent reviews landed on it, and the second found the part that
+        // reasoning missed: the generation bump takes the process off the
+        // patch's own documented fast path — `find` short-circuits at
+        // generation zero with the comment "This keeps stock behaviour
+        // genuinely untouched", and a non-zero generation makes every plan
+        // lookup filter and collect instead, allocating per lookup. The
+        // recording adds a lock acquisition and an atomic per dispatch on top.
+        //
+        // That matters because of what it would have been compared against.
+        // The patch is priced at |overhead| <= 0.14%, and that figure was
+        // measured with neither of these active; the stock arm is pristine Burn
+        // and pays literally nothing by construction. Arming this on an
+        // ordinary `--window-seconds` run would put an unpriced instrument on
+        // the treatment arm alone — which does not present as an error, it
+        // presents as patch overhead, the failure family this crate's trap list
+        // names verbatim.
+        //
+        // So: a smoke run, or a run that forced a plan. Both are runs whose
+        // durations nobody intends to quote, and both are runs where the
+        // question "did the control bind?" is the point.
+        if self.wants_structural_observation {
+            control::start_recording_merges();
+            control::bump_plan_generation();
+            self.recording = true;
+        } else if self.forced_mask.is_some() {
+            // A forced mask still needs the bump or Burn serves its cached
+            // plan and the mask changes nothing while appearing to work.
+            control::bump_plan_generation();
+        }
     }
 
     fn observe(
@@ -240,11 +269,26 @@ impl TrainingObserver for AdaptivePlannerObserver {
     fn summary_fields(&self) -> Vec<(String, String)> {
         let mut fields = vec![
             ("planner_engaged".into(), self.engaged.to_string()),
+            // Requested and in-force, separately, because they can differ.
+            // The patch reads BLAZE_VETO_MASK from the environment itself, so a
+            // run with no CLI flag can still be running under a forced
+            // partition — and a trace that reported only the request would say
+            // "none" while the plan was masked. Reporting what is actually in
+            // force is the same argument `shape_fields` already makes about the
+            // realised shape.
             (
-                "forced_veto_mask".into(),
+                "forced_veto_mask_requested".into(),
                 self.forced_mask
                     .map(|m| format!("{m:#x}"))
                     .unwrap_or_else(|| "none".into()),
+            ),
+            (
+                "veto_mask_in_force".into(),
+                format!("{:#x}", control::veto_mask()),
+            ),
+            (
+                "veto_boundaries_in_force".into(),
+                std::env::var("BLAZE_VETO_BOUNDARIES").unwrap_or_else(|_| "none".into()),
             ),
             (
                 "ops_per_kernel_cap".into(),
@@ -278,9 +322,45 @@ impl TrainingObserver for AdaptivePlannerObserver {
         // while executing completely differently, and conflating them once cost
         // this project a 19% win it had already measured.
         if self.recording {
+            // Counts first: taking the merge record stops the recording, and
+            // these two atomics are only incremented while it is armed.
             let (fused, unfused) = control::recorded_execution_counts();
             fields.push(("fused_kernels".into(), fused.to_string()));
             fields.push(("unfused_ops".into(), unfused.to_string()));
+
+            // The boundaries Burn actually accepted, and how many of them a
+            // bitmask could even address.
+            //
+            // This exists because a forced mask can be completely inert while
+            // the trace reports it as applied — measured: `--veto-mask 0x30` on
+            // the MLP produces 328/1394, byte-for-byte the unmasked reference.
+            // "A different plan is frequently the same plan" is this project's
+            // most expensive recurring trap, and until now a single trace could
+            // not distinguish a mask that bound from one that did nothing.
+            //
+            // The ceiling is the other half. `should_veto_merge` tests
+            // `boundary < 64` before consulting the mask at all, so every
+            // boundary at 64 or above is unreachable by any mask — on attention
+            // under a backward pass that is roughly half of them, which makes
+            // "no cut wins" and "the winning cut is out of range" the same
+            // observation. `--veto-boundaries` has no such ceiling.
+            let mut merges = control::take_recorded_merges();
+            merges.sort_unstable();
+            merges.dedup();
+            let addressable = merges.iter().filter(|b| **b < 64).count();
+            fields.push(("merge_boundaries_seen".into(), merges.len().to_string()));
+            fields.push((
+                "merge_boundaries_maskable".into(),
+                format!("{addressable} of {} are below the mask's 64 ceiling", merges.len()),
+            ));
+            fields.push((
+                "merge_boundaries".into(),
+                merges
+                    .iter()
+                    .map(|b| b.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ));
         }
         if self.verdicts.len() > 1 {
             fields.push((
