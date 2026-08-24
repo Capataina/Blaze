@@ -277,8 +277,101 @@ fn draw_hero(
     navigate
 }
 
+/// One result card, whichever file its figure came from.
+struct CardEntry {
+    label: String,
+    headline_pct: f64,
+    verdict_line: String,
+    tone: String,
+}
+
+/// The five displayed results, per the owner's direction: every intermediate the
+/// matrix holds (three - the plans stock Burn cannot express at ANY setting), plus
+/// the strongest no-fusion result and the strongest full-fusion one. The four raced
+/// architectures come from the rates file; intermediates the app does not race (the
+/// mixture of experts, the QK block) come from the classification snapshot, quoting
+/// their strongest clean bench cell - measured margins, never invented runtime rates.
+fn card_entries(rates: &MeasuredRates) -> Vec<CardEntry> {
+    use crate::model::load_classification_matrix::{ClassificationMatrix, Verdict};
+    let matrix = ClassificationMatrix::load_embedded();
+    let raced: Vec<&str> = rates.architectures.iter().map(|a| a.key.as_str()).collect();
+
+    let mut intermediates: Vec<CardEntry> = Vec::new();
+    // Raced intermediates first (attention), then the bench-only ones by margin.
+    for arch in &rates.architectures {
+        if arch.headline_tone == "blaze" && arch.headline_pct < 0.0 {
+            intermediates.push(CardEntry {
+                label: arch.label.clone(),
+                headline_pct: arch.headline_pct,
+                verdict_line: arch.headline_verdict.clone(),
+                tone: arch.headline_tone.clone(),
+            });
+        }
+    }
+    let mut bench_only: Vec<CardEntry> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for row in &matrix.rows {
+        if row.verdict == Verdict::Intermediate
+            && !row.provisional
+            && !raced.contains(&row.architecture.as_str())
+            && !seen.contains(&row.architecture)
+        {
+            // The architecture's strongest clean intermediate cell.
+            let best = matrix
+                .rows
+                .iter()
+                .filter(|r| {
+                    r.architecture == row.architecture
+                        && r.verdict == Verdict::Intermediate
+                        && !r.provisional
+                })
+                .filter_map(|r| r.margin_pct.map(|m| (m, r)))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((margin, cell)) = best {
+                seen.push(row.architecture.clone());
+                bench_only.push(CardEntry {
+                    label: cell.arch_label.clone(),
+                    headline_pct: margin,
+                    verdict_line: format!(
+                        "an in-between plan beats both endpoints, at {} signal to noise",
+                        cell.snr_label.clone().unwrap_or_else(|| "-".into())
+                    ),
+                    tone: "blaze".into(),
+                });
+            }
+        }
+    }
+    bench_only.sort_by(|a, b| a.headline_pct.total_cmp(&b.headline_pct));
+    intermediates.extend(bench_only);
+
+    // The strongest no-fusion and full-fusion results among the raced set, by the
+    // size of the figure rather than by name.
+    let strongest = |pred: &dyn Fn(f64) -> bool| {
+        rates
+            .architectures
+            .iter()
+            .filter(|a| a.headline_tone != "blaze" && pred(a.headline_pct))
+            .max_by(|a, b| a.headline_pct.abs().total_cmp(&b.headline_pct.abs()))
+            .map(|a| CardEntry {
+                label: a.label.clone(),
+                headline_pct: a.headline_pct,
+                verdict_line: a.headline_verdict.clone(),
+                tone: a.headline_tone.clone(),
+            })
+    };
+    let mut out = intermediates;
+    if let Some(none) = strongest(&|p| p < 0.0) {
+        out.push(none);
+    }
+    if let Some(full) = strongest(&|p| p > 0.0) {
+        out.push(full);
+    }
+    out
+}
+
 fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
-    let count = rates.architectures.len().max(1);
+    let entries = card_entries(rates);
+    let count = entries.len().max(1);
     let width = (content - CARD_GAP * (count as f32 - 1.0)) / count as f32;
     ui.horizontal_top(|ui| {
         // The reserved arithmetic above accounts for `CARD_GAP` and nothing else, so
@@ -288,7 +381,7 @@ fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
         // rightmost card finished 4pt from the right window edge at 1440x920 with the
         // rail open. That is the recorded legend-row trap in a second location.
         ui.spacing_mut().item_spacing.x = 0.0;
-        for (i, arch) in rates.architectures.iter().enumerate() {
+        for (i, arch) in entries.iter().enumerate() {
             column(ui, width, |ui| {
                 // The mock's `.card:hover` warms the border toward Blaze and lifts the
                 // card 2pt, over `.18s`. `card_warm` is the token layer's own affordance
@@ -325,10 +418,10 @@ fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
                         ui.label(
                             egui::RichText::new(format_percent(arch.headline_pct))
                                 .font(display(25.0))
-                                .color(tone_colour(&arch.headline_tone)),
+                                .color(tone_colour(&arch.tone)),
                         );
                         ui.add_space(2.0);
-                        paragraph(ui, inner, &arch.headline_verdict, body(12.0), MUTED);
+                        paragraph(ui, inner, &arch.verdict_line, body(12.0), MUTED);
                     })
                     .response;
                 ui.interact(response.rect, id, egui::Sense::hover());

@@ -19,10 +19,11 @@
 //! story rather than a defect in the page.
 //!
 //! The two instruments behind these rows are not interchangeable: a classification row
-//! pays a full plan search and takes a verdict, a width-sweep row is a forced-plan screen
-//! and takes none. They share the spread, because cutting the spread at the instrument
-//! boundary would hide the largest loss in the project, and the caption says so. They do
-//! not share the counts.
+//! pays a full plan search and can take any verdict, while a width-sweep row is a
+//! forced-plan screen that answers exactly one question, unfused versus the framework,
+//! so it may testify in the no-fusion count and nowhere else. They share the spread,
+//! because cutting the spread at the instrument boundary would hide the largest loss in
+//! the project, and the caption says so.
 //!
 //! An architecture that flips category along a shape axis is the sharpest evidence here,
 //! and it is invisible in any layout that files each architecture under one heading. The
@@ -148,8 +149,8 @@ fn draw_header(ui: &mut Ui, matrix: &ClassificationMatrix, width: f32) {
 
 /// The provenance strip, which is also the staleness warning.
 ///
-/// A snapshot drawn without its date reads as the current state of the project, and the
-/// sweep behind it is still running. Hovering any chip gives the full sentence.
+/// A snapshot drawn without its date reads as newer than it is, even now the campaign
+/// behind it is closed. Hovering any chip gives the full sentence.
 fn draw_provenance_strip(ui: &mut Ui, matrix: &ClassificationMatrix, width: f32) {
     let p = &matrix.provenance;
     card().show(ui, |ui| {

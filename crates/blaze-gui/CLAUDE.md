@@ -57,7 +57,7 @@ the research page     ██████████  done, and rebuilt 2026-08-
 step-time noise       ██████████  done, every line wobbles inside its measured band
 the evidence matrix   ██████████  done 2026-08-24: the real classification matrix from
                                   its own dated snapshot. Category counts against the
-                                  5/5/5 target, provisional cells hatched and excluded,
+                                  closed campaign's 3-per-category bar, provisional cells hatched and excluded,
                                   the fusion-worth spread across both instruments, the
                                   two flippers drawn as a seam, and the batch-axis null
 the experiment        ██████████  done 2026-08-24: architecture chooser, shape steppers
@@ -66,7 +66,7 @@ designer                          with measured-value chips, the MEASURED/ESTIMA
                                   over a synthetic architecture. Headless via --design
 ```
 
-187 tests pass. The count reached 187 at the component layer landing (2026-08-24), up from 164 before it, and **re-measured at 187 after the typeface swap** — `cargo test -p blaze-gui`, 187 passed, 0 failed, exit 0, run fresh against `d3b9eec`: the swap changed metrics rather than assertions, and no test was relaxed to absorb it. The jump from 164 was 20 new tests across the four component modules, plus a handful from concurrent work on the layout inspector and the screenshot instrument that landed the same day. It includes six tests that drive synthetic pointer presses through the real widget tree to prove a rail click changes the page and a transport click reaches the lane, and a PNG-capture path (`capture_page_as_png`) with its own tests. `cargo build` at the workspace root succeeds with this crate in it. **This count is a snapshot rather than an invariant** — it has moved several times in one day already and will keep moving; a stale figure here should be re-measured with `cargo test -p blaze-gui` rather than trusted.
+286 tests pass (re-measured after the restructure and the matrix refresh; the figure below narrates the earlier 187-era history). The count reached 187 at the component layer landing (2026-08-24), up from 164 before it, and **was re-measured at 187 after the typeface swap** — `cargo test -p blaze-gui`, 187 passed, 0 failed, exit 0, run fresh against `d3b9eec`: the swap changed metrics rather than assertions, and no test was relaxed to absorb it. The jump from 164 was 20 new tests across the four component modules, plus a handful from concurrent work on the layout inspector and the screenshot instrument that landed the same day. It includes six tests that drive synthetic pointer presses through the real widget tree to prove a rail click changes the page and a transport click reaches the lane, and a PNG-capture path (`capture_page_as_png`) with its own tests. `cargo build` at the workspace root succeeds with this crate in it. **This count is a snapshot rather than an invariant** — it has moved several times in one day already and will keep moving; a stale figure here should be re-measured with `cargo test -p blaze-gui` rather than trusted.
 
 ---
 
@@ -82,10 +82,11 @@ blaze-gui/
 │  │                               decision, and a provenance stamp. Embedded with
 │  │                               include_str!, so the binary is cwd-independent
 │  ├─ classification_matrix.json   THE SOURCE OF EVERY VERDICT, and a DATED SNAPSHOT
-│  │                               rather than a live view: 37 rows transcribed from
+│  │                               rather than a live view: 45 rows transcribed from
 │  │                               crates/blaze-bench/CLAUDE.md's classification table
-│  │                               and width sweep at bench-file commit 5c88444. Two
-│  │                               instruments, four groups, per-row band, SNR,
+│  │                               and width sweep at bench-file commit 7eb46ea (the
+│  │                               campaign's closure). Two instruments, six groups,
+│  │                               per-row band, SNR,
 │  │                               provisional and cited flags, plus the two flippers.
 │  │                               Read only by the evidence matrix page. Its own
 │  │                               provenance contract has a section below
@@ -273,7 +274,7 @@ blaze-gui/
    │                               function, because it is the page's whole honesty claim
    ├─ render_evidence_matrix_page.rs
    │                               the evidence matrix: provenance strip, the three category
-   │                               cards against the 5/5/5 target, the fusion-worth spread,
+   │                               cards against the closed 3-per-category bar, the fusion-worth spread,
    │                               one card per measured cell with provisional cells hatched,
    │                               the two category flippers drawn as a seam, the batch-axis
    │                               null, and the shapes that resolved nothing
@@ -525,7 +526,7 @@ The adaptive arm's cumulative time is piecewise linear with two knots: it runs a
 
 The second data file, added 2026-08-24 with the evidence matrix page. It answers a different question from `measured_rates.json` (what category is this architecture in, rather than how fast does it run) and it is stamped at a different commit, which is why it is a separate file rather than more fields on the first.
 
-**It is a transcription of `crates/blaze-bench/CLAUDE.md`'s classification table and width sweep, taken at that file's commit `5c88444`, with repository head `109d198`.** The sweep that fills that table is still running, so rows may have been appended upstream since. The snapshot therefore carries `provenance.kind = "dated snapshot"`, `snapshot_commit`, `repo_head_at_snapshot` and a `staleness_note`, and the page prints all four in its provenance strip. **Refreshing it means re-transcribing from the bench file and re-stamping the commit**, and the tests that pin the counts and the spread's two extremes are what tell you the refresh changed something.
+**It is a transcription of `crates/blaze-bench/CLAUDE.md`'s classification table and width sweep, taken at that file's commit `7eb46ea`, the campaign's closure commit.** The campaign behind the table is closed by owner decision at three-plus per category, so the snapshot is stable rather than racing a live sweep. The snapshot therefore carries `provenance.kind = "dated snapshot"`, `snapshot_commit`, `repo_head_at_snapshot` and a `staleness_note`, and the page prints all four in its provenance strip. **Refreshing it means re-transcribing from the bench file and re-stamping the commit**, and the tests that pin the counts and the spread's two extremes are what tell you the refresh changed something.
 
 Four rules govern what the data may claim, and each one exists because the alternative would overstate the result:
 
@@ -675,7 +676,7 @@ Each of these produced a plausible-looking result rather than an obvious failure
 
 - **`render_stub_page.rs` is now orphaned and is deliberately left in place for one more pass.** The evidence matrix and the experiment designer were the last two pages routed to it, and both were replaced on 2026-08-24; `StubPage` compiles with a dead-code warning and nothing constructs it. It was not deleted in that change because the two guessed-a-setting pages were being replaced concurrently by another hand in the same file set, and removing a module while a sibling is still editing around it is how a merge loses work rather than code. **The next pass over this crate should delete `render_stub_page.rs` and its `mod` line**, confirming first that a search for `StubPage` returns nothing outside the module itself.
 
-- **The matrix page's snapshot will go stale, and nothing warns you automatically.** `assets/classification_matrix.json` is stamped at bench-file commit `5c88444`; the sweep that fills the upstream table is still running. The page says so in words, which is the honest floor rather than the fix. A real fix would be a check that compares the stamped commit against the bench file's current one and fails when they diverge, and it is not built. Until it is, refreshing the snapshot is a manual re-transcription, and the tests pinning the counts and the spread's extremes are what tell you the refresh moved something.
+- **The matrix page's snapshot can still go stale, and nothing warns you automatically.** `assets/classification_matrix.json` is stamped at bench-file commit `7eb46ea`, the closure commit; the campaign is closed, so drift now only arrives if a dormant thread (the moe depth control, the occupancy tails, shared_trunk's first timing) reopens. The page says so in words, which is the honest floor rather than the fix. A real fix would be a check that compares the stamped commit against the bench file's current one and fails when they diverge, and it is not built. Until it is, refreshing the snapshot is a manual re-transcription, and the tests pinning the counts and the spread's extremes are what tell you the refresh moved something.
 
 - **The designer's work-scale proxy is unvalidated against any measurement.** The fusion-worth half of the model is anchored to measured cells and labelled per figure; the work scale is arithmetic (`b·d·w²` and friends) with nothing measured to check it against, because no architecture here was swept on batch and width and depth. So an estimate's *ratio* between arms rests on measured evidence while its *absolute* rate rests on a proxy. The page's ESTIMATE badge covers both, and it does not distinguish them. Distinguishing them would need a shape sweep that has not been run.
 

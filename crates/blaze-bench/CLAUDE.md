@@ -210,7 +210,7 @@ All five branches run. Branch 3 is the rig-local validation that matters: drivin
 
 ## The classification table — every architecture, every measured shape
 
-> **⛔ CLOSED by owner decision, 2026-08-24, at 9 full / 6 none / 3 intermediate.** The evidence-matrix campaign is finished: three-plus members per category is declared sufficient, and no further hunting, building or batch design is wanted. The tally counts measured *(architecture, shape)* cells; counted as families the same evidence reads 8 / 2 / 3, because `mlp` and `attention` each carry verdicts at more than one shape.
+> **⛔ CLOSED by owner decision, 2026-08-24, at 9 full / 6 none / 3 intermediate.** The evidence-matrix campaign is finished: three-plus members per category is declared sufficient, and no further hunting, building or batch design is wanted. The tally counts measured *(architecture, shape)* cells; counted as families the same evidence reads 8 / 3 / 3 — the none families are `mlp`, `contrastive` and `attention` (the last through its off-256 width screens, the same cells the 6-cell tally already counts). An earlier version of this sentence said 2, which was internally inconsistent: its cell count included the screens while its family count forgot them.
 >
 > **This table is now a record, not a work queue.** Rows marked `UNMEASURED`, `PROVISIONAL` or `MARGINAL` are closed in that state deliberately and are **not** outstanding tasks. `networks/CLAUDE.md`'s planned-work section lists the three half-done measurements as dormant items with what would settle each; reviving any of them needs a fresh owner decision. Nothing in this file should be read as licensing another run.
 

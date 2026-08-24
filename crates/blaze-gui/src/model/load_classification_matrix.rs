@@ -2,8 +2,8 @@
 //! evidence matrix page draws.
 //!
 //! **This file is a dated snapshot, and the type system says so.** The bench folder's
-//! own classification table is the live view; the sweep that fills it is still running,
-//! so rows may have been appended after the commit this snapshot was taken at. Every
+//! own classification table is the live view; the campaign behind it CLOSED by owner
+//! decision on 2026-08-24, so the snapshot is stable unless a dormant thread reopens. Every
 //! derivation here is therefore a statement about the snapshot rather than about the
 //! project, and `Provenance::snapshot_commit` is what makes that checkable.
 //!
@@ -71,7 +71,8 @@ pub enum Instrument {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ClassificationMatrix {
     pub provenance: Provenance,
-    /// How many architectures each category wants before the sweep is done. Five.
+    /// How many architectures each category wants. Three: the bar the owner closed the
+    /// campaign at on 2026-08-24, superseding the earlier five-per-category ambition.
     pub category_target: usize,
     pub instruments: Vec<InstrumentNote>,
     pub rows: Vec<MatrixRow>,
@@ -111,7 +112,7 @@ pub struct MatrixRow {
     pub shape: String,
     /// `"classification"` or `"width_sweep"`; read through [`MatrixRow::instrument`].
     pub instrument: String,
-    /// `primary`, `batch_1`, `batch_axis` or `width`. The batch-axis rows are a swept
+    /// `primary`, `batch_1`, `batch_2`, `batch_axis`, `width` or `occupancy`. The batch-axis rows are a swept
     /// null rather than a classification, which is why they are excluded from the
     /// spread and never counted.
     pub group: String,
@@ -148,10 +149,12 @@ impl MatrixRow {
         }
     }
 
-    /// A row counts toward a category only if a full plan search took it, it settled,
-    /// and it reached one of the three real categories. A forced-plan screen takes no
-    /// verdict, a provisional row has not cleared the bar, and an unclassifiable shape
-    /// resolved nothing at all.
+    /// A row counts toward a category only if it settled in one of the three real
+    /// categories, and its instrument can actually answer that category's question:
+    /// full and intermediate need a plan search, while a no-fusion verdict may come
+    /// from a forced-plan screen, which measures unfused-versus-framework directly.
+    /// A provisional row has not cleared the bar and an unclassifiable shape resolved
+    /// nothing, so neither ever counts.
     pub fn counts(&self) -> bool {
         // A forced-plan screen answers the no-fusion question DIRECTLY: "does the
         // unfused endpoint beat the framework's pick" needs no plan enumeration, so a
@@ -226,8 +229,8 @@ impl ClassificationMatrix {
             .expect("bundled assets/classification_matrix.json is malformed")
     }
 
-    /// Distinct architecture-and-verdict pairs over search rows only, provisional and
-    /// unclassifiable excluded.
+    /// Distinct architecture-and-verdict pairs, provisional and unclassifiable
+    /// excluded; search rows for every category, screen rows for no-fusion only.
     ///
     /// **An architecture that flips category is counted once in each**, which is the
     /// finding rather than a double count: the residual MLP genuinely is a full-fusion
