@@ -36,6 +36,13 @@ pub struct DivergingRow {
     pub annotation: String,
     /// Whether this row is the one the section is really about.
     pub emphasis: bool,
+    /// The exact figures behind the bar, revealed while the row is hovered.
+    ///
+    /// The chart's job is the comparison, so its resting state stays a shape rather
+    /// than a table of numbers. Someone who wants the arithmetic asks for it by
+    /// pointing at the row, which is what a hover is for, and gets the seconds the
+    /// percentage was computed from rather than a restatement of the percentage.
+    pub detail: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,13 +79,14 @@ pub fn draw(ui: &mut Ui, width: f32, rows: &[DivergingRow], scale: BarScale) {
         let (response, painter) =
             ui.allocate_painter(Vec2::new(width, ROW_HEIGHT), Sense::hover());
         let rect = response.rect;
+        let hovered = response.hovered();
 
         painter.text(
             Pos2::new(rect.left(), rect.center().y),
             Align2::LEFT_CENTER,
             &row.label,
             mono(11.0),
-            if row.emphasis { TEXT } else { MUTED },
+            if row.emphasis || hovered { TEXT } else { MUTED },
         );
 
         let track = Rect::from_min_size(
@@ -122,12 +130,23 @@ pub fn draw(ui: &mut Ui, width: f32, rows: &[DivergingRow], scale: BarScale) {
             painter.rect_filled(bar, CornerRadius::same(3), colour);
         }
 
+        // Hovering swaps the annotation for the exact figures behind it, in place, so
+        // the row neither grows nor moves and the bars stay aligned while a reader
+        // moves down them. A tooltip would cover the neighbouring rows, which are the
+        // things the hovered row is being compared against.
+        let (text, colour) = if hovered && !row.detail.is_empty() {
+            (&row.detail, TEXT)
+        } else if row.emphasis {
+            (&row.annotation, FLAME_1)
+        } else {
+            (&row.annotation, DIM)
+        };
         painter.text(
             Pos2::new(rect.right(), rect.center().y),
             Align2::RIGHT_CENTER,
-            &row.annotation,
+            text,
             mono(10.5),
-            if row.emphasis { FLAME_1 } else { DIM },
+            colour,
         );
     }
 }

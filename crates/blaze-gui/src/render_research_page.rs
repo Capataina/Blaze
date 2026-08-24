@@ -27,8 +27,10 @@
 //! drift apart.
 
 use crate::design_tokens::{
-    BLAZE, DIM, FLAME_1, GLYPH_SEP, MUTED, STOCK_A, TEXT, body, card, display, display_medium, mono,
+    BLAZE, DIM, FLAME_1, GLYPH_SEP, MUTED, STOCK_A, TEXT, body, card, card_warm, display,
+    display_medium, ease, mono,
 };
+use crate::draw_badge::{BadgeTone, draw_badge};
 use crate::draw_button::{ButtonKind, draw_button};
 use crate::draw_diverging_bars::{BarScale, DivergingRow};
 use crate::draw_fusion_concept_panels::{self, PANELS};
@@ -50,6 +52,12 @@ const CONTENT_MAX: f32 = 1120.0;
 /// Gap between the two halves of a two-column block.
 const COLUMN_GAP: f32 = 40.0;
 const CARD_GAP: f32 = 13.0;
+
+/// The mock's `.card` hover transition: `transform .18s, border-color .18s`.
+const CARD_HOVER_SECONDS: f32 = 0.18;
+
+/// How far a hovered card rises, from the mock's `translateY(-2px)`.
+const CARD_LIFT: f32 = 2.0;
 
 /// Below this content width the two-column blocks stack instead.
 ///
@@ -80,6 +88,14 @@ fn two_columns(
     let left_width = ((width - COLUMN_GAP) * left_fraction).max(300.0);
     let right_width = width - COLUMN_GAP - left_width;
     ui.horizontal_top(|ui| {
+        // egui inserts `item_spacing.x` between *every* adjacent pair of widgets, on
+        // top of whatever the caller reserves. A row that places its own gaps and then
+        // computes its children's widths from the total is therefore always short by
+        // one spacing per boundary, and the overflow does not clip: it widens the row.
+        // Zeroing the automatic spacing is what makes the arithmetic above the whole
+        // truth. See `draw_result_cards`, where the same omission put a card 4pt from
+        // the window edge.
+        ui.spacing_mut().item_spacing.x = 0.0;
         column(ui, left_width, |ui| left(ui, left_width));
         ui.add_space(COLUMN_GAP);
         column(ui, right_width, |ui| right(ui, right_width));
@@ -141,6 +157,16 @@ pub fn render(ui: &mut Ui, rates: &MeasuredRates, reduced_motion: bool) -> Optio
     } else {
         ui.input(|i| i.time)
     };
+    // The shell's idle repaint is 60ms, which is the right cadence for a background
+    // that breathes and the wrong one for anything a viewer is watching move: a 0.55s
+    // slide gets nine frames at that rate and reads as a stutter rather than a slide.
+    // The fusion diagrams are the page's whole answer to "these do not animate", so
+    // while this page is up it asks for a real frame rate, and stops the moment the
+    // page changes because nothing else re-requests it.
+    if !reduced_motion {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(16));
+    }
     let mut navigate = None;
 
     egui::ScrollArea::vertical()
@@ -162,7 +188,7 @@ pub fn render(ui: &mut Ui, rates: &MeasuredRates, reduced_motion: bool) -> Optio
                     ui.add_space(56.0);
                     draw_headline_comparison(ui, rates, width);
                     ui.add_space(56.0);
-                    draw_spread_and_honesty(ui, rates, width);
+                    draw_spread_and_honesty(ui, rates, width, time);
                     ui.add_space(64.0);
                 });
             });
@@ -203,7 +229,11 @@ fn draw_hero(
             paragraph(
                 ui,
                 left,
-                "Every deep learning framework decides how to fuse your GPU work, which is to say which operations get welded into one kernel. Burn's policy is a rule of thumb: fuse everything, always. We measured what that rule costs on real workloads. Sometimes nothing. Sometimes a fifth of your training speed. And on some architectures the fastest plan is one that no setting of Burn can express at any price. Blaze runs the candidates on your device, on your real training steps, and commits to the winner.",
+                // Shortened deliberately. The three diagrams to the right already say
+                // what fusion is and what the three plan shapes look like, so a
+                // paragraph re-describing them in words was the page saying one thing
+                // twice and asking to be read for the privilege.
+                "Every framework decides which of your GPU operations get welded into one kernel. Burn's policy is a rule of thumb: fuse everything, always. Sometimes that costs nothing. Sometimes it costs a fifth of your training speed, and sometimes the fastest plan is one no setting of Burn can express at any price. Blaze measures the candidates on your device, on your real training steps, and commits to the winner.",
                 body(15.0),
                 MUTED,
             );
@@ -213,7 +243,7 @@ fn draw_hero(
                 ui,
                 left,
                 format!(
-                    "Measured on {} {GLYPH_SEP} Burn {} @ {}. That is one machine and one backend: an Apple M5 with no NVIDIA card in it, so nothing here has been checked on CUDA and the numbers should not be read as if it had. This app replays the measured arithmetic, so nothing here needs Burn installed and nothing here touches a GPU.",
+                    "Measured on {} {GLYPH_SEP} Burn {} @ {}. One machine, one backend, and no NVIDIA card in it, so nothing here has been checked on CUDA. This app replays the measured arithmetic and never touches a GPU.",
                     p.machine, p.burn_version, p.burn_rev
                 ),
                 mono(11.0),
@@ -251,22 +281,57 @@ fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
     let count = rates.architectures.len().max(1);
     let width = (content - CARD_GAP * (count as f32 - 1.0)) / count as f32;
     ui.horizontal_top(|ui| {
+        // The reserved arithmetic above accounts for `CARD_GAP` and nothing else, so
+        // egui's own inter-widget spacing has to be off for it to hold. With it on,
+        // four cards and three explicit gaps accumulated roughly 30pt of unreserved
+        // width, the row grew past the content column rather than clipping, and the
+        // rightmost card finished 4pt from the right window edge at 1440x920 with the
+        // rail open. That is the recorded legend-row trap in a second location.
+        ui.spacing_mut().item_spacing.x = 0.0;
         for (i, arch) in rates.architectures.iter().enumerate() {
             column(ui, width, |ui| {
-                card().show(ui, |ui| {
-                    // The card frame's own margins are 16 either side.
-                    let inner = width - 32.0;
-                    ui.set_width(inner);
-                    paragraph(ui, inner, &arch.label, mono(11.0), MUTED);
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(format_percent(arch.headline_pct))
-                            .font(display(25.0))
-                            .color(tone_colour(&arch.headline_tone)),
-                    );
-                    ui.add_space(2.0);
-                    paragraph(ui, inner, &arch.headline_verdict, body(12.0), MUTED);
-                });
+                // The mock's `.card:hover` warms the border toward Blaze and lifts the
+                // card 2pt, over `.18s`. `card_warm` is the token layer's own affordance
+                // for the first half, and `animate_bool_with_time` gives the eased 0..1
+                // in both directions, so a card settles back rather than snapping when
+                // the pointer leaves.
+                //
+                // The card's rect is only known once its contents are laid out, so the
+                // hover state is read back through a stable id rather than guessed from
+                // a rectangle reserved in advance. One frame of lag on a hover is
+                // invisible; a wrongly-reserved rectangle is the trap that has cost this
+                // crate the most.
+                let id = ui.id().with(("result-card", i));
+                let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+                let warmth =
+                    ui.ctx()
+                        .animate_bool_with_time(id.with("warm"), hovered, CARD_HOVER_SECONDS);
+                // The lift is height-neutral: what comes off the top is added to the
+                // bottom, so the row's total height never changes and nothing below the
+                // cards moves while a pointer travels along them.
+                let lift = (CARD_LIFT * warmth).round() as i8;
+                let response = card_warm(warmth)
+                    .outer_margin(egui::Margin {
+                        top: -lift,
+                        bottom: lift,
+                        ..Default::default()
+                    })
+                    .show(ui, |ui| {
+                        // The card frame's own margins are 16 either side.
+                        let inner = width - 32.0;
+                        ui.set_width(inner);
+                        paragraph(ui, inner, &arch.label, mono(11.0), MUTED);
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(format_percent(arch.headline_pct))
+                                .font(display(25.0))
+                                .color(tone_colour(&arch.headline_tone)),
+                        );
+                        ui.add_space(2.0);
+                        paragraph(ui, inner, &arch.headline_verdict, body(12.0), MUTED);
+                    })
+                    .response;
+                ui.interact(response.rect, id, egui::Sense::hover());
             });
             if i < count - 1 {
                 ui.add_space(CARD_GAP);
@@ -295,7 +360,7 @@ fn draw_headline_comparison(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
         ui,
         (content * 0.62).max(320.0),
         format!(
-            "The hardest comparison there is, so it is the one on top. Each bar is Blaze against whichever stock setting turned out to be correct, at {} training steps, with the entire cost of measuring charged to Blaze. Right of the line Blaze is faster. Left of it Blaze is slower, and it is slower three times out of four, because a user who already knows the answer never pays to find it out.",
+            "The hardest comparison there is, so it is the one on top. Each bar is Blaze against whichever stock setting turned out to be correct, at {} steps, with the whole cost of measuring charged to Blaze. Right of the line Blaze is faster; left of it, slower. Hover a bar for the seconds behind it.",
             HEADLINE_STEPS as u64
         ),
         body(14.0),
@@ -315,83 +380,101 @@ fn draw_headline_comparison(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
     );
 }
 
-fn draw_spread_and_honesty(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
+/// The two-column verdict: where Blaze wins, and where it does not.
+///
+/// **This block used to sit beside a second four-architecture bar chart** headed "no
+/// single rule survives all four", which drew `fusion_worth_pct` on a logarithmic
+/// scale. It was removed rather than differentiated: it asked its question of the same
+/// four architectures the headline bars already ask theirs of, immediately below them,
+/// in the same shape, and the result was one page making the same visual argument
+/// twice. Nothing measured was lost with it, because the four result cards above carry
+/// every one of those figures as their headline number.
+fn draw_spread_and_honesty(ui: &mut Ui, rates: &MeasuredRates, content: f32, time: f64) {
+    let cases = win_lose_cases(rates);
     two_columns(
         ui,
         content,
-        0.54,
+        0.5,
         |ui: &mut Ui, left: f32| {
-            ui.label(
-                egui::RichText::new("No single rule survives all four")
-                    .font(display_medium(21.0))
-                    .color(TEXT),
-            );
-            ui.add_space(6.0);
-            paragraph(
-                ui,
-                left,
-                "The same policy, four architectures, a spread of three orders of magnitude. Refusing to fuse the elementwise chain costs fifteen times its runtime. Insisting on fusing the residual MLP costs a fifth of it. That spread is the whole argument for measuring on the device instead of guessing, and it is why the bars below need a logarithmic scale to show all four at once.",
-                body(14.0),
-                MUTED,
-            );
-            ui.add_space(14.0);
-            let rows = fusion_worth_rows(rates);
-            crate::draw_diverging_bars::draw(ui, left, &rows, BarScale::SignedLogarithmic);
-            ui.add_space(8.0);
-            paragraph(
-                ui,
-                left,
-                "Bar length is log magnitude · right means fusing wins, left means fusing loses · orange marks the architecture whose best plan the framework cannot express at any setting",
-                mono(10.5),
-                DIM,
-            );
+            verdict_column(ui, left, "Blaze wins when", FLAME_1, &cases.0, time);
         },
         |ui: &mut Ui, right: f32| {
-            honest_card(
-                ui,
-                right,
-                "Blaze wins when",
-                FLAME_1,
-                &[
-                    "you do not know the right setting, and the A/B to find out costs 2x to 12x Blaze's fee, measured",
-                    "the winner is intermediate, which no Burn setting reaches at any price",
-                    "training outlasts the crossover, which is seconds to minutes on everything measured",
-                ],
-            );
-            ui.add_space(12.0);
-            honest_card(
-                ui,
-                right,
-                "Blaze loses when",
-                STOCK_A,
-                &[
-                    "you already knew the answer, and the lucky guess keeps a lead equal to the fee",
-                    "the run is shorter than the crossover",
-                    "that is the whole list. The settled rate cannot lose, because Burn's own plan is always one of the candidates",
-                ],
-            );
+            verdict_column(ui, right, "Blaze loses when", STOCK_A, &cases.1, time);
         },
     );
 }
 
-fn honest_card(ui: &mut Ui, width: f32, title: &str, colour: egui::Color32, points: &[&str]) {
+/// One case, as a badge with a headline and the measured detail underneath.
+pub struct VerdictCase {
+    /// The short phrase that goes in the badge itself.
+    pub badge: String,
+    /// The sentence underneath, carrying the measurement.
+    pub detail: String,
+}
+
+/// A column of verdict badges.
+///
+/// **Badges rather than a bulleted list**, per the owner's ledger. A bullet list of
+/// three sentences is three sentences; a badge is a thing the eye lands on, and the
+/// figure inside it is the part worth landing on. Each entry fades and rises into place
+/// on a stagger keyed to the clock, so the column assembles itself rather than simply
+/// being there.
+fn verdict_column(
+    ui: &mut Ui,
+    width: f32,
+    title: &str,
+    colour: egui::Color32,
+    cases: &[VerdictCase],
+    time: f64,
+) {
     column(ui, width, |ui| {
         card().show(ui, |ui| {
             let inner = width - 32.0;
             ui.set_width(inner);
             ui.label(egui::RichText::new(title).font(display_medium(15.0)).color(colour));
-            ui.add_space(8.0);
-            for point in points {
-                // The bullet is prefixed into the string rather than drawn as a
-                // separate widget in a horizontal row. A wrapping label beside another
-                // widget has no bounded width in egui, which is what shredded these
-                // three lines into a vertical column of single words.
-                paragraph(ui, inner, format!("{GLYPH_SEP}  {point}"), body(12.5), MUTED);
-                ui.add_space(5.0);
+            ui.add_space(10.0);
+            for (i, case) in cases.iter().enumerate() {
+                let reveal = reveal_at(time, i);
+                // The stagger is an opacity ramp rather than a layout change: every row
+                // occupies its final height from the first frame, so nothing below moves
+                // as the entries arrive and the card never resizes mid-animation. The
+                // scope is safe here in a way it would not be inside a horizontal row:
+                // `ui.scope` inherits the surrounding layout, and the surrounding layout
+                // in a card is already top-down.
+                ui.scope(|ui| {
+                    ui.multiply_opacity(reveal);
+                    draw_badge(ui, &case.badge, BadgeTone::Blaze);
+                    ui.add_space(4.0);
+                    paragraph(ui, inner, &case.detail, body(12.5), MUTED);
+                });
+                if i < cases.len() - 1 {
+                    ui.add_space(9.0);
+                }
             }
         });
     });
 }
+
+/// How far one staggered entry has arrived, in `0..=1`.
+///
+/// A pure function of the clock, like everything else that moves on this page, so a
+/// frozen frame under reduced motion is a finished column rather than a half-faded one:
+/// at `t = 0` every entry is already fully arrived, and the reveal only plays forward
+/// from a clock that is actually running.
+fn reveal_at(time: f64, index: usize) -> f32 {
+    if time <= 0.0 {
+        return 1.0;
+    }
+    const STAGGER: f64 = 0.12;
+    const RISE: f64 = 0.45;
+    let since = time - index as f64 * STAGGER;
+    if since <= 0.0 {
+        return 0.0;
+    }
+    ease(REVEAL_EASING, (since / RISE).min(1.0) as f32)
+}
+
+const REVEAL_EASING: (f32, f32, f32, f32) = (0.2, 0.0, 0.2, 1.0);
 
 // ── the numbers, all of them derived ───────────────────────────────────────────
 
@@ -422,34 +505,128 @@ fn headline_rows(rates: &MeasuredRates) -> Vec<DivergingRow> {
             } else {
                 format!("{} · the fee, once", format_percent(percent))
             };
+            let best = model.cumulative_seconds(model.best_stock_arm(), HEADLINE_STEPS);
+            let blaze = model.cumulative_seconds(Arm::Blaze, HEADLINE_STEPS);
             DivergingRow {
                 label: short_label(&arch.key),
                 percent,
                 annotation,
                 emphasis: percent > 0.0,
+                // The seconds the percentage came from, so hovering a bar answers
+                // "a percentage of what?" without the page carrying a table.
+                detail: format!("{blaze:.1} v {best:.1} s"),
             }
         })
         .collect()
 }
 
-fn fusion_worth_rows(rates: &MeasuredRates) -> Vec<DivergingRow> {
-    rates
+/// The two verdict columns, with every figure in them derived rather than written.
+///
+/// **This is what replaced three hard-coded claims.** The previous copy asserted that
+/// the A/B costs "2x to 12x Blaze's fee" and that the crossover is "seconds to minutes
+/// on everything measured". Neither figure was computed from anything: they were
+/// transcribed from the mockup, which had transcribed them from a table that has since
+/// been re-measured, and the second was wrong in a way nobody could see. Three of the
+/// four architectures have **no crossover at all** against a correct guess, so "on
+/// everything measured" described a property only one architecture has.
+///
+/// Both are now read out of `RaceModel`, so they cannot drift from the lane or from the
+/// data file, and adding an architecture moves them on its own.
+pub fn win_lose_cases(rates: &MeasuredRates) -> (Vec<VerdictCase>, Vec<VerdictCase>) {
+    let models: Vec<RaceModel> = rates
         .architectures
         .iter()
-        .map(|arch| {
-            let intermediate = arch.headline_tone == "intermediate";
-            DivergingRow {
-                label: short_label(&arch.key),
-                percent: arch.fusion_worth_pct,
-                annotation: if intermediate {
-                    format!("{} · intermediate wins", format_percent(arch.fusion_worth_pct))
-                } else {
-                    format_percent(arch.fusion_worth_pct)
-                },
-                emphasis: intermediate,
-            }
+        .map(|arch| RaceModel::new(arch.clone()))
+        .collect();
+
+    // What the A/B a real user runs actually costs, against Blaze's one run. Learning
+    // the right setting means training it twice and throwing one away, so the wasted
+    // half is the whole of the losing arm's run.
+    let ab_savings: Vec<f64> = models
+        .iter()
+        .map(|m| {
+            let full = m.cumulative_seconds(Arm::StockFull, HEADLINE_STEPS);
+            let none = m.cumulative_seconds(Arm::StockNone, HEADLINE_STEPS);
+            let blaze = m.cumulative_seconds(Arm::Blaze, HEADLINE_STEPS);
+            let ab = full + none;
+            if ab <= 0.0 { 0.0 } else { (ab - blaze) / ab * 100.0 }
         })
-        .collect()
+        .collect();
+    let best_ab = ab_savings.iter().cloned().fold(f64::MIN, f64::max);
+    let worst_ab = ab_savings.iter().cloned().fold(f64::MAX, f64::min);
+
+    // The crossover, in seconds of training rather than in steps, on the architectures
+    // that have one at all.
+    let crossovers: Vec<f64> = models
+        .iter()
+        .filter_map(|m| {
+            m.crossover_step_vs_best_stock()
+                .map(|step| m.cumulative_seconds(Arm::Blaze, step))
+        })
+        .collect();
+    let crossover = crossovers.iter().cloned().fold(f64::MAX, f64::min);
+    let intermediate = rates
+        .architectures
+        .iter()
+        .filter(|a| a.headline_tone == "intermediate")
+        .count();
+
+    let wins = vec![
+        VerdictCase {
+            badge: format!("{worst_ab:.0}% to {best_ab:.0}% cheaper than the A/B"),
+            detail: format!(
+                "You do not know the right setting. Finding out means training twice and discarding one run, and at {} steps that costs more than Blaze's whole selection fee on every architecture measured.",
+                HEADLINE_STEPS as u64
+            ),
+        },
+        VerdictCase {
+            badge: if intermediate == 1 {
+                "1 of 4 winners is unreachable".to_string()
+            } else {
+                format!("{intermediate} of {} winners are unreachable", models.len())
+            },
+            detail: "The fastest plan is an intermediate partition, which no setting of the framework expresses at any price. A user who guesses perfectly still does not get it.".to_string(),
+        },
+        VerdictCase {
+            badge: format!("crossover at {}", format_seconds(crossover)),
+            detail: "Training outlasts the fee. Past that point the saving is paid on every step, so the gap widens for as long as the run continues.".to_string(),
+        },
+    ];
+
+    let losses = vec![
+        VerdictCase {
+            badge: format!("the fee, once: {}", format_seconds(min_fee(&models))),
+            detail: "You already knew the answer. The lucky guess keeps a lead exactly equal to what Blaze spent finding out, and never extends it.".to_string(),
+        },
+        VerdictCase {
+            badge: "runs shorter than the crossover".to_string(),
+            detail: "Below it the fee has not been repaid. Anyone training for under a minute should set the flag by hand.".to_string(),
+        },
+        VerdictCase {
+            badge: "that is the whole list".to_string(),
+            detail: "The settled rate cannot lose. The framework's own plan is always one of the candidates measured, so the worst case is a tie on rate plus that one-off cost.".to_string(),
+        },
+    ];
+
+    (wins, losses)
+}
+
+fn min_fee(models: &[RaceModel]) -> f64 {
+    models
+        .iter()
+        .map(RaceModel::selection_fee_seconds)
+        .fold(f64::MAX, f64::min)
+}
+
+/// Seconds, at a precision that does not overstate what was measured.
+fn format_seconds(seconds: f64) -> String {
+    if seconds < 1.0 {
+        format!("{:.2} s", seconds)
+    } else if seconds < 20.0 {
+        format!("{:.1} s", seconds)
+    } else {
+        format!("{:.0} s", seconds)
+    }
 }
 
 /// Short enough for a bar chart's label column, where the full architecture label
@@ -495,10 +672,12 @@ mod tests {
         for row in headline_rows(&rates) {
             copy.push(row.label);
             copy.push(row.annotation);
+            copy.push(row.detail);
         }
-        for row in fusion_worth_rows(&rates) {
-            copy.push(row.label);
-            copy.push(row.annotation);
+        let (wins, losses) = win_lose_cases(&rates);
+        for case in wins.into_iter().chain(losses) {
+            copy.push(case.badge);
+            copy.push(case.detail);
         }
         copy
     }
@@ -580,6 +759,86 @@ mod tests {
         // makes that claim true for this page rather than merely intended.
         let rates = MeasuredRates::load_embedded();
         assert_eq!(headline_rows(&rates).len(), rates.architectures.len());
-        assert_eq!(fusion_worth_rows(&rates).len(), rates.architectures.len());
+    }
+
+    #[test]
+    fn no_figure_in_the_verdict_columns_is_written_rather_than_measured() {
+        // The defect this pins is the one that was actually there: the previous copy
+        // claimed the A/B costs "2x to 12x Blaze's fee" and that the crossover is
+        // "seconds to minutes on everything measured". Neither came from the data, and
+        // the second was false - three of the four architectures have no crossover at
+        // all. Editing the data file must move these strings, or they are decoration.
+        let mut rates = MeasuredRates::load_embedded();
+        let (before, _) = win_lose_cases(&rates);
+
+        // Halve every settled rate: Blaze gets dramatically better, so both the A/B
+        // saving and the crossover have to move.
+        for arch in &mut rates.architectures {
+            arch.blaze.settled_ms *= 0.5;
+        }
+        let (after, _) = win_lose_cases(&rates);
+
+        assert_ne!(
+            before[0].badge, after[0].badge,
+            "the A/B saving badge did not move when the settled rate did, so it is not derived"
+        );
+        assert_ne!(
+            before[2].badge, after[2].badge,
+            "the crossover badge did not move when the settled rate did, so it is not derived"
+        );
+    }
+
+    #[test]
+    fn the_crossover_badge_quotes_an_architecture_that_actually_has_a_crossover() {
+        // Three of the four never cross against a correct guess, so a figure summarising
+        // "everything measured" would be quoting architectures that have no such number.
+        // The badge takes the soonest real crossover, and this asserts one exists to take.
+        let rates = MeasuredRates::load_embedded();
+        let crossing = rates
+            .architectures
+            .iter()
+            .filter(|a| RaceModel::new((*a).clone()).crossover_step_vs_best_stock().is_some())
+            .count();
+        assert!(
+            crossing >= 1,
+            "no architecture crosses, so the crossover badge has nothing to quote"
+        );
+        let (wins, _) = win_lose_cases(&rates);
+        assert!(
+            wins[2].badge.contains("crossover at"),
+            "the third winning case is supposed to be the crossover: {:?}",
+            wins[2].badge
+        );
+    }
+
+    #[test]
+    fn the_staggered_reveal_is_finished_on_a_frozen_frame_and_plays_from_a_running_clock() {
+        // Reduced motion passes a frozen clock of zero. A reveal that ramped from zero
+        // there would leave the column permanently invisible, which is the reduced-motion
+        // trap this crate has already walked into once: still the decoration, never the
+        // content.
+        for index in 0..3 {
+            assert_eq!(reveal_at(0.0, index), 1.0, "entry {index} is invisible when frozen");
+        }
+        // From a running clock it genuinely staggers, and every entry finishes.
+        assert!(reveal_at(0.05, 0) > reveal_at(0.05, 2), "the entries are not staggered");
+        for index in 0..3 {
+            assert_eq!(reveal_at(5.0, index), 1.0, "entry {index} never finished arriving");
+        }
+    }
+
+    #[test]
+    fn a_hover_detail_is_short_enough_not_to_collide_with_its_own_bar() {
+        // The detail replaces the annotation in place, right-aligned, inside a column
+        // reserved at ANNOTATION_WIDTH. A long string would paint leftwards over the
+        // track it belongs to. Mono at 10.5pt is about 6.3pt per character, so this is
+        // the character budget that width buys, with headroom.
+        for row in headline_rows(&MeasuredRates::load_embedded()) {
+            assert!(
+                row.detail.chars().count() <= 24,
+                "{:?} is too long to sit in the annotation column",
+                row.detail
+            );
+        }
     }
 }

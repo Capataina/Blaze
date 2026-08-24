@@ -43,7 +43,12 @@ app shell + rail      ██████████  done, and re-measured agai
                                   fade curve, clipped labels, corrected geometry
 ignition              ██████████  done
 the headline lane     ██████████  done: three arm columns and three charts
-the research page     ██████████  done: ported to the approved mockup
+the research page     ██████████  done, and rebuilt 2026-08-24 against the owner's
+                                  feedback ledger: it is the LAUNCH page now, its fusion
+                                  diagrams genuinely animate, its duplicated spread
+                                  section is gone, its wins/loses lists are animated
+                                  badges carrying derived figures, and both of its
+                                  recorded edge-inset failures are fixed
 step-time noise       ██████████  done, every line wobbles inside its measured band
 four stub pages       ██░░░░░░░░  styled placeholders naming their planned contents
 ```
@@ -160,18 +165,27 @@ blaze-gui/
    ├─ show_ignition_overlay.rs     the launch screen
    ├─ run_app_shell.rs             the hover rail, page routing, the frame
    ├─ render_lane_cockpit.rs       the headline lane, the one full page
-   ├─ render_research_page.rs      the landing page. Returns the page a call to action
-   │                               asked for; the shell owns routing. Two-column blocks
-   │                               stack below 980pt of content width
+   ├─ render_research_page.rs      the landing page, and the page the app LAUNCHES on.
+   │                               Returns the page a call to action asked for; the shell
+   │                               owns routing. Two-column blocks stack below 980pt of
+   │                               content width. Its verdict columns ("Blaze wins when"
+   │                               / "loses when") are animated badges whose every figure
+   │                               is derived through `RaceModel`, never written
    ├─ render_stub_page.rs          the four placeholders
    ├─ draw_diverging_bars.rs       bars anchored at zero: right for a gain, left for a
    │                               loss, at equal weight. Linear or signed-logarithmic,
    │                               because +1411% and -4.2% cannot share a linear axis
    ├─ draw_fusion_concept_panels.rs
    │                               the three looping op-block diagrams that say what
-   │                               fusion IS. The intermediate panel reshuffles to a
-   │                               different legal partition on each loop, because the
-   │                               point is that it is a space rather than a third setting
+   │                               fusion IS: nine fixed-size squares, left-aligned, at
+   │                               the mock's own 20x18. Everything that moves is a pure
+   │                               function of the clock -- `heat_at` (a block's fade,
+   │                               NOT a lit/cold boolean), `sweep_at` (full fusion's
+   │                               travelling line) and `gaps_at` (the reshuffle's slide,
+   │                               on the mock's own .55s curve). The intermediate panel
+   │                               reshuffles to a different legal partition on each loop,
+   │                               because the point is that it is a space rather than a
+   │                               third setting
    ├─ draw_chart_primitives.rs     axes, ticks, dashed lines, range mapping
    ├─ draw_cumulative_race_chart.rs
    │                               solid lines are the run as drawn, dashed are the exact model
@@ -282,6 +296,34 @@ egui has no `letter-spacing` primitive, so this draws a string one glyph at a ti
 
 ---
 
+## The landing page, as rebuilt on the owner's ledger
+
+The app opens here. Six things about it are decisions rather than details, and each one reverses something the first port did.
+
+**The fusion diagrams are nine fixed-size squares, and everything that moves is a pure function of the clock.** The first port drew one stretched rectangle per kernel and asked a boolean question of each ("is the pulse on it?"), so a block was either fully orange or fully cold and the change happened between two frames. That is what the owner reported as the panels not animating: they did change, instantaneously. Three functions now carry the motion, all in `draw_fusion_concept_panels`:
+
+```
+heat_at(style, block, t)   a block's own fade, 0..=1. NoFusion attacks over 0.16s and
+                           decays over 0.55s, so with a 0.3s pulse two neighbours are
+                           always mid-crossfade and the light reads as travelling
+sweep_at(t)                where full fusion's travelling line has got to, 0..=1
+gaps_at(style, t)          the gap after each block, interpolated between the outgoing
+                           and incoming partitions on the mock's own
+                           cubic-bezier(.5,0,.2,1) over .55s -- the reshuffle SLIDES
+```
+
+Drawing one rectangle per *operation* rather than per *group* is what makes both possible: a welded kernel shows its seams, so full fusion reads as nine squares joined rather than as an anonymous bar, and a partition change moves the same nine squares instead of swapping in different ones.
+
+**Full fusion's travelling line deliberately exceeds the mock.** The mock's own script lights `#f-full` once at startup and never touches it again; the only `@keyframes` in that file is the ember breathing. The owner's ledger asks for "the line travelling left to right through the welded squares" regardless, and it says something the static strip cannot: one kernel is one pass over the data where nine kernels are nine. Recorded here because the mock is otherwise the authority, and a later reader comparing the two will find a difference that is intentional.
+
+**The page asks for a 16ms repaint while it is up.** The shell's idle cadence is 60ms, which is right for a breathing background and wrong for anything being watched: a 0.55s slide gets nine frames at that rate and stutters. The request lives in the page, so it stops when the page does.
+
+**"No single rule survives all four" was removed rather than differentiated.** It drew the same four architectures the headline bars draw, in the same shape, immediately below them, and the owner named it as duplicated material. Nothing measured was lost: the four result cards carry every figure it plotted. What went with it is `fusion_worth_rows` and `BarScale::SignedLogarithmic`'s only call site on this page.
+
+**Every figure in the verdict columns is derived, and the previous copy is why that matters.** It asserted the A/B costs "2x to 12x Blaze's fee" and that the crossover is "seconds to minutes on everything measured". Neither was computed; both were transcribed from the mockup. The second was also **false**: three of the four architectures have no crossover at all against a correct guess, so a figure summarising "everything measured" was quoting architectures with no such number. Both now come out of `RaceModel`, and `no_figure_in_the_verdict_columns_is_written_rather_than_measured` proves it by editing the data and asserting the strings move.
+
+**Hover is real everywhere the mock has it.** Result cards warm their border through `card_warm` and lift 2pt, height-neutrally, so nothing below them moves as a pointer travels along the row. A hovered bar swaps its annotation for the exact seconds behind the percentage, in place, rather than raising a tooltip that would cover the neighbouring bars the hovered one is being compared against.
+
 ## The data contract
 
 `assets/measured_rates.json` is the only place a number enters this crate. Per architecture:
@@ -347,7 +389,9 @@ Each of these produced a plausible-looking result rather than an obvious failure
   - **The bottom edge is only checked on a non-scrolling page** (`LayoutSnapshot.scrolls`, which already existed for the off-screen check) — content ending above the fold on a scrolling page is the page working, not a starved card.
   - **The gutter law needs "same row" or "same column", not just proximity**, or two cards in different sections of a scrolling page that happen to share an x-range would read as a crushed column. `overlap_fraction()` requires the shorter card's own extent to overlap the other's by more than half before a gap between them counts as a gutter at all.
 
-  **What this proved, the moment it ran on the real app rather than on synthetic tests:** the lane's third arm column sits at 0pt from the right window edge at every one of the four size/rail combinations this crate supports — the exact defect reported, reproduced and pinned as a regression test (`the_lane_reports_exactly_the_known_right_edge_defect_and_nothing_else_new`). It also found a second, independent instance of the same class on the research page's "no single rule survives all four" bar-magnitude grid. **The Gaps section below owns that one's measured figures** — they have moved since this trap was written and are re-measured there against HEAD rather than restated here. Both findings are left unfixed: fixing either would have destroyed the evidence that the law works, and page fixes are out of this change's scope.
+  **What this proved, the moment it ran on the real app rather than on synthetic tests:** the lane's third arm column sits at 0pt from the right window edge at every one of the four size/rail combinations this crate supports — the exact defect reported, reproduced and pinned as a regression test (`the_lane_reports_exactly_the_known_right_edge_defect_and_nothing_else_new`). It also found a second, independent instance of the same class on the research page, **which this entry used to attribute to the "no single rule survives all four" bar-magnitude grid and which turned out to be the four result cards above it**. The Gaps section below owns that one's measured figures, its real cause and its fix (landed 2026-08-24); it is no longer an open finding. The lane's own finding is still unfixed here, and deliberately: fixing it would have destroyed the evidence that the law works, and it belongs to the lane's redesign pass.
+
+  **The misattribution is the transferable part.** A geometry report names a *rectangle*, never a section. Turning `x=1164..1436 y=550..664` into "the magnitude-bar grid" is an inference, it was made once and then restated in two places as though it were the measurement, and it survived for as long as nobody read the coordinates back against the page. Read the rectangle back before naming a widget in a finding.
 - **The layout instrument collected `Shape::Rect` and `Shape::Text` and silently ignored `Shape::Mesh`, so every gradient component was invisible to every geometry law at once.** Found by an independent review while the component layer was landing (2026-08-24), and it is a present defect rather than a predicted one. The chain is short and each link is individually reasonable: a gradient fill cannot be a `RectShape`, so the mock's primary button had to become a tessellated `Mesh`; `collect()` had no `Mesh` arm; so a primary button was absent from the collected geometry entirely. Not merely unchecked by the new edge-inset law — absent from the **off-screen and overlap checks that already existed**, simultaneously. **A gradient button could have sat half outside the window with every page reporting clean.** Fixed by collecting an untextured `Mesh` as a `PlacedRect` from its own bounding box. The general property worth carrying past this one component: an instrument that enumerates shape *kinds* fails silently the moment the app draws a kind it was never taught, and the failure looks exactly like a clean report. Any future primitive — a path, a textured mesh — needs a `collect()` arm in the same change that introduces it.
 - **A letter-spaced label fragments into one `Shape::Text` per glyph, and two pre-existing filters in the layout instrument silently ate the fragments.** Building `draw_letter_spaced_text` (2026-08-24) exposed this in two separate ways, both against the exact string the acceptance tests search for, `"STOCK · FULL FUSION"`. First: `collect()`'s flame-glyph filter drops any single character that is both alone and a member of `FLAME_GLYPHS` — and `·` is `GLYPH_SEP`, this project's separator, used constantly in real copy. Filtering by *identity* alone conflated "this is a flame decoration cell" with "this is a punctuation character in a real label," so the `·` in every letter-spaced label that used one was silently dropped. Fixed by also requiring a small row height (`< 8.0`pt) — the flame paints its cells at `cell_h * 1.4`, a few points at most, and no real UI text runs that small. Second: a space character paints nothing, so its `Shape::Text` content trims to `""` and `collect()` drops it before it is ever recorded — meaning the gap where a space belongs is simply *missing* from the collected shapes, not merely invisible. `merge_letter_spaced_runs` reconstructs it from the gap's own size: a gap consistent with one glyph's own letter-spacing joins with nothing inserted, a wider gap (consistent with a dropped space's advance plus letter-spacing on both sides) joins with a literal `' '` inserted, and anything wider than that ends the run. Both fixes are general rather than aimed at `·` or at this one label — any future letter-spaced run using a `FLAME_GLYPHS` character or a space reconstructs correctly with no further work.
 - **A painter's `clip_rect` and a shape's own logical rect are different things, and the layout instrument used to only ever look at the second.** `draw_letter_spaced_label_bounded` truncates an overlong label by intersecting its painter's clip with a real bound — but `Shape::Text::pos` plus `galley.size()` still reports the glyph's *full* untruncated extent regardless of whether most of it was ever rasterised. `collect()` ignored the `ClippedShape`'s own `clip_rect` entirely, so a truncated label was measured (for overlap, for off-screen, for everything) as if the truncation had never happened — the very defect the bounded variant exists to prevent, invisible to the one instrument built to catch it. Fixed by intersecting every collected text rect with its shape's `clip_rect` before storing it, which is a strictly more correct general behaviour: every check downstream now reasons about what is genuinely visible, not what a shape's geometry merely claims to cover.
@@ -372,7 +416,7 @@ Each of these produced a plausible-looking result rather than an obvious failure
 | Decision | Why | What would reverse it |
 |---|---|---|
 | Arithmetic simulator, never a runner | Three arms cannot race simultaneously on one GPU, and the app exists to showcase a proven result rather than re-prove it | Nothing. Settled in the root `CLAUDE.md` |
-| The app opens on the headline lane, not the landing page | The root `CLAUDE.md`'s design record pins this: an app opens on its strongest material, and the lane is the demonstration everything else exists to set up. **The reason used to be "the lane is the only fully built page", and that reason expired** when the landing page was ported to its mockup; the decision did not expire with it, because it never rested on which pages happened to be finished | The owner deciding the landing page is now the stronger opening. That is a judgement about the material, not a consequence of any page being built |
+| The app opens on the landing page, not the headline lane | **Reversed 2026-08-24 on the owner's explicit instruction**, which is exactly the revival condition the previous entry recorded: he judged the landing page the stronger opening. The landing page is the abstract and ends in the call to action that opens the lane, so a viewer reaches the demonstration having been told what it demonstrates. The launch page is `run_app_shell::LAUNCH_PAGE`, exposed as a constant rather than restated, because two screenshot tests capture the ignition overlay against whatever page sits underneath and would otherwise pin the default by accident | The owner deciding the lane is the stronger opening again |
 | The title, shape and simulation note sit on **two** rows | Measured: they need about 1420pt against 1384pt of usable width, so the right-aligned note drew over the shape text | A shorter note, or a wider minimum window |
 | The second chart is `best_stock_time - blaze_time`, one line | It replaces a rejected "gap behind the leader" design that drew all three arms as distance behind whichever was ahead, pinning the leader at zero and making a change of leader look like two lines swapping for no reason | Nothing. The rejected design measured the wrong thing |
 | The capture runs on `egui_kittest`'s offscreen `wgpu` renderer, driven by hand rather than through its own `Harness` | Three routes were ranked before any code was written — `egui_kittest` first, raw offscreen `wgpu` second, a CPU rasteriser third — and the first held: `egui_kittest` 0.36.1 exists at the exact `egui` 0.36 pin already in this workspace and built against the existing lockfile with no new major dependency. Its own `Harness` was then rejected on a second reading: `Harness::from_builder` disables `style.animation_time` globally and runs an implicit settling loop before the caller gets control, and both fight the one thing `--frame N` exists to guarantee — deterministic `RawInput::time`/`predicted_dt` under this module's own control, frame by frame. `WgpuTestRenderer` is used as the rendering backend only, around a manual loop mirroring `inspect_layout_geometry::snapshot`'s proven shape | `Harness` gaining a way to surrender frame timing to its caller, which would remove the reason to drive the renderer directly. The two lower-ranked routes revive only if `egui_kittest` stops tracking the `egui` pin |
@@ -421,16 +465,22 @@ Each of these produced a plausible-looking result rather than an obvious failure
 - **One figure in commit `628788a`'s body overstates its own finding, and the correction in `7e8e07c` has since gone stale in its turn.** `628788a` says the research page's CNN card "sits 2pt from the right edge at 1080 width regardless of rail state". Re-measured: at the shipped minimum `1080x720` the law reports **clean, exit 0, both rail states** — the card is below the fold and the report's default height never draws it, so the 2pt figure needs a height of `1200` or more to reproduce at all. That much `7e8e07c` already corrected. What `7e8e07c` then asserted — that the 8pt inset at `1440x920 --rail-open` "reproduces exactly" — was true when written and is no longer: the same invocation now reports **4pt**. Both commits are immutable, so the live figures live in the bullet below and this entry exists only to stop someone trusting either commit body's number.
 
 - **The lane's third arm column is flush against the right window edge, at every supported size and rail state.** Caught by the edge-inset law landed 2026-08-24 (see Traps), reproduced as `inspect_layout_geometry::tests::the_lane_reports_exactly_the_known_right_edge_defect_and_nothing_else_new`. `--layout-report --page lane` now exits 1 on this alone. This is the owner's own reported defect ("Blaze adaptive touching the right side border") and is left unfixed on purpose: the fix belongs to the lane's page-redesign pass, not to the instrument that found it, and fixing it here would have removed the evidence that the new law actually catches something.
-- **The research page's four-way magnitude-bar grid ("no single rule survives all four") has the same class of defect on its rightmost card.** This bullet is the **single owner of that defect's measured figures**; the Traps entry above describes the mechanism and points here rather than restating them, because they have already drifted once. Re-measured 2026-08-24 against HEAD (`7e8e07c`) with `cargo run -p blaze-gui -- --layout-report --page research --width W --height H [--rail-open]`, all six combinations:
+- **CLOSED 2026-08-24: the research page's edge-inset defect is fixed, and it was never the section this bullet used to blame.** The rect the law named was reported here as the four-way magnitude-bar grid under "no single rule survives all four". It was not. Reading the reported rectangle back against the page (`x=1164..1436 y=550..664` at 1440x920 rail-open) puts it in the **four result cards**, which sit above that section and are a different widget entirely. Both the Traps entry and this bullet had carried the wrong owner since the law landed, which is worth noting as a class: a geometry report names a *rectangle*, and attributing it to a *section* is an inference that nobody had checked.
+
+  The measured figures before the fix, reproduced against `109d198` at all six combinations, matching what this bullet recorded:
 
   ```
   size        rail closed   rail open
-  1080x720    clean         clean          the card is below the fold at this height
+  1080x720    clean         clean          the cards are below the fold at this height
   1080x1200   2pt           2pt
   1440x920    clean         4pt
   ```
 
-  Two things in that table are worth carrying. The defect is **rail-state-dependent only at 1440x920** and height-dependent at 1080 — so a single-size check reports this page clean, which is how the figure in `628788a` came to overstate it. And the 1440x920 rail-open figure is **4pt, not the 8pt** both commit bodies record; it moved after those were written, and the cause is not established — do not repeat a mechanism for it without measuring one. Both are the same underlying mechanism: the grid divides available width evenly across four columns with a fixed inter-card gap and reserves no trailing margin, so the rightmost column's right edge tracks the content area's right edge exactly, and whatever slack existed evaporates the moment the content area narrows (rail expanding, or a narrower window). Not part of the lane's redesign scope; whoever next touches this section of the research page owns it.
+  **The cause was the recorded legend-row trap in a second location**, not the trailing-margin mechanism this bullet previously guessed at. `draw_result_cards` places three explicit `CARD_GAP`s and derives its four card widths from the content total, while egui inserts `item_spacing.x` between *every* adjacent pair on top of that. Seven items in the row means six unreserved insertions, roughly 30pt of surplus, and the surplus does not clip: it widens the row past its content column, so the rightmost card's right edge tracks out towards the window. That is also why it was rail- and height-dependent, and why a single-size check reported the page clean — the same accident that made `628788a`'s figure overstate what it had measured.
+
+  Fixed by zeroing `item_spacing.x` in the two rows on this page that place their own gaps, so the reserved arithmetic is the whole truth. All six combinations now report clean, pinned by `inspect_layout_geometry::tests::the_research_pages_result_card_row_no_longer_reaches_the_window_edge`, which checks all three heights rather than the default one precisely because two of them were clean by accident.
+
+  **The general property worth carrying**: any row that computes its children's widths from a total and places its own gaps must switch egui's automatic spacing off, or it is short by one spacing per boundary. This has now bitten three times in this crate (the chart legend, the result cards, and the hero's two-column split), and the failure is always the same shape — the container silently grows instead of the content clipping.
 - **The landing page's appearance is unjudged.** Its geometry is checked exhaustively at four sizes plus a tall frame, its spacing rhythm was matched to the mockup's own margins, and every block it should carry is asserted present. Whether it *looks* like the approved mockup is a human judgement nobody has made, and the layout report cannot make it.
 - **The landing page's win/loss tripwire will fire on the next architecture, by design.** `the_page_shows_three_losses_and_one_win` asserts exactly that ratio, and the 4/4/4 sweep is the next thing in the project's queue, so the first architecture added will break it. That sits against this file's own claim that adding an architecture is a data edit rather than a code edit, and the tension is deliberate: the assertion exists so that a data edit which quietly turns every bar warm gets a human's attention. Update the expected counts in the same change that adds the architecture, and treat a failure as a prompt rather than a defect.
 - **The advantage chart's y-domain samples the noisy curve at 49 points.** At a very long horizon on an architecture with no crossover the per-pixel line can exceed that domain by up to the two arms' combined wobble, which on the residual MLP is about 0.7 s against a domain of 1.2 times a 1.5 s fee. Unreachable today, because the lane is fixed to attention, and it becomes reachable the moment another architecture gets a page.

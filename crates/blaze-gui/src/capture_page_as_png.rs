@@ -282,7 +282,11 @@ mod tests {
     #[test]
     fn the_ignition_overlay_is_invisible_on_its_own_first_frame_and_visible_by_the_next() {
         let never_shown = capture("ignition", Vec2::new(1440.0, 920.0), 0, false).expect("capture must succeed");
-        let skipped = capture("lane", Vec2::new(1440.0, 920.0), 0, false).expect("capture must succeed");
+        // `"ignition"` leaves the app on whatever page it launches on, so the page this
+        // is compared against is the launch default rather than any particular page.
+        // Naming it here as a literal would pin the launch default by accident.
+        let skipped = capture(crate::run_app_shell::LAUNCH_PAGE, Vec2::new(1440.0, 920.0), 0, false)
+            .expect("capture must succeed");
         assert_eq!(
             never_shown.as_raw(),
             skipped.as_raw(),
@@ -311,9 +315,13 @@ mod tests {
     fn the_areas_own_fade_in_needs_the_animation_time_to_fully_elapse_not_just_one_frame() {
         let mid_fade = capture("ignition", Vec2::new(1440.0, 920.0), 3, false).expect("capture must succeed");
         let settled = capture("ignition", Vec2::new(1440.0, 920.0), DEFAULT_FRAME, false).expect("capture must succeed");
-        // A point inside the first arm card, comfortably away from the flame and the
-        // wordmark, so the only thing that should ever paint there is the backdrop.
-        let inside_a_card = (150u32, 150u32);
+        // A point inside a card on the launch page, comfortably away from the flame and
+        // the wordmark, so the only thing that should ever paint there is the backdrop.
+        // It sits inside the landing page's first fusion-concept panel; it used to sit
+        // inside the lane's first arm column, and moved when the app's launch page did.
+        // What it has to be is a pixel the page underneath fills with a card, since the
+        // whole test is whether that fill leaks through a half-faded backdrop.
+        let inside_a_card = (1000u32, 110u32);
         let mid = mid_fade.get_pixel(inside_a_card.0, inside_a_card.1).0;
         let settled_px = settled.get_pixel(inside_a_card.0, inside_a_card.1).0;
         let near_black = |p: [u8; 4]| p[0] < 16 && p[1] < 16 && p[2] < 18;
