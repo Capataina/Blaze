@@ -26,10 +26,12 @@ use crate::model::derive_guessed_lane_setup::{
     stock_arm_for,
 };
 use crate::theme::design_tokens::{
-    BLAZE, CARD_GUTTER, DIM, FLAME_1, GLYPH_SEP, HAIRLINE, LOG_BACKGROUND, MUTED, OP_RADIUS,
-    CHIP_RADIUS, PANEL2, SIZE_BODY_SMALL, SIZE_CAPTION, SIZE_CLOCK, SIZE_MONO_CAPTION, SIZE_MONO_SMALL,
-    SIZE_MONO_TINY, SIZE_PAGE_TITLE, SIZE_RESULT_FIGURE, TEXT, body, card, display, mono, mono_bold,
+    BLAZE, CARD_GUTTER, CHIP_RADIUS, DIM, FLAME_1, GLYPH_SEP, HAIRLINE, LEADER_BORDER,
+    LOG_BACKGROUND, MUTED, OP_RADIUS, PANEL2, SIZE_BODY_SMALL, SIZE_CAPTION, SIZE_CLOCK,
+    SIZE_MONO_CAPTION, SIZE_MONO_SMALL, SIZE_MONO_TINY, SIZE_PAGE_TITLE, SIZE_RESULT_FIGURE, TEXT,
+    body, card, display, lerp_colour, mono, mono_bold,
 };
+use crate::components::ease_hover::hover_t;
 use crate::components::draw_badge::{BadgeTone, badge_size, draw_badge};
 use crate::components::draw_button::{ButtonKind, draw_button};
 use crate::charts::draw_chart_primitives::{
@@ -425,13 +427,20 @@ fn draw_arm_column(ui: &mut Ui, state: &GuessedLaneState, arm: Arm, width: f32, 
     let model = state.model();
     let step = state.race.step;
     let leading = model.leader(step) == arm;
+    // **The lead changing hands is this page's payoff, and it used to snap.** The
+    // border was a two-way `if leading`, so at the crossover both columns swapped
+    // their borders between two frames — the single moment the page exists to show,
+    // drawn as a jump cut. It now eases through the same curve and tempo as every
+    // hover in the app, so the losing column's warmth drains out while the winning
+    // one's fills in, and the exchange is legible as an event rather than as a glitch.
+    //
+    // This is also the first caller to interpolate *to a translucent colour*:
+    // `LEADER_BORDER` is `rgba(246,130,31,.6)`. It is what made `lerp_colour`'s alpha
+    // handling load-bearing rather than theoretical.
+    let lead_warmth = hover_t(ui, ui.id().with(("lead", arm.key())), leading);
     let frame = card().stroke(Stroke::new(
         1.0,
-        if leading {
-            crate::theme::design_tokens::LEADER_BORDER
-        } else {
-            HAIRLINE
-        },
+        lerp_colour(HAIRLINE, LEADER_BORDER, lead_warmth),
     ));
     ui.allocate_ui_with_layout(
         Vec2::new(width, height),

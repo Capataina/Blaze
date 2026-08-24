@@ -13,12 +13,24 @@
 //! the fade is skipped entirely - a state change is content, not decoration, and
 //! the setting's contract in this crate is that content is never withheld.
 
+use crate::theme::design_tokens::MOTION_CHANGE_SECONDS;
 use egui::Ui;
 use std::hash::Hash;
 
-/// Seconds the fade-in takes. Matches the cards' hover ease, so every transition in
-/// the app shares one tempo.
-pub const CHANGE_FADE_SECONDS: f32 = 0.24;
+/// Seconds the fade-in takes: the app's content-change tempo.
+///
+/// **This doc comment used to claim it "matches the cards' hover ease", and it did
+/// not.** The cards eased over 0.18s while this ran at 0.24s, so a sentence asserting
+/// one shared tempo sat directly above a constant that was 33% slower than the thing it
+/// named. Nobody could see it, because a card hover and a page transition never happen
+/// in the same glance.
+///
+/// The two are genuinely different tempos and should be — a hover responds to the
+/// pointer, a content change settles new material — so the fix is not to make this 0.18
+/// but to stop this file inventing a number at all. It reads
+/// [`MOTION_CHANGE_SECONDS`], the tempo token, and the claim about sharing is now true
+/// of every content change in the app rather than false about hovers.
+pub const CHANGE_FADE_SECONDS: f32 = MOTION_CHANGE_SECONDS;
 
 /// An eased 0..=1 that restarts whenever `key` changes. Multiply the region's
 /// opacity by it: `ui.multiply_opacity(changed_fade(ui, "lane-content", &key, rm))`.

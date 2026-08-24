@@ -12,8 +12,9 @@
 
 use crate::theme::design_tokens::{
     BLAZE, BUTTON_PRIMARY_BOTTOM, BUTTON_PRIMARY_TEXT, BUTTON_PRIMARY_TOP, BUTTON_RADIUS,
-    HAIRLINE, PANEL, TEXT, display_medium, lerp_colour,
+    HAIRLINE, PANEL, TEXT, display_medium, lerp_colour, with_opacity,
 };
+use crate::components::ease_hover::hover_t;
 use egui::{
     Align2, Color32, CornerRadius, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
     Ui, Vec2,
@@ -78,11 +79,16 @@ pub fn draw_button(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
 
     if ui.is_rect_visible(rect) {
-        let hovered = response.hovered();
+        // The hover is a continuous `0..=1` rather than a boolean, so the lift, the
+        // border warmth and the glow all *arrive* instead of appearing between two
+        // frames. Every one of the three was previously an `if hovered` branch, which
+        // is the mock's `transition:.18s` dropped entirely rather than approximated.
+        let warmth = hover_t(ui, response.id.with("hover"), response.hovered());
         // `.btn:hover{transform:translateY(-1px)}`. Purely a paint offset — the
         // interactive rect (and therefore the click target) does not move, so a
-        // one-point lift never costs a pixel of hit area.
-        let paint_rect = if hovered { rect.translate(Vec2::new(0.0, -1.0)) } else { rect };
+        // one-point lift never costs a pixel of hit area. Scaled by the eased warmth so
+        // the button rises rather than jumping, and so it settles back down on leave.
+        let paint_rect = rect.translate(Vec2::new(0.0, -warmth));
         let painter = ui.painter();
 
         match kind {
@@ -94,23 +100,35 @@ pub fn draw_button(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
                     BUTTON_PRIMARY_TOP,
                     BUTTON_PRIMARY_BOTTOM,
                 );
-                if hovered {
+                if warmth > 0.0 {
                     // `.btn.primary:hover{box-shadow:0 6px 22px rgba(246,130,31,.35)}`.
                     // egui's immediate-mode painter has no blurred-shadow primitive, so
                     // this is a soft double ring rather than a true blur — close enough
                     // to read as a glow at the sizes this button is drawn at.
-                    for (expand, alpha) in [(2.0, 0x40), (5.0, 0x18)] {
+                    //
+                    // Both rings fade in with the hover rather than appearing at full
+                    // strength: a glow that snaps on is the single most obviously
+                    // un-CSS-like thing a ported button can do.
+                    for (expand, alpha) in [(2.0, 0x40u8), (5.0, 0x18u8)] {
                         painter.rect_stroke(
                             paint_rect.expand(expand),
                             CornerRadius::same((BUTTON_RADIUS as f32 + expand) as u8),
-                            Stroke::new(2.0, Color32::from_rgba_unmultiplied(0xF6, 0x82, 0x1F, alpha)),
+                            Stroke::new(
+                                2.0,
+                                with_opacity(
+                                    Color32::from_rgba_unmultiplied(0xF6, 0x82, 0x1F, alpha),
+                                    warmth,
+                                ),
+                            ),
                             StrokeKind::Outside,
                         );
                     }
                 }
             }
             ButtonKind::Secondary | ButtonKind::Compact => {
-                let border = if hovered { BLAZE } else { HAIRLINE };
+                // `.btn:hover{border-color:var(--accent)}`, interpolated rather than
+                // switched: the border warms toward Blaze and cools back out.
+                let border = lerp_colour(HAIRLINE, BLAZE, warmth);
                 painter.rect(
                     paint_rect,
                     CornerRadius::same(BUTTON_RADIUS),

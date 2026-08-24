@@ -20,8 +20,10 @@
 //! but one is a hairline; that set is drawn on a signed logarithmic scale, and its
 //! caption says so.
 
+use crate::components::ease_hover::hover_t;
 use crate::theme::design_tokens::{
-    BLAZE, DIM, FLAME_1, HAIRLINE_BRIGHT, MUTED, PANEL2, STOCK_A, TEXT, mono,
+    BLAZE, CHIP_RADIUS, DIM, FLAME_1, HAIRLINE_BRIGHT, MUTED, PANEL2, STOCK_A, TEXT, mono,
+    with_opacity,
 };
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
@@ -93,7 +95,7 @@ pub fn draw(ui: &mut Ui, width: f32, rows: &[DivergingRow], scale: BarScale) {
             Pos2::new(rect.left() + LABEL_WIDTH, rect.center().y - BAR_HEIGHT * 0.5),
             Vec2::new(track_width, BAR_HEIGHT),
         );
-        painter.rect_filled(track, CornerRadius::same(3), PANEL2);
+        painter.rect_filled(track, CornerRadius::same(CHIP_RADIUS), PANEL2);
 
         // The zero line runs down the middle of the track and is drawn for every row,
         // so the eye has a continuous axis to read both directions against.
@@ -127,7 +129,7 @@ pub fn draw(ui: &mut Ui, width: f32, rows: &[DivergingRow], scale: BarScale) {
                 )
             };
             let colour = bar_colour(row.percent, row.emphasis);
-            painter.rect_filled(bar, CornerRadius::same(3), colour);
+            painter.rect_filled(bar, CornerRadius::same(CHIP_RADIUS), colour);
         }
 
         // Hovering swaps the annotation for the exact figures behind it, in place, so
@@ -136,25 +138,25 @@ pub fn draw(ui: &mut Ui, width: f32, rows: &[DivergingRow], scale: BarScale) {
         // things the hovered row is being compared against.
         //
         // The swap is a crossfade rather than an instant replacement, on the owner's
-        // note that values "immediately transform" with no transition: the two
-        // strings draw at complementary opacities eased over the same 0.18s the
-        // cards' hover already uses, so the figures arrive rather than teleport.
-        let reveal = ui.ctx().animate_bool_with_time(
+        // note that values "immediately transform" with no transition: the two strings
+        // draw at complementary opacities on the app's shared hover curve, so the
+        // figures arrive rather than teleport. It used to say it eased "over the same
+        // 0.18s the cards' hover already uses" while calling `animate_bool_with_time`
+        // directly, which is the same duration on a *linear* ramp rather than the same
+        // motion — the claim is true now because both go through `hover_t`.
+        let reveal = hover_t(
+            ui,
             response.id.with("detail-reveal"),
             hovered && !row.detail.is_empty(),
-            0.18,
         );
         let resting_colour = if row.emphasis { FLAME_1 } else { DIM };
-        let fade = |c: Color32, a: f32| {
-            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (c.a() as f32 * a) as u8)
-        };
         if reveal < 1.0 {
             painter.text(
                 Pos2::new(rect.right(), rect.center().y),
                 Align2::RIGHT_CENTER,
                 &row.annotation,
                 mono(10.5),
-                fade(resting_colour, 1.0 - reveal),
+                with_opacity(resting_colour, 1.0 - reveal),
             );
         }
         if reveal > 0.0 {
@@ -178,15 +180,15 @@ pub fn draw(ui: &mut Ui, width: f32, rows: &[DivergingRow], scale: BarScale) {
             );
             painter.rect_filled(
                 backdrop,
-                CornerRadius::same(3),
-                fade(crate::theme::design_tokens::PANEL2, reveal),
+                CornerRadius::same(CHIP_RADIUS),
+                with_opacity(crate::theme::design_tokens::PANEL2, reveal),
             );
             painter.text(
                 Pos2::new(rect.right() - pad.x, rect.center().y),
                 Align2::RIGHT_CENTER,
                 &detail,
                 mono(10.5),
-                fade(TEXT, reveal),
+                with_opacity(TEXT, reveal),
             );
         }
     }

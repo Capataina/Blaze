@@ -11,8 +11,8 @@
 //! reads none of it still understands the race from the descriptions alone.
 
 use crate::theme::design_tokens::{
-    BLAZE, DIM, FLAME_1, GLYPH_SEP, MUTED, PANEL2, STOCK_A, TEXT, body, card, card_warm,
-    display, log_pane, mono,
+    BLAZE, DIM, FLAME_1, GLYPH_SEP, MOTION_HOVER_SECONDS, MUTED, PANEL2, STOCK_A, TEXT, body,
+    card, card_warm, display, log_pane, mono,
 };
 use crate::charts::draw_advantage_over_best_stock_chart;
 use crate::components::draw_badge::{BadgeTone, badge_size, draw_badge};
@@ -647,7 +647,15 @@ fn draw_arm_columns(
             // The hovered state is read from the *previous* frame's rectangle, because
             // the frame has to be chosen before its contents are laid out and the
             // response does not exist until afterwards. That is one frame of latency on
-            // a 0.18s ease, which is not perceptible.
+            // one hover-tempo ease, which is not perceptible.
+            //
+            // This stays an `animate_value_with_time` rather than moving to `hover_t`,
+            // and the reason is that it is not a two-state hover: the warmth has four
+            // resting values, because a column can be the leader *and* hovered, and the
+            // leader already sits at 0.75 so a hover has to take it the rest of the way
+            // rather than doing nothing visible on the column a viewer is most likely to
+            // point at. What it shares with every other hover is the tempo, which now
+            // comes from the token instead of from a bare literal here.
             let hover_id = ui.id().with(("column_hover", arm.key()));
             let previous: Option<Rect> = ui.ctx().memory(|m| m.data.get_temp(hover_id));
             let pointer = ui.ctx().pointer_hover_pos();
@@ -660,7 +668,7 @@ fn draw_arm_columns(
                     (false, true) => 0.45,
                     (false, false) => 0.0,
                 },
-                if reduced_motion { 0.0 } else { 0.18 },
+                if reduced_motion { 0.0 } else { MOTION_HOVER_SECONDS },
             );
             let frame = if warmth > 0.001 { card_warm(warmth) } else { card() };
             // `allocate_ui_with_layout` rather than `scope`: a scope inherits the

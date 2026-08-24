@@ -10,9 +10,10 @@
 
 use crate::theme::design_tokens::{
     self, BLAZE, DIM, HAIRLINE, ICON_DESIGNER, ICON_GUESSED_RIGHT, ICON_GUESSED_WRONG, ICON_LANE,
-    ICON_MATRIX, ICON_RESEARCH, LABEL_FADE_EASING, MUTED, RAIL_EASING, RAIL_TRANSITION_SECONDS,
-    TEXT, body, ease, mono,
+    ICON_MATRIX, ICON_RESEARCH, LABEL_FADE_EASING, MUTED, NAV_HOVER_TINT, RAIL_EASING,
+    RAIL_TRANSITION_SECONDS, TEXT, body, ease, mono, with_opacity,
 };
+use crate::components::ease_hover::hover_t;
 use crate::app::draw_atmosphere_layers::AtmosphereLayers;
 use crate::components::draw_letter_spaced_label::{draw_letter_spaced_text, em_spacing};
 use crate::flame::draw_organic_ascii_flame::OrganicAsciiFlame;
@@ -409,7 +410,7 @@ impl BlazeApp {
                 Align2::LEFT_CENTER,
                 "BLAZE",
                 design_tokens::display(17.0),
-                fade(TEXT, label_t),
+                with_opacity(TEXT, label_t),
                 em_spacing(17.0, 0.14),
             );
         }
@@ -428,12 +429,13 @@ impl BlazeApp {
             let rect = response.rect;
             let hovered = response.hovered();
 
-            if hovered && !active {
-                painter.rect_filled(
-                    rect,
-                    CornerRadius::ZERO,
-                    Color32::from_rgba_unmultiplied(0xF6, 0x82, 0x1F, 0x10),
-                );
+            // `.navitem:hover{background:rgba(246,130,31,.06)}`, eased in and out on the
+            // app's shared hover tempo rather than switched between two frames, and
+            // read from [`NAV_HOVER_TINT`] rather than from an inline hex that had
+            // drifted one alpha step away from the token holding the same CSS rule.
+            let warmth = hover_t(ui, response.id.with("nav-hover"), hovered && !active);
+            if warmth > 0.0 {
+                painter.rect_filled(rect, CornerRadius::ZERO, with_opacity(NAV_HOVER_TINT, warmth));
             }
             if active {
                 painter.rect_filled(
@@ -467,14 +469,14 @@ impl BlazeApp {
                     Align2::LEFT_CENTER,
                     entry.label,
                     body(13.5),
-                    fade(label_colour, label_t),
+                    with_opacity(label_colour, label_t),
                 );
                 painter.text(
                     Pos2::new(rect.left() + 51.0, rect.center().y + 9.0),
                     Align2::LEFT_CENTER,
                     entry.description,
                     mono(10.0),
-                    fade(DIM, label_t),
+                    with_opacity(DIM, label_t),
                 );
             }
 
@@ -515,7 +517,7 @@ impl BlazeApp {
                     Align2::LEFT_TOP,
                     line,
                     mono(9.5),
-                    fade(colour, label_t),
+                    with_opacity(colour, label_t),
                 );
                 y += LINE_HEIGHT;
             }
@@ -523,9 +525,6 @@ impl BlazeApp {
     }
 }
 
-fn fade(colour: Color32, t: f32) -> Color32 {
-    Color32::from_rgba_unmultiplied(colour.r(), colour.g(), colour.b(), (255.0 * t.clamp(0.0, 1.0)) as u8)
-}
 
 #[cfg(test)]
 mod tests {
@@ -549,11 +548,16 @@ mod tests {
         }
     }
 
+    /// The rail's label fade moved to [`design_tokens::with_opacity`], which three
+    /// separate files had each written a private copy of. This test stayed, pinned to
+    /// the shared function, because it is the rail's own guarantee that a fully faded
+    /// label is genuinely invisible rather than merely dim — the property the label
+    /// clip depends on.
     #[test]
     fn fading_a_colour_hits_transparent_and_opaque_exactly() {
-        assert_eq!(fade(TEXT, 0.0).a(), 0);
-        assert_eq!(fade(TEXT, 1.0).a(), 255);
-        assert_eq!(fade(TEXT, 5.0).a(), 255);
-        assert_eq!(fade(TEXT, -1.0).a(), 0);
+        assert_eq!(with_opacity(TEXT, 0.0).a(), 0);
+        assert_eq!(with_opacity(TEXT, 1.0).a(), 255);
+        assert_eq!(with_opacity(TEXT, 5.0).a(), 255);
+        assert_eq!(with_opacity(TEXT, -1.0).a(), 0);
     }
 }

@@ -16,10 +16,21 @@
 //! point at [`design_tokens::BUTTON_RADIUS`]. Revisit if a future pass adds a general
 //! rounded-clip helper for another component that needs it more.
 
-use crate::theme::design_tokens::{ACCENT_TINT_15, BLAZE, BUTTON_RADIUS, HAIRLINE, MUTED, mono};
+use crate::components::ease_hover::hover_t;
+use crate::theme::design_tokens::{
+    ACCENT_TINT_15, BLAZE, BUTTON_RADIUS, HAIRLINE, MUTED, lerp_colour, mono, with_opacity,
+};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 const PADDING: Vec2 = Vec2::new(13.0, 7.0);
+
+/// How strong a hovered segment's tint is, against the selected segment's own fill.
+///
+/// Deliberately well below 1.0: at full strength a hovered segment is indistinguishable
+/// from the selected one, so a pointer resting on the control would make it look as
+/// though two speeds were active at once. Roughly half reads clearly as a hover while
+/// leaving the selection unambiguous.
+const HOVER_TINT_STRENGTH: f32 = 0.45;
 
 /// Draws the segmented control and returns the value that was clicked, if any.
 ///
@@ -52,11 +63,29 @@ pub fn draw_speed_selector(ui: &mut Ui, options: &[(f64, &str)], selected: f64) 
                 ui.interact(seg_rect, ui.id().with(("speed-segment", *label)), Sense::click());
             let is_selected = (*value - selected).abs() < f64::EPSILON;
 
+            // An unselected segment warms on hover, which it previously did not do at
+            // all — this was the one interactive component in the app with no hover
+            // feedback whatsoever, so a pointer moving across the transport got a
+            // response from the buttons either side of it and nothing from the speed
+            // control between them. The tint is the selected segment's own fill at
+            // partial strength, so hovering reads as previewing the selection rather
+            // than as a separate state, and the text warms toward Blaze with it.
+            let warmth = hover_t(ui, seg_response.id.with("hover"), seg_response.hovered());
             let painter = ui.painter();
             if is_selected {
                 painter.rect_filled(seg_rect, CornerRadius::ZERO, ACCENT_TINT_15);
+            } else if warmth > 0.0 {
+                painter.rect_filled(
+                    seg_rect,
+                    CornerRadius::ZERO,
+                    with_opacity(ACCENT_TINT_15, warmth * HOVER_TINT_STRENGTH),
+                );
             }
-            let text_colour = if is_selected { BLAZE } else { MUTED };
+            let text_colour = if is_selected {
+                BLAZE
+            } else {
+                lerp_colour(MUTED, BLAZE, warmth)
+            };
             painter.text(seg_rect.center(), Align2::CENTER_CENTER, *label, font.clone(), text_colour);
 
             if seg_response.clicked() {

@@ -24,8 +24,15 @@
 //! layout snapshot taken at any given time is reproducible, and a frozen frame under
 //! reduced motion is a legal partition rather than a half-drawn one.
 
+// `lerp_colour` comes from the theme rather than from a private copy in this file. The
+// copy existed to interpolate alpha, which the theme's version did not do at the time;
+// the theme's version does now, so the copy was a shadow with no remaining reason —
+// and one that had a latent double-premultiply in it, harmless only because every
+// colour it was ever called with was opaque.
+use crate::components::ease_hover::hover_t;
 use crate::theme::design_tokens::{
-    BLAZE, DIM, FLAME_1, HAIRLINE, HAIRLINE_BRIGHT, MUTED, PANEL2, STOCK_A, TEXT, card, ease, mono,
+    BLAZE, DIM, FLAME_1, HAIRLINE, HAIRLINE_BRIGHT, MUTED, PANEL2, STOCK_A, TEXT, card, ease,
+    lerp_colour, mono,
 };
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
@@ -156,9 +163,7 @@ pub fn draw_with_min_height(
     // card's rect is only known once its contents have been laid out.
     let id = ui.id().with(("fusion-panel", panel.title));
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-    let warmth = ui
-        .ctx()
-        .animate_bool_with_time(id.with("warm"), hovered, PANEL_HOVER_SECONDS);
+    let warmth = hover_t(ui, id.with("warm"), hovered);
     let response = card()
         .stroke(Stroke::new(1.0, lerp_colour(HAIRLINE, HAIRLINE_BRIGHT, warmth)))
         .show(ui, |ui| {
@@ -207,9 +212,6 @@ pub fn draw_with_min_height(
         .response;
     ui.interact(response.rect, id, Sense::hover());
 }
-
-/// `.fpanel{transition:border-color .2s}`.
-const PANEL_HOVER_SECONDS: f32 = 0.2;
 
 /// How lit one block is right now, in `0..=1`.
 ///
@@ -367,17 +369,6 @@ fn draw_operation_row(ui: &mut Ui, width: f32, style: PanelStyle, time: f64) {
 /// kernel. It sits between [`WELD_GAP`] and [`CUT_GAP`] so that a mid-slide gap flips
 /// the corner rounding at the halfway point rather than at either end.
 const SEAM_GAP: f32 = (WELD_GAP + CUT_GAP) * 0.5;
-
-fn lerp_colour(from: Color32, to: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(
-        mix(from.r(), to.r()),
-        mix(from.g(), to.g()),
-        mix(from.b(), to.b()),
-        mix(from.a(), to.a()),
-    )
-}
 
 #[cfg(test)]
 mod tests {

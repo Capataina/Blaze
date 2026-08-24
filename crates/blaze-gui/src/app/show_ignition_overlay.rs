@@ -5,7 +5,9 @@
 //! simulator now, so that job is gone and only the presentation remains, which is why
 //! it is short and why clicking anywhere skips it.
 
-use crate::theme::design_tokens::{BLAZE, DIM, FLAME_1, FLAME_2, FLAME_3, HAIRLINE, MUTED, TEXT, display, mono};
+use crate::theme::design_tokens::{
+    BLAZE, DIM, FLAME_1, FLAME_2, FLAME_3, HAIRLINE, MUTED, TEXT, display, mono, with_opacity,
+};
 use crate::flame::draw_organic_ascii_flame::OrganicAsciiFlame;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
 
@@ -101,9 +103,12 @@ impl IgnitionOverlay {
             Color32::from_rgba_unmultiplied(0x0B, 0x0C, 0x0E, alpha),
         );
 
-        let dim = |c: Color32| {
-            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), ((c.a() as f32) * self.fade) as u8)
-        };
+        // The overlay's whole-screen fade, through the shared helper. This was one of
+        // three private copies of the same alpha-multiply, and the only one that
+        // already scaled the *source* alpha rather than overwriting it — which is the
+        // behaviour `with_opacity` standardises on, because it is the one that composes
+        // when a colour is faded twice.
+        let dim = |c: Color32| with_opacity(c, self.fade);
 
         // A gentle radiating glow from each corner, so the launch screen owns its
         // whole canvas instead of floating in a black void. Painted before the flame
@@ -202,7 +207,6 @@ impl IgnitionOverlay {
                 return true;
             }
         }
-        let _ = FLAME_2;
         false
     }
 }

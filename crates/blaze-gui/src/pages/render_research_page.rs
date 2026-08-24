@@ -31,6 +31,7 @@ use crate::theme::design_tokens::{
     display, display_medium, ease, mono,
 };
 use crate::components::draw_badge::BadgeTone;
+use crate::components::ease_hover::hover_t;
 use crate::components::draw_button::{ButtonKind, draw_button};
 use crate::charts::draw_diverging_bars::{BarScale, DivergingRow};
 use crate::components::draw_fusion_concept_panels::{self, PANELS};
@@ -52,9 +53,6 @@ const CONTENT_MAX: f32 = 1120.0;
 /// Gap between the two halves of a two-column block.
 const COLUMN_GAP: f32 = 40.0;
 const CARD_GAP: f32 = 13.0;
-
-/// The mock's `.card` hover transition: `transform .18s, border-color .18s`.
-const CARD_HOVER_SECONDS: f32 = 0.18;
 
 /// How far a hovered card rises, from the mock's `translateY(-2px)`.
 const CARD_LIFT: f32 = 2.0;
@@ -511,9 +509,11 @@ fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
             column(ui, width, |ui| {
                 // The mock's `.card:hover` warms the border toward Blaze and lifts the
                 // card 2pt, over `.18s`. `card_warm` is the token layer's own affordance
-                // for the first half, and `animate_bool_with_time` gives the eased 0..1
-                // in both directions, so a card settles back rather than snapping when
-                // the pointer leaves.
+                // for the first half, and `hover_t` gives the eased 0..1 in both
+                // directions, so a card settles back rather than snapping when the
+                // pointer leaves. It used to call `animate_bool_with_time` directly,
+                // which is that duration on a *straight line* — the same correction the
+                // rail's own width curve already carried, now shared by every hover.
                 //
                 // The card's rect is only known once its contents are laid out, so the
                 // hover state is read back through a stable id rather than guessed from
@@ -522,9 +522,7 @@ fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
                 // crate the most.
                 let id = ui.id().with(("result-card", i));
                 let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-                let warmth =
-                    ui.ctx()
-                        .animate_bool_with_time(id.with("warm"), hovered, CARD_HOVER_SECONDS);
+                let warmth = hover_t(ui, id.with("warm"), hovered);
                 // The lift is height-neutral: what comes off the top is added to the
                 // bottom, so the row's total height never changes and nothing below the
                 // cards moves while a pointer travels along them.

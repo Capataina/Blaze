@@ -1,4 +1,5 @@
 pub mod draw_badge;
+pub mod ease_hover;
 pub mod draw_button;
 pub mod draw_speed_selector;
 pub mod draw_letter_spaced_label;

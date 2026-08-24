@@ -207,8 +207,31 @@ pub const LEADER_BORDER: Color32 = Color32::from_rgba_premultiplied(0x94, 0x4E, 
 
 // ── motion ─────────────────────────────────────────────────────────────────────
 
-/// `#rail{transition:width .18s cubic-bezier(.4,0,.2,1)}`.
-pub const RAIL_TRANSITION_SECONDS: f32 = 0.18;
+/// **The app has two tempos, and every animated thing in it uses one of them.**
+///
+/// Before these existed the same intent was written five times at four different
+/// values — the rail at `.18`, the landing page's cards at `.18`, the fusion panels at
+/// `.2`, the lane's column warmth at a bare `0.18` literal, the diverging bars at
+/// another bare `0.18` — and one of them carried a doc comment claiming to match the
+/// cards' hover ease while running 33% slower than it. Nobody could see the drift,
+/// because no two of those values were ever on screen in the same glance.
+///
+/// A hover is a response to the pointer and has to feel immediate; a content change is
+/// a new thing arriving and is allowed to take slightly longer to settle. That is the
+/// whole reason there are two constants rather than one, and it is why a third would
+/// need an argument rather than a value.
+///
+/// `.18s` is the mock's own hover duration, used on `#rail`, `.card` and `.btn` alike.
+pub const MOTION_HOVER_SECONDS: f32 = 0.18;
+
+/// The tempo for content arriving or changing, rather than for a hover responding.
+/// Slower than [`MOTION_HOVER_SECONDS`] on purpose: a hover that lags reads as
+/// unresponsive, where a state change that snaps reads as a glitch.
+pub const MOTION_CHANGE_SECONDS: f32 = 0.24;
+
+/// `#rail{transition:width .18s cubic-bezier(.4,0,.2,1)}`. The rail hovers like
+/// everything else hovers, so it reads the shared tempo rather than restating it.
+pub const RAIL_TRANSITION_SECONDS: f32 = MOTION_HOVER_SECONDS;
 /// The rail's width curve. This is CSS's standard-easing control pair, and it is the
 /// reason the ported rail read as janky: `Context::animate_bool_with_time` interpolates
 /// **linearly**, so the rail started and stopped at full speed where the mock eases out
@@ -294,34 +317,43 @@ pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 
-// ── the type scale, and the one gap the port has not closed ────────────────────
+// ── the type scale ─────────────────────────────────────────────────────────────
 //
-// **The typeface is the largest outstanding fidelity gap, and it is deliberate.**
-// The mock sets three families: Space Grotesk 700 for display, Inter for body, and
-// JetBrains Mono for everything numeric. This app draws with egui's bundled faces —
-// Ubuntu-Light for proportional text and Hack for monospace. So every heading the
-// mock renders **bold** is rendered **light** here, and egui cannot synthesise a
-// weight it has no face for: asking for bold Ubuntu-Light returns Ubuntu-Light.
+// **The mock's three families are bundled and live**, embedded at the top of this file
+// with `include_bytes!`: Space Grotesk (Bold and Medium) for display, Inter for body,
+// JetBrains Mono NL (Regular and Bold) for every numeric. egui's own Ubuntu-Light and
+// Hack stay behind them as fallbacks rather than being replaced.
 //
-// Bundling the three families was evaluated during this pass and not done, for two
-// reasons worth writing down rather than rediscovering. It reverses a decision this
-// crate recorded deliberately ("egui's built-in monospace rather than a bundled
-// JetBrains Mono"), whose stated revival condition — a glyph the bundled fonts lack —
-// has not fired. And a typeface swap changes every text metric in the app, which is
-// the single widest blast radius available across exactly the pages a redesign fleet
-// is about to lay out; landing it underneath four concurrent page redesigns would
-// re-break each of them.
+// This block used to say the opposite — that the typeface was "the largest outstanding
+// fidelity gap", that bundling had been evaluated and declined, and that every heading
+// the mock sets in 700 was rendering in Ubuntu-**Light**. All of that was true when it
+// was written and became false the moment the faces landed, and the comment survived
+// the change that falsified it. It is corrected rather than deleted because the
+// paragraph below it is the reason the swap was cheap, and that reasoning is still
+// live.
 //
-// What the functions below buy is that the swap stays cheap. **Pages call a role, not
-// a family.** Every size and weight intent in the app resolves through one table here,
-// so bundling the real faces later is an edit to this block rather than to every page.
-// Sizes are the mock's own CSS values; the family mapping is the part that is
-// provisional.
+// **Pages call a role, not a family.** Every size and weight intent in the app resolves
+// through one table here, which is what made bundling the real faces an edit to this
+// block rather than an edit to every page. Sizes are the mock's own CSS values.
+//
+// One weight genuinely is still unreachable, and it has its own note on [`body_strong`]:
+// Inter ships here as a variable font and `ab_glyph` instantiates it at its default
+// instance, so the mock's `font-weight:600` body emphasis resolves to Regular.
 
-/// Headings, clocks and the big result figures. The mock's `font-weight:700` display
-/// face; here the heaviest proportional face available.
+/// Headings, clocks and the big result figures: the mock's `font-weight:700` display
+/// face.
+///
+/// **An alias for [`display`], deliberately kept rather than merged away.** The two
+/// were byte-identical function bodies with two names, which is normally a defect —
+/// but the names are not synonyms at the call site. `display` is the app's dominant
+/// call and reads as "the display face"; `display_bold` is written where a caller is
+/// specifically choosing *weight*, next to a nearby [`display_medium`], and reads as
+/// the other half of a pair. Collapsing them would make those call sites say less than
+/// they do now. Aliasing rather than duplicating is what keeps the two from drifting:
+/// there is one body, so a change to the display role cannot reach one name and miss
+/// the other.
 pub fn display_bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(FAMILY_DISPLAY.into()))
+    display(size)
 }
 
 /// Section headings and button labels: the mock's `font-weight:500` display face.
@@ -460,10 +492,56 @@ pub fn log_pane() -> Frame {
         .inner_margin(Margin::symmetric(11, 8))
 }
 
+/// Interpolates between two colours, **alpha included**.
+///
+/// **The alpha channel is not a convenience.** Half the app's translucent tokens —
+/// [`LEADER_BORDER`] at `a=0x99`, the three accent tints — are colours whose whole
+/// character is their transparency, and an interpolation that dropped alpha silently
+/// returned an opaque colour that looked nothing like either endpoint. The narrower
+/// RGB-only version this replaces was fine only because every one of its callers
+/// happened to pass opaque colours; the first translucent caller would have been a
+/// visual bug with no error attached to it.
+///
+/// **`from_rgba_premultiplied`, and the choice is load-bearing.** `Color32` stores its
+/// channels *premultiplied* by alpha, and its accessors hand those stored bytes back.
+/// Rebuilding through `from_rgba_unmultiplied` would therefore multiply by alpha a
+/// second time — an identity for the opaque endpoints, and a silent darkening for
+/// every translucent one, which is exactly the class of defect that never surfaces as
+/// a failure. Interpolating premultiplied channels is also the arithmetically correct
+/// operation: premultiplied space is linear in a way straight alpha is not, so a
+/// fade-to-transparent passes through the colour rather than through grey.
+///
+/// The test below pins the property that catches the double-premultiply: interpolating
+/// all the way to a translucent endpoint must return that endpoint exactly.
 pub fn lerp_colour(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+    Color32::from_rgba_premultiplied(
+        f(a.r(), b.r()),
+        f(a.g(), b.g()),
+        f(a.b(), b.b()),
+        f(a.a(), b.a()),
+    )
+}
+
+/// The same colour at `factor` of its current opacity, for fades.
+///
+/// Three private copies of this existed — in the rail's label fade, the ignition
+/// overlay's dim and the diverging bars' reveal — and all three were written as
+/// `from_rgba_unmultiplied(c.r(), c.g(), c.b(), c.a() * factor)`, which is the
+/// double-premultiply described on [`lerp_colour`]. On the opaque colours they were
+/// each called with, that is an identity; on anything translucent it darkens. Scaling
+/// every premultiplied channel by the same factor is what a fade actually is, and it
+/// is correct for translucent input as well as opaque.
+pub fn with_opacity(colour: Color32, factor: f32) -> Color32 {
+    let f = factor.clamp(0.0, 1.0);
+    let scale = |c: u8| (f32::from(c) * f).round() as u8;
+    Color32::from_rgba_premultiplied(
+        scale(colour.r()),
+        scale(colour.g()),
+        scale(colour.b()),
+        scale(colour.a()),
+    )
 }
 
 /// The flame's depth gradient, as position and colour pairs running from the rim of
@@ -652,6 +730,67 @@ mod tests {
         assert_eq!(lerp_colour(GROUND, BLAZE, 1.0), BLAZE);
         assert_eq!(lerp_colour(GROUND, BLAZE, -1.0), GROUND);
         assert_eq!(lerp_colour(GROUND, BLAZE, 2.0), BLAZE);
+    }
+
+    /// **This is the test that catches a double-premultiply**, and it is written
+    /// against a translucent endpoint on purpose: with two opaque colours the wrong
+    /// implementation is indistinguishable from the right one, which is why the defect
+    /// survived in a private copy of this function for as long as it did.
+    ///
+    /// [`LEADER_BORDER`] is the real caller that made this matter — the lane's leading
+    /// column eases its border from [`HAIRLINE`] to it — and it carries `a=0x99`.
+    /// Rebuilding through `from_rgba_unmultiplied` returns a visibly darker colour
+    /// here while passing every assertion above.
+    #[test]
+    fn interpolating_to_a_translucent_colour_returns_that_colour_and_not_a_darker_one() {
+        assert!(LEADER_BORDER.a() < 255, "this test needs a translucent endpoint to mean anything");
+        assert_eq!(lerp_colour(HAIRLINE, LEADER_BORDER, 1.0), LEADER_BORDER);
+        assert_eq!(lerp_colour(LEADER_BORDER, HAIRLINE, 0.0), LEADER_BORDER);
+
+        // Alpha travels with the other three rather than being dropped: the midpoint
+        // between opaque and `0x99` is neither endpoint's alpha.
+        let middle = lerp_colour(HAIRLINE, LEADER_BORDER, 0.5);
+        assert!(
+            middle.a() > LEADER_BORDER.a() && middle.a() < HAIRLINE.a(),
+            "alpha was not interpolated: got {} between {} and {}",
+            middle.a(),
+            LEADER_BORDER.a(),
+            HAIRLINE.a()
+        );
+    }
+
+    #[test]
+    fn fading_a_colour_scales_it_toward_nothing_and_leaves_full_opacity_untouched() {
+        assert_eq!(with_opacity(BLAZE, 1.0), BLAZE);
+        assert_eq!(with_opacity(BLAZE, 0.0), Color32::TRANSPARENT);
+        // Out of range is clamped rather than wrapping a `u8` around.
+        assert_eq!(with_opacity(BLAZE, 2.0), BLAZE);
+        assert_eq!(with_opacity(BLAZE, -1.0), Color32::TRANSPARENT);
+
+        // A half-faded opaque colour keeps its hue: in premultiplied space every
+        // channel scales together, so the ratios between them survive.
+        let half = with_opacity(BLAZE, 0.5);
+        assert_eq!(half.a(), 128);
+        assert!(half.r() > half.g() && half.g() > half.b(), "the fade changed the hue");
+
+        // An already-translucent colour fades further rather than being reset to the
+        // factor. This is the case the three private copies got wrong.
+        let twice = with_opacity(with_opacity(BLAZE, 0.5), 0.5);
+        assert!(twice.a() < half.a(), "fading an already-faded colour did not fade it further");
+    }
+
+    /// The two display names share one body, so the roles cannot drift apart.
+    #[test]
+    fn the_two_display_names_resolve_to_the_same_face() {
+        assert_eq!(display(SIZE_PAGE_TITLE), display_bold(SIZE_PAGE_TITLE));
+    }
+
+    /// The tempo tokens exist to stop a fourth value appearing. A hover that is not
+    /// quicker than a content change has lost the distinction they encode.
+    #[test]
+    fn a_hover_settles_faster_than_a_content_change() {
+        assert!(MOTION_HOVER_SECONDS < MOTION_CHANGE_SECONDS);
+        assert_eq!(RAIL_TRANSITION_SECONDS, MOTION_HOVER_SECONDS);
     }
 
     #[test]
