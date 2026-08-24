@@ -18,7 +18,12 @@ comparisons/
 │                                those means the rig drifted, not that a hand run was wrong
 └─ observe_adaptive_runtime.rs   the live-loop observer. Turns the planner on, runs an
                                  ordinary loop it does not control, and watches what the
-                                 planner decides. Emits the `TOTAL` line branch 2 consumes
+                                 planner decides. Since 2026-08-24 it is also the planner's
+                                 VERIFICATION PROBE: it polls after each step's sync and,
+                                 when the planner settles on a plan of its own, hands in a
+                                 closure over `workload.snapshot()` so the choice must
+                                 prove itself equivalent. Emits the `TOTAL` line branch 2
+                                 consumes
 ```
 
 ## Which branch runs where, and why only one is in-process
@@ -49,8 +54,9 @@ Branches 1 and 2 need **two binaries** because stock Burn and patched Burn are d
 | who drives the loop | blaze-core's protocol does | the loop does; the planner rides along |
 | plan application | explicit — `apply`, warm up, time, next | none; `blaze_burn::engage_if_configured()` |
 | unit measured | a controlled candidate comparison | wall-clock for the whole loop |
-| headline result | which plan won, and by how much | the loop finished without the planner breaking it |
-| what it proves | the planner agrees with v1's hand measurements | the planner survives a loop it does not own |
+| headline result | which plan won, and by how much | the loop finished without the planner breaking it, and the choice is equivalent |
+| what it proves | the planner agrees with v1's hand measurements | the planner survives a loop it does not own, and does not buy speed with a changed answer |
+| equivalence | fingerprints EVERY candidate before timing it | supplies the probe that verifies the WINNER — the scope differs because these candidates are the loop's own steps |
 
 The second is deliberately the weaker instrument and is the honest one for the product claim: the bench can define the unit it measures, and a planner inside somebody else's training loop cannot. Its `TOTAL` line is wall-clock **including** everything selection cost — discovery, sampling under suboptimal candidates, the switches themselves — because reporting the settled steady-state rate would be the flattering number rather than the true one.
 
@@ -62,6 +68,8 @@ The second is deliberately the weaker instrument and is the honest one for the p
 
   **The converse now has a backlog, and it is recorded rather than assumed away.** The rule licenses inclusion once a category settles, and five architectures have settled since the seven were written: `lnseam` (full), `lngelu` (full), `contrastive` (none), `moe` (intermediate) and `qk` (intermediate). None is in `known_conclusions()`. So the branch's seven entries are a *subset* of what it could assert, and a reader should not take its coverage as the repertoire's classified set — `../../CLAUDE.md`'s classification table is that. Only `gemm_epilogue` and `shared_trunk` are excluded for the reason this invariant names.
 - **A no-winner report means the framework's own plan held**, and is rendered as "full fusion" — an outcome expressed as an absence, not a failure to decide.
+- **The verification probe runs after the step's own `sync`, never before or during it.** The chosen plan has to be fully in force with nothing in flight, or the probe fingerprints a computation that is not the one being judged. The poll is every step rather than once, which is what makes a drift-triggered re-selection get re-verified for free — the planner re-settles, its flag reopens, the next poll catches it.
+- **The equivalence verdict prints whatever happened, including when nothing was verified.** A report that silently omitted the check would read exactly like one that passed it, and the two probe passes are charged to the branch's own `TOTAL` wall clock — a correctness check the timing pretends not to have paid for is not an honest number.
 
 ## Place in the whole
 

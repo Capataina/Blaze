@@ -67,6 +67,9 @@ selection   default. The planner across the architectures in `known_conclusions(
 single      the planner on one architecture (BLAZE_NETWORK)
 forced      one fixed plan, timed, planner switched off. The arm branch 1 drives
 adaptive    the live-loop observer: planner on, ordinary loop, watch what it decides
+            — and, since 2026-08-24, supply the probe that makes the planner PROVE
+            its choice numerically equivalent before keeping it. The verdict prints
+            as the branch's honesty line, including when nothing was verified
 smoke       does this architecture run, and are its outputs numbers? No planner,
             no timing — added 2026-08-24 as the gate a new network passes before
             it is allowed near a measurement

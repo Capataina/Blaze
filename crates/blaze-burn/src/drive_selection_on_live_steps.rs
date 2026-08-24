@@ -254,7 +254,18 @@ pub enum EquivalenceState {
     /// *nothing to verify* rather than as a passed check.
     Vacuous,
     /// A probe compared the winner against the framework's plan.
-    Judged(EquivalenceVerdict),
+    Judged {
+        verdict: EquivalenceVerdict,
+        /// Whether the two probes were *observed* to execute differently.
+        ///
+        /// Carried beside the verdict rather than assumed, because an
+        /// agreeing comparison of two identical plans is the failure mode
+        /// this project has hit three times — the stride veto, `max_blocks =
+        /// 1`, and the in-process mask flip each ran clean while changing
+        /// nothing. A verdict without this is consistent with having compared
+        /// a plan against itself, which agrees always and proves nothing.
+        plans_observed_distinct: bool,
+    },
 }
 
 /// The result of driving the equivalence gate once.
@@ -263,7 +274,14 @@ pub enum VerificationOutcome {
     /// Not settled, already judged, or settled on the framework's own plan.
     NothingToVerify,
     /// The winner computes the same answers and remains in force.
-    Accepted(EquivalenceVerdict),
+    ///
+    /// `plans_observed_distinct` is the honest qualifier: false means the two
+    /// probes dispatched identically, so the agreement is consistent with
+    /// having compared one plan against itself and proves less than it looks.
+    Accepted {
+        verdict: EquivalenceVerdict,
+        plans_observed_distinct: bool,
+    },
     /// The winner changed the answer. It is abandoned permanently and the
     /// framework's plan is back in force.
     Rejected(EquivalenceVerdict),
@@ -834,7 +852,17 @@ impl AdaptivePlanner {
     }
 
     /// Open a verification episode, returning the winner to be probed.
+    ///
+    /// Refuses to open a second episode while one is in flight. Two concurrent
+    /// episodes would probe across each other's `apply_reference_plan()`, so
+    /// each would fingerprint a plan the other had just swapped out — and the
+    /// first to finish would clear the flag under the second, reopening the
+    /// planner mid-probe. The reachable trigger is a probe that itself calls
+    /// back into verification; the guard costs one comparison.
     fn begin_verification(&mut self) -> Option<usize> {
+        if self.verifying {
+            return None;
+        }
         let winner = self.winner?;
         self.verifying = true;
         Some(winner)
@@ -851,15 +879,49 @@ impl AdaptivePlanner {
         &mut self,
         winner: usize,
         verdict: EquivalenceVerdict,
+        plans_observed_distinct: bool,
     ) -> VerificationOutcome {
+        // The candidate set must still be the one that was probed. If anything
+        // replaced the planner mid-episode — `install()` is documented as safe
+        // to call unconditionally, which makes this reachable — then re-applying
+        // by index would silently miss, `apply()` would fall back internally,
+        // and this function would still report `Accepted`. An acceptance that
+        // did not actually re-apply the winner is the one outcome here that
+        // would be a lie rather than a failure.
+        if self.candidates.get(winner).is_none() {
+            return self.abandon_verification("the candidate set changed mid-verification");
+        }
+
+        // A disagreement between two probes that were NOT observed to execute
+        // differently does not indict the plan — it indicts the probe. The
+        // likeliest cause is a probe that is not a deterministic function of
+        // fixed state: dropout, a stochastic layer, a resampled input. Calling
+        // that "the plan changed the answer" would be a causal claim the
+        // evidence cannot support, and it is the claim a user would file a bug
+        // against. So it is reported as a failed check rather than a rejection.
+        if !verdict.is_acceptable() && !plans_observed_distinct {
+            return self.abandon_verification(format!(
+                "the probe is not a deterministic function of fixed state — its output \
+                 changed ({}) while the two plans were never observed to execute \
+                 differently, so this says nothing about the plan",
+                verdict.describe()
+            ));
+        }
+
         let outcome = if verdict.is_acceptable() {
             self.apply(winner);
-            VerificationOutcome::Accepted(verdict.clone())
+            VerificationOutcome::Accepted {
+                verdict: verdict.clone(),
+                plans_observed_distinct,
+            }
         } else {
             self.fall_back(format!("winner rejected — {}", verdict.describe()));
             VerificationOutcome::Rejected(verdict.clone())
         };
-        self.equivalence = EquivalenceState::Judged(verdict);
+        self.equivalence = EquivalenceState::Judged {
+            verdict,
+            plans_observed_distinct,
+        };
         self.finish_verification();
         outcome
     }
@@ -921,9 +983,25 @@ impl AdaptivePlanner {
                 "equivalence unverified — no probe supplied".into()
             }
             EquivalenceState::Vacuous => "equivalence vacuous — this is the reference".into(),
-            EquivalenceState::Judged(verdict) => {
-                format!("equivalence verified, {}", verdict.describe())
-            }
+            EquivalenceState::Judged {
+                verdict,
+                plans_observed_distinct,
+            } => match (verdict.is_acceptable(), plans_observed_distinct) {
+                (true, true) => format!("equivalence verified, {}", verdict.describe()),
+                // The comparison agreed, but nothing established that it
+                // compared two different things. Saying "verified" here would
+                // be the exact overstatement this project has retracted before.
+                (true, false) => format!(
+                    "equivalence inconclusive, {} — but both probes dispatched \
+                     identically, so the plans were never observed to differ",
+                    verdict.describe()
+                ),
+                // Unreachable through `describe_choice`, which matches
+                // `FellBack` first, but reachable through the public
+                // `equivalence()` accessor — and rendering a failure as
+                // "verified" is not a thing to leave one match arm away.
+                (false, _) => format!("equivalence FAILED, {}", verdict.describe()),
+            },
         }
     }
 
@@ -1035,6 +1113,23 @@ impl Drop for VerificationEpisode {
 /// application is touched, and the model is not modified — a fingerprint is a
 /// read.
 ///
+/// # The probe's contract: deterministic given fixed state
+///
+/// The method rests entirely on the two calls differing *only* because the
+/// plan differs. A probe carrying dropout, a stochastic layer or a freshly
+/// sampled input breaks that — and it matters precisely because this planner
+/// advertises itself as living inside a training loop, where a stochastic
+/// forward path is the default rather than the exception. Put the model in
+/// evaluation mode, or hold a fixed input and a fixed seed, for the probe's
+/// duration.
+///
+/// Violating it is **detected rather than silently believed**. The dispatch
+/// tally taken around each probe establishes whether the two plans were
+/// observed to execute differently, so an output that changes while the plan
+/// demonstrably did not is reported as a non-deterministic probe rather than
+/// as a plan that changed the answer. That distinction is the difference
+/// between a true statement and a false accusation.
+///
 /// # The order, and why there is no warm-up between the two probes
 ///
 /// The winner is already in force when this is called, so it is probed first
@@ -1066,14 +1161,26 @@ pub fn verify_settled_choice(probe: &mut dyn FnMut() -> OutputFingerprint) -> Ve
     // The lock is deliberately not held across either probe. A probe is free
     // to synchronise, a sync fires the hook, and the hook takes this same
     // non-reentrant lock — holding it here would hang the training loop.
+    //
+    // The dispatch tally around each probe is what stops this being a fourth
+    // control that runs clean while changing nothing. Different partitions
+    // dispatch different numbers of strategies, so an unequal tally is
+    // POSITIVE evidence that the two probes executed different plans. Equal
+    // tallies prove nothing either way, and are reported as exactly that
+    // rather than being quietly folded into a passing verdict.
+    let _ = control::take_execution_tally();
     let under_winner = probe();
+    let dispatches_under_winner = control::take_execution_tally();
+
     apply_reference_plan();
     let under_reference = probe();
+    let dispatches_under_reference = control::take_execution_tally();
 
+    let plans_observed_distinct = dispatches_under_winner != dispatches_under_reference;
     let verdict = under_winner.compare_to(&under_reference, equivalence_rtol());
 
     episode.armed = false;
-    with_planner(|p| p.conclude_verification(winner, verdict)).unwrap_or_else(|| {
+    with_planner(|p| p.conclude_verification(winner, verdict, plans_observed_distinct)).unwrap_or_else(|| {
         // The planner cannot vanish — nothing un-installs it — but the
         // reference plan is in force at this point, so reporting a failure is
         // the honest description of the state the process is actually in.
@@ -1202,7 +1309,10 @@ mod tests {
     #[test]
     fn a_re_settle_reopens_the_equivalence_question() {
         let mut planner = planner_settled_on(1);
-        planner.equivalence = EquivalenceState::Judged(EquivalenceVerdict::BitIdentical);
+        planner.equivalence = EquivalenceState::Judged {
+            verdict: EquivalenceVerdict::BitIdentical,
+            plans_observed_distinct: true,
+        };
         assert!(!planner.needs_verification());
 
         // What a drift-triggered re-selection ends in. The previous verdict
@@ -1222,15 +1332,41 @@ mod tests {
         let mut probe = || fingerprint(&[1.0, 2.0, 3.0, 4.0]);
         let outcome = verify_settled_choice(&mut probe);
 
+        // No real dispatches happen in a unit test, so the tally cannot
+        // observe a plan change — and the reported state says so rather than
+        // claiming a verification the setting could not support.
         assert_eq!(
             outcome,
-            VerificationOutcome::Accepted(EquivalenceVerdict::BitIdentical)
+            VerificationOutcome::Accepted {
+                verdict: EquivalenceVerdict::BitIdentical,
+                plans_observed_distinct: false,
+            }
         );
         assert_eq!(status(), Some(PlannerStatus::Settled));
         let described = describe_choice().unwrap();
         assert!(
-            described.contains("verified") && described.contains("bit-identical"),
-            "got {described}"
+            described.contains("inconclusive") && described.contains("bit-identical"),
+            "an agreement between two unobserved plans must not read as verified: {described}"
+        );
+    }
+
+    #[test]
+    fn an_agreement_between_observably_distinct_plans_reads_as_verified() {
+        let mut planner = planner_settled_on(1);
+        let outcome =
+            planner.conclude_verification(1, EquivalenceVerdict::BitIdentical, true);
+
+        assert_eq!(
+            outcome,
+            VerificationOutcome::Accepted {
+                verdict: EquivalenceVerdict::BitIdentical,
+                plans_observed_distinct: true,
+            }
+        );
+        assert!(
+            planner.describe_choice().contains("equivalence verified"),
+            "got {}",
+            planner.describe_choice()
         );
     }
 
@@ -1257,7 +1393,10 @@ mod tests {
         assert!(
             matches!(
                 outcome,
-                VerificationOutcome::Accepted(EquivalenceVerdict::WithinRounding { .. })
+                VerificationOutcome::Accepted {
+                    verdict: EquivalenceVerdict::WithinRounding { .. },
+                    ..
+                }
             ),
             "got {outcome:?}"
         );
@@ -1283,16 +1422,47 @@ mod tests {
         };
         let outcome = verify_settled_choice(&mut probe);
 
+        // The plans were never observed to execute differently here — a unit
+        // test dispatches nothing — so the honest reading of a changed output
+        // is a non-deterministic probe, NOT a plan that changed the answer.
+        // Accusing the plan would be a causal claim the evidence cannot carry.
+        assert!(
+            matches!(outcome, VerificationOutcome::Failed(_)),
+            "an output change with no observed plan change indicts the probe, got {outcome:?}"
+        );
+        assert_eq!(status(), Some(PlannerStatus::FellBack), "it still falls back");
+        let described = describe_choice().unwrap();
+        assert!(
+            described.contains("not a deterministic function"),
+            "the reason must blame the probe rather than the plan: {described}"
+        );
+        assert!(
+            !described.contains("winner rejected"),
+            "must not assert the plan changed the answer: {described}"
+        );
+    }
+
+    #[test]
+    fn a_flipped_prediction_between_distinct_plans_rejects_the_winner_permanently() {
+        // The same numerical disagreement, but with the two plans OBSERVED to
+        // execute differently. Now the plan is genuinely the thing indicted,
+        // and the hard gate fires: rejection, permanently, never a warning.
+        let mut planner = planner_settled_on(1);
+        let changed = EquivalenceVerdict::Broken(
+            "1 of 2 predictions changed — the plan changed the answer".into(),
+        );
+        let outcome = planner.conclude_verification(1, changed, true);
+
         assert!(
             matches!(outcome, VerificationOutcome::Rejected(_)),
-            "a plan that changes the answer must be rejected, got {outcome:?}"
+            "got {outcome:?}"
         );
         assert_eq!(
-            status(),
-            Some(PlannerStatus::FellBack),
+            planner.status(),
+            PlannerStatus::FellBack,
             "rejection is permanent, not a warning"
         );
-        let described = describe_choice().unwrap();
+        let described = planner.describe_choice();
         assert!(
             described.contains("rejected") && described.contains("predictions changed"),
             "the reason must name what differed: {described}"
@@ -1301,19 +1471,14 @@ mod tests {
 
     #[test]
     fn a_non_finite_output_is_rejected_as_broken() {
-        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        install_for_test(planner_settled_on(1));
-
-        let mut call = 0;
-        let mut probe = || {
-            call += 1;
-            if call == 1 {
-                fingerprint(&[1.0, f32::NAN, 3.0, 4.0])
-            } else {
-                fingerprint(&[1.0, 2.0, 3.0, 4.0])
-            }
-        };
-        let outcome = verify_settled_choice(&mut probe);
+        // A NaN under an observably different plan. Non-finite means broken
+        // rather than merely different, and no tolerance can rescue it.
+        let mut planner = planner_settled_on(1);
+        let outcome = planner.conclude_verification(
+            1,
+            EquivalenceVerdict::Broken("non-finite values present".into()),
+            true,
+        );
 
         assert!(
             matches!(
@@ -1322,7 +1487,7 @@ mod tests {
             ),
             "got {outcome:?}"
         );
-        assert_eq!(status(), Some(PlannerStatus::FellBack));
+        assert_eq!(planner.status(), PlannerStatus::FellBack);
     }
 
     #[test]
@@ -1396,6 +1561,59 @@ mod tests {
             VerificationOutcome::NothingToVerify
         );
         assert_eq!(calls, 0, "mid-selection there is no choice to verify yet");
+    }
+
+    #[test]
+    fn a_second_episode_cannot_open_while_one_is_in_flight() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        install_for_test(planner_settled_on(1));
+
+        // A probe that calls back into verification. Without the guard both
+        // episodes probe across each other's reference-plan switch, so each
+        // fingerprints a plan the other just swapped out, and the first to
+        // finish clears the flag under the second.
+        let inner: std::cell::RefCell<Option<VerificationOutcome>> =
+            std::cell::RefCell::new(None);
+        let mut probe = || {
+            if inner.borrow().is_none() {
+                let mut reentrant = || fingerprint(&[1.0, 2.0, 3.0, 4.0]);
+                let nested = verify_settled_choice(&mut reentrant);
+                *inner.borrow_mut() = Some(nested);
+            }
+            fingerprint(&[1.0, 2.0, 3.0, 4.0])
+        };
+        let outcome = verify_settled_choice(&mut probe);
+
+        assert_eq!(
+            inner.into_inner(),
+            Some(VerificationOutcome::NothingToVerify),
+            "the re-entrant call must decline rather than open a parallel episode"
+        );
+        assert!(matches!(outcome, VerificationOutcome::Accepted { .. }));
+    }
+
+    #[test]
+    fn a_candidate_set_replaced_mid_episode_fails_rather_than_claiming_acceptance() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        install_for_test(planner_settled_on(1));
+
+        // What `install()` landing mid-episode does: the winner index no longer
+        // addresses anything. Re-applying would silently miss, and reporting
+        // `Accepted` would claim a plan was put back in force when it was not —
+        // the one outcome here that would be a lie rather than a failure.
+        let mut probe = || {
+            with_planner(|p| p.candidates.clear());
+            fingerprint(&[1.0, 2.0, 3.0, 4.0])
+        };
+        let outcome = verify_settled_choice(&mut probe);
+
+        assert!(
+            matches!(outcome, VerificationOutcome::Failed(_)),
+            "got {outcome:?}"
+        );
+        assert_eq!(status(), Some(PlannerStatus::FellBack));
+        let (verifying, _) = with_planner(|p| (p.verifying, ())).unwrap();
+        assert!(!verifying);
     }
 
     #[test]

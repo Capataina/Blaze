@@ -25,13 +25,13 @@ crates/blaze-burn/
    │                                    example of supplying a verification probe, and
    │                                    the module doc stating the promise — adaptive
    │                                    mode never breaks a training run
-   └─ drive_selection_on_live_steps.rs  1427 lines. The entire runtime planner: the
+   └─ drive_selection_on_live_steps.rs  1645 lines. The entire runtime planner: the
                                         state machine, the tuning constants and the
                                         measured reason for each, the pilot cull, the
                                         standard-error gate, the greedy rounds, the
                                         equivalence gate, the `install()` that arms
                                         the merge recorder and registers the sync
-                                        hook, and 14 unit tests
+                                        hook, and 18 unit tests
 ```
 
 Two files, and one of them is 94% of the crate. That is a recorded split candidate whose case strengthened considerably on 2026-08-24 — the file nearly doubled — see *Planned work*, and note it is code, so it is a plan and not an edit.
@@ -78,9 +78,13 @@ patch measured free          ██████████  0.00%/0.01% overhea
 hook times execution         ██████████  moved to sync, a524711
 in-process plan switching    ██████████  generation counter, d606c7d
 finds the intermediate       ██████████  5f62693 — the sensitivity gap is closed
-fingerprints its winner      ██████████  DONE 2026-08-24 — the equivalence gate.
-                                         Live run: settled step 506 on the
-                                         intermediate, verdict BIT-IDENTICAL
+fingerprints its winner      ██████████  DONE 2026-08-24 — the equivalence gate,
+                                         with distinctness OBSERVED rather than
+                                         assumed. Live: bit-identical, plans seen
+                                         to execute differently, 4 settles
+confirms candidates differ   ░░░░░░░░░░  NOT DONE, and it is a different gate:
+  BEFORE TIMING them                     selection still times candidates without
+                                         proving they differ. See Planned work 5
 ```
 
 ---
@@ -307,13 +311,19 @@ Three consequences that a reader will otherwise rediscover:
 - **A `verifying` flag makes `on_execution` a complete no-op while a probe runs** — no sample, no drift observation, no state transition. A probe's forward passes are not the application's work, and attributing them would be the planner manufacturing evidence out of its own measurement. `last_fired` is reset afterwards so the next real step is not charged for the pause.
 - **Rejection is permanent and failure is distinct from it.** An unacceptable verdict routes through `fall_back()` like every other failure here; a check that could not complete reports `Failed` rather than `Rejected`, because nothing was proven about the winner's arithmetic and saying otherwise would be a claim the evidence does not carry.
 
-Verified on the live path, attention `b8 s256 d256 d4`, 900 steps: settled at step 506 on the intermediate `[0 1 2 3][4 5 6 7 8]`, verdict **bit-identical** against the framework's own plan — matching what the bench records for this workload. Fourteen unit tests cover the states with no GPU, including a flipped prediction and a NaN each driving the fallback, and the rejection path is proven only at unit level because no real plan measured so far is anything other than equivalent.
+**The fourth consequence is the one an adversarial review had to supply, and it is the one that makes the verdict mean anything.** The first implementation compared two fingerprints and never established that the two probes had run *different plans*. That is this project's signature failure — the stride veto, `max_blocks = 1` and the in-process mask flip each ran clean while changing nothing — and an agreeing comparison of one plan against itself agrees always. A **dispatch tally** is now taken around each probe: different partitions dispatch different numbers of strategies, so an unequal count is positive evidence of difference. It fires positively on the live path.
+
+That also converts a documentation-only mitigation into a detectable condition. If the output changes while the plan was *not* observed to change, the honest reading is a non-deterministic probe — dropout, a stochastic layer, a resampled input, all of which are the default in a training loop — and it is reported as a failed check rather than as `winner rejected — the plan changed the answer`, which would be a false causal claim aimed at the wrong component. The probe's contract (deterministic given fixed state) is now stated on `verify_settled_choice`.
+
+Verified on the live path, attention `b8 s256 d256 d4`, Apple M5: three runs, four settles, every verdict **bit-identical with the plans observed to execute differently**. A 900-step run settled at 506; a 6,000-step run settled at 691, had drift reopen selection at 5691 — exactly the `DriftTracker(5_000)` horizon — re-settled at 5996 and was re-verified automatically, which proves the reset-on-re-settle invariant on hardware rather than only in a unit test. Eighteen unit tests cover the states with no GPU. **The rejection branch has never fired on hardware** and is proven at unit level only, because no real plan measured in this project diverges — which is a good problem to have and still a scope line on the claim.
+
+**The winning cut set varies run to run** — `[0 1 2 3][4 5 6 7 8]`, `[0 1 2 3][4 5][6 7 8]` and `[0][1 2 3 4 5 6 7 8]` across the three runs, all intermediate, all bit-identical. Greedy forward rounds are seeded by whichever single cut wins its round, and on a workload where several cuts are worth a few percent the round order is decided by noise. That is expected rather than alarming, and it is a reason the *bench* remains ground truth for the write-up.
 
 **The residual is a reporting property, not a hole.** The gate is caller-driven, so an application that supplies no probe still gets adaptive selection and `describe_choice()` says *"equivalence unverified — no probe supplied"*. That is deliberate: a check that did not run must not read like one that passed.
 
 **2. Parked anomaly — blaze's settled unfused rate on mlp looks faster than stock's hard-disable.** 85 ms/step marginal against stock's `max_explorations = 0` path at 97.7 ms flat. Possibly the hard-disable path carries config-path overhead the veto route avoids. *Parked, not claimed.* **Reopens when:** alternating runs of the two configurations have been done, the same way every other cross-binary comparison in this project is done. Until then it is an observation, and it is exactly the shape of thing this project has three times found to be an instrument artefact.
 
-**3. RECORDED, NOT EXECUTED — `drive_selection_on_live_steps.rs` is a split candidate, and the case is now much stronger.** The survey flagged it at 757 lines, 1.9× one reading, as structural candidate #3. The equivalence gate took it to **1427 lines** — roughly 3.5× one reading — and added a sixth region plus a test module. The threshold argument no longer needs making; what stops it is still the same thing.
+**3. RECORDED, NOT EXECUTED — `drive_selection_on_live_steps.rs` is a split candidate, and the case is now much stronger.** The survey flagged it at 757 lines, 1.9× one reading, as structural candidate #3. The equivalence gate took it to **1645 lines** — roughly 4.1× one reading — and added a sixth region plus a test module. The threshold argument no longer needs making; what stops it is still the same thing.
 
 **The case that stopped me: it is code.** Documents are restructured by a sweep; code is not, because imports, re-exports and dynamic references are a surface no sweep sees in full. This is recorded at execution granularity so a later session with the compiler available can fire it without re-deriving anything.
 
@@ -376,6 +386,14 @@ crates/blaze-bench, scripts/           grep for `drive_selection_on_live_steps`
 **4. ✓ FIXED 2026-08-24 — the two stale doc comments.** They were recorded here as belonging to whoever next edited the source, and the equivalence gate was that edit.
 - `lib.rs` documented a `candidates` closure parameter that `engage_if_configured()` does not take. Replaced with what actually happens — the plan space is *discovered* from the merges Burn accepts — plus the worked example of supplying a verification probe.
 - The module doc said **four** defects where the record documents **six**. Retitled, and the two missing bullets written out: the sequential-testing check, and exhaustive enumeration leaving the runtime entirely.
+
+**5. RECORDED, NOT EXECUTED — the confirm gate is missing from SELECTION, and it is the same defect class this crate has been bitten by three times.** Surfaced by an adversarial review of the equivalence gate on 2026-08-24. Recorded rather than executed because it changes how selection spends its sampling windows, which is a behavioural change to the measurement path rather than a repair to it.
+
+The *verification* gate now observes distinctness — a dispatch tally around each probe — so its verdict is about two plans rather than possibly one. **Selection does not.** It enumerates candidates from discovered merge boundaries and starts timing them immediately, so two candidates that are secretly the same plan can each consume a full window, and the noise between them can be read as a difference. That is precisely what the stride veto did: five "different" plans with fused-block counts of 262/264/264/264/264, and four wins at ~1.2% that were artefacts.
+
+What stands in for it today is the 3σ settle threshold, which is the weaker instrument — it makes a false difference *unlikely* where an observation would make it *impossible*, and this project has three times found that a control which timed cleanly had changed nothing at all.
+
+None of the pieces is new work. `blaze-core::confirm_plan_changed` owns the doctrine and the `PlanSignature` type, `burn_fusion::blaze_plan_control::take_execution_tally` is the instrument the verification gate already uses, and `recorded_execution_counts` is what the bench's `observe_plan` uses. The work is to record a per-candidate tally on its first applied window, collapse candidates whose signature matches one already seen, and skip their remaining windows — which *saves* selection time rather than costing it, since a duplicate candidate's windows are pure waste today.
 
 ---
 

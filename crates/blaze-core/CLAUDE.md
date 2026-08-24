@@ -124,8 +124,10 @@ Stated plainly because it is a gap between what this crate asserts and what the 
 ```
                         enumerate   confirm   verify   select
 bench (select_best_plan)    ●          ●        ●        ●   every candidate
-runtime (live steps)        ●          ○        ●        ●   the WINNER only
+runtime (live steps)        ●          ◐        ●        ●   the WINNER only
 ```
+
+**The `◐` is the honest mark and it is worth reading precisely.** The runtime confirms distinctness at the *verification gate* — a dispatch tally around each probe, so an unequal count is positive evidence the two plans executed differently — but **not before timing candidates during selection**. So the live path can still time two candidates that are secretly the same plan and read the noise between them as a difference, which is exactly what `confirm_plan_changed` exists to prevent and what the stride veto did. The settle gate's 3σ threshold is what currently stands in for it, and a threshold is a weaker instrument than an observation.
 
 The invariant below — *verification covers every candidate, not just the winner* — is a property of `select_best_plan`, and the two paths satisfy the hard gate at different scopes for a reason worth stating rather than reading as a shortfall.
 

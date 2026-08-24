@@ -155,13 +155,31 @@ pub fn run(architecture: Architecture, config: &WorkloadConfig, steps: usize, de
             "not exercised — the planner never settled on a plan of its own",
         ),
         Some((step, outcome)) => match outcome {
-            VerificationOutcome::Accepted(verdict) => ui::kv(
-                "equivalence",
-                &format!(
-                    "VERIFIED at step {step} — {} against the framework's own plan",
-                    verdict.describe()
-                ),
-            ),
+            VerificationOutcome::Accepted {
+                verdict,
+                plans_observed_distinct,
+            } => {
+                if *plans_observed_distinct {
+                    ui::kv(
+                        "equivalence",
+                        &format!(
+                            "VERIFIED at step {step} — {} against the framework's own \
+                             plan, and the two plans were observed to execute differently",
+                            verdict.describe()
+                        ),
+                    )
+                } else {
+                    // The agreement is real and proves less than it looks: two
+                    // identical plans agree always. This project has produced
+                    // three controls that ran clean while changing nothing, so
+                    // this case is named rather than folded into a pass.
+                    ui::warn(&format!(
+                        "equivalence INCONCLUSIVE at step {step} — {}, but both probes \
+                         dispatched identically, so the plans were never observed to differ",
+                        verdict.describe()
+                    ))
+                }
+            }
             VerificationOutcome::Rejected(verdict) => ui::fail(&format!(
                 "equivalence REJECTED at step {step} — {}. The winner was abandoned \
                  and the framework's plan is back in force.",

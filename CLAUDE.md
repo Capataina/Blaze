@@ -60,13 +60,18 @@ research and design    ██████████  done
 source re-verified     ██████████  done, against pinned SHA
 blaze-bench            ██████████  built, EIGHT workloads, exhaustive plan spaces
 gate experiment (v1)   ██████████  PASSED — intermediate optimum on attention
-the system (v2)        ██████████  blaze-core + blaze-burn + blaze-baseline built and
+the system (v2)        █████████░  blaze-core + blaze-burn + blaze-baseline built and
                                    running; the live path selects, settles, wins, and
                                    since 2026-08-24 PROVES ITS WINNER EQUIVALENT before
-                                   keeping it (task 27). Only the parked mlp anomaly
-                                   remains, and it is an observation rather than a gap.
-                                   The 4/4/4 sweep ran and the GUI is built — both
-                                   moved to their own rows
+                                   keeping it (task 27), with the two plans observed to
+                                   differ rather than assumed to. Three things keep this
+                                   off full: the gate verifies the WINNER where the bench
+                                   verifies every candidate, its rejection branch has
+                                   never fired on hardware, and selection still times
+                                   candidates without first confirming they differ —
+                                   the confirm gate blaze-core enforces for the bench.
+                                   Plus the parked mlp anomaly. The 4/4/4 sweep ran and
+                                   the GUI is built — both moved to their own rows
 the 4/4/4 sweep        ███████░░░  RUN 2026-08-24. Full fusion is over-full at six
                                    members; no-fusion and intermediate still hold one
                                    architecture each. Both reduce-then-broadcast leads
@@ -209,7 +214,7 @@ Every row below was re-confirmed against `vendor/burn-stock` at the pinned SHA, 
 | **An alternative legal plan beats Burn's pick by 21.5%** at batch 1024 × width 512 on the 5-op MLP | reproduced twice (−21.31%, −21.51%) against a 1.3% band; not an autotune artefact |
 | **An INTERMEDIATE partition wins** — result 2026-08-23, promoted to this table 2026-08-24. Was the project's central open question | Attention, `batch 8 × seq 256 × dim 256`, bench: the intermediate at 41.326 ms beats Burn's pick (43.149 ms, −4.22%) **and** the unfused endpoint (44.673 ms, −7.49%), so it is the global optimum rather than one endpoint in disguise. Every winning mask contains cut b4 and no losing mask does, which localises the effect to one **cut id** — note that this is weaker than it read until 2026-08-24, because a cut id was then shown to be a stream position and therefore a *class* of merge decisions rather than one, and attention's position 4 is heterogeneous across segments (`Matmul` 3×, `Add` 3×, `Reshape` 2×, `MaxDim` 1×), so which operation carries the win is **unattributed**; 7–17× signal-to-noise; reproduced (−3.98% ±1.19% discovery, −3.82% ±0.56% confirmation). Bit-identical logits to Burn's pick. Commit `070744d`; the record's gate entry carries the full table |
 | **Plans CAN be switched inside one process** — promoted 2026-08-24, reversing the 2026-08-23 measurement | Fixed by a plan generation counter, not a cache clear: `patches/burn.patch` lines 224–263 (the control) and 690–741 (the parallel `generations: Vec<u64>` and the stale-generation filter in `find`). Measured across four alternating phases, 43.233 / 41.642 / 43.209 / 41.632 ms, −3.66% in-process against −3.82% cross-process, with accepted merges rising 21 → 51 to prove re-exploration. Commit `d606c7d`. `find` short-circuits at generation zero, so an unbumping process behaves exactly as stock |
-| **The plan the RUNTIME path selects is numerically equivalent** — promoted 2026-08-24, closing task 27 | The live planner now gates its winner on an equivalence check before keeping it, the same hard gate the bench applies: predictions compared exactly, summary statistics at 1e-4 relative, non-finite treated as broken. Measured on the live path, attention `b8 s256 d256 d4`, 900 steps: settled at step 506 on the intermediate `[0 1 2 3][4 5 6 7 8]`, and the verdict was **bit-identical** against the framework's own plan — the result the bench records for this workload, now reproduced on the path a user actually runs. The check is caller-driven because the planner lives in a sync hook with no access to the model: the application hands in a probe and `verify_settled_choice` drives it twice, once under each plan. A rejection is permanent rather than a warning. Fourteen unit tests in `blaze-burn` cover the states, a flipped prediction and a NaN each driving the fallback |
+| **The winner the RUNTIME path selects is numerically equivalent — on attention, at one shape** — promoted 2026-08-24, closing task 27. Read the scope line before quoting this | **What the gate does:** the live planner checks its chosen plan against the framework's before keeping it — predictions compared exactly, summary statistics at 1e-4 relative (the same `SelectionBudget` value the bench uses), non-finite treated as broken, rejection permanent rather than a warning. It is caller-driven because the planner lives in a sync hook with no access to the model: the application hands in a probe and `verify_settled_choice` drives it twice, once under each plan. **The distinctness half, which is the part that makes the verdict mean anything:** a dispatch tally is taken around each probe, so an unequal count is *positive evidence* the two probes executed different plans — without it an agreeing comparison would be indistinguishable from comparing a plan against itself, which is the failure this project has already hit three times. **Measured**, Apple M5, Burn `0.22.0-pre.2` @ `2c06be35` + patch, attention `b8 s256 d256 d4`: three live runs, four settles, **every verdict bit-identical with the plans observed to execute differently**. A 900-step run settled at 506; a 6,000-step run settled at 691, had drift reopen selection at 5691 (exactly the 5,000-step horizon), re-settled at 5996 and was re-verified automatically. **Scope, stated because it bounds the claim:** one architecture, one shape, the *winner* only rather than every candidate, and the rejection branch has never fired on hardware because no real plan measured here diverges — it is proven at unit level only. 18 unit tests in `blaze-burn` |
 | **The patch is free when it is not used** — RE-PRICED 2026-08-24 against the patch currently in the tree, superseding the `9ab838d` figure that predated `a524711` and `5f62693` | Adaptive off, the same plan forced in both builds, attention `b8 s256 d256 d4`, driven by `scripts/compare-patch-overhead.sh`. Overhead −0.13% / −0.01% at 10 rounds and −0.14% / +0.01% at 22 rounds — two independent runs agreeing to within **0.02 percentage points**, which is the uncertainty that applies to a difference and is far tighter than either run's own band. **|overhead| ≤ 0.14%**, an order of magnitude under the smallest effect the project claims. Commit `7bd0a18`. Two caveats travel with it: the ±0.3% band did **not** move when rounds were more than doubled, so it is a machine resolution floor rather than a sampling artefact; and the run was taken with a GPU-rendering application present that could not be stopped. Validity check, which the script does not perform — within *each* binary the forced `none` plan sat 3.4% above forced `full`, matching attention's known +3.53% gap, so the configuration genuinely bound |
 
 ### NOT verified — do not treat as fact
@@ -689,13 +694,25 @@ What genuinely remains, in dependency order:
    design property worth remembering — the gate is caller-driven, so an
    application that supplies no probe is TOLD its choice is unverified rather
    than having one implied
-2. RESOLVE THE PARKED MLP ANOMALY — blaze's settled unfused rate on mlp1025
+2. THE CONFIRM GATE IS STILL MISSING FROM SELECTION — surfaced by an adversarial
+   review of the equivalence gate, 2026-08-24, and it is the same defect class
+   this project has hit three times. The VERIFICATION gate now observes that
+   its two probes dispatched differently, so its verdict is about two plans
+   rather than possibly one. SELECTION does not: it still times candidates
+   without first proving they differ, so two secretly-identical candidates can
+   be timed and the noise between them read as a difference. The 3σ threshold
+   is what currently stands in for the observation, and a threshold is the
+   weaker instrument — the stride veto produced four wins at ~1.2% exactly this
+   way. blaze-core already owns confirm_plan_changed and the Burn patch already
+   exports the tally; the work is to observe distinctness per candidate at the
+   first switch and drop duplicates before they consume sampling windows
+3. RESOLVE THE PARKED MLP ANOMALY — blaze's settled unfused rate on mlp1025
    reads ~85 ms/step marginal against stock's max_explorations=0 path at 97.7
    flat. A hard-disable avoiding config-path overhead is the hypothesis. Needs
    ALTERNATING runs before it is anything at all; block-measured, it is a
    thermal curve. Parked deliberately rather than claimed — it currently makes
    Blaze look better than it has earned
-3. THE 4/4/4 ARCHITECTURE SWEEP — RUN 2026-08-24, and it filled ONE column.
+4. THE 4/4/4 ARCHITECTURE SWEEP — RUN 2026-08-24, and it filled ONE column.
    Full fusion now holds six members (chain, cnn, se, gn, dws, mlp@1024).
    No fusion holds one architecture (mlp@1025, clean at 14.1x its band);
    the mlp@2049 row is PROVISIONAL x6 — six runs agree on -4 to -5% and only
@@ -714,7 +731,7 @@ What genuinely remains, in dependency order:
    or A REDUCTION BETWEEN TWO MATMULS that is neither an MLP nor attention.
    Table, provenance and the cut-point finding that explains the
    falsifications: crates/blaze-bench/CLAUDE.md
-4. THE GUI SIMULATOR (blaze-gui, egui) — BUILT AND RUNNING as of 2026-08-24;
+5. THE GUI SIMULATOR (blaze-gui, egui) — BUILT AND RUNNING as of 2026-08-24;
    the design entry in the decision record above is now a record of what was
    decided rather than a plan waiting to be executed. It renders bundled measured rates and never
    runs training, exactly as the pivot specified, and it reads the provenance
@@ -725,7 +742,7 @@ What genuinely remains, in dependency order:
    has yet judged whether the result LOOKS right — the layout instrument can
    prove nothing collides and cannot prove anything is beautiful. The crate's
    own CLAUDE.md owns the page-by-page state and the test count
-5. THE WRITE-UP — the actual deliverable. Gated on nothing but the above
+6. THE WRITE-UP — the actual deliverable. Gated on nothing but the above
    being worth writing about, and it already is
 ```
 
