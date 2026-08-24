@@ -64,6 +64,44 @@ research/
                                                    prediction rather than confirming it, and
                                                    recommending an isolated LayerNorm test
                                                    before the full transformer block
+└─ Fusion Policy Candidates, Wave 4 — Practitioner Regression Reports.md
+                                                   2026-08-24 packet, wave 4 (renamed from an
+                                                   initial "wave 3" that collided with the
+                                                   academic-evaluations packet above, gathered
+                                                   independently the same session). MINES
+                                                   GITHUB ISSUE TRACKERS rather than papers —
+                                                   pytorch/pytorch (inductor), openxla/xla,
+                                                   jax-ml/jax, triton-lang/triton, and our own
+                                                   tracel-ai/burn / tracel-ai/cubecl — for real
+                                                   users reporting fusion made a workload
+                                                   SLOWER, with the actual dev-diagnosis
+                                                   thread quoted, not a search snippet. Central
+                                                   finding: PyTorch #179423/#179494, a
+                                                   maintainer-confirmed, merged-PR regression
+                                                   from over-fusing a QK-RMSNorm transformer
+                                                   block's reduction sites (register spill from
+                                                   an uncapped mixed-order-reduction fusion) —
+                                                   the strongest field evidence in any wave
+                                                   that a real production compiler regressed
+                                                   from over-fusing exactly this op family, and
+                                                   its forward-pass shape (5 reduction sites/
+                                                   block, more than wave 2's plain-LayerNorm
+                                                   candidate) is proposed as a refinement of
+                                                   wave 2's candidate 1. Also finds a THIRD
+                                                   no-fusion-adjacent mechanism distinct from
+                                                   both wave 2 and wave 3's sets — redundant
+                                                   computation from a shared producer
+                                                   duplicated into multiple fused consumers
+                                                   (PyTorch #191469) — and a real-world
+                                                   LayerNorm+GELU regression at an ALIGNED
+                                                   width (PyTorch #119611), which complicates
+                                                   wave 1's width-parity novelty claim rather
+                                                   than confirming it. Burn/CubeCL's own
+                                                   tracker yielded no clean fusion-plan-choice
+                                                   regression, but #4807 independently measures
+                                                   the framework's own per-kernel tax (~6.5µs),
+                                                   corroborating the root CLAUDE.md's selection-
+                                                   cost arithmetic from outside the project
 ```
 
 ## Conventions
