@@ -73,8 +73,11 @@ the GUI simulator      ████████░░  BUILT AND RUNNING — she
                                    flame ported cell-for-cell from the design lab, the
                                    landing page with its fusion-concept animations and
                                    diverging bars, the headline lane with lines that
-                                   wobble inside their measured bands, a headless pilot
-                                   mode and a layout instrument. Zero Burn dependencies.
+                                   wobble inside their measured bands, a shared component
+                                   layer carrying the mock's own vocabulary, and three
+                                   windowless instruments — a headless pilot, a layout
+                                   report and an offscreen PNG capture. Zero Burn
+                                   dependencies.
                                    Four pages remain honest stubs, per-page polish is
                                    ongoing, and whether it LOOKS right is a human
                                    judgement the owner has not yet made. Test counts
@@ -161,8 +164,9 @@ Blaze/
 │  └─ blaze-gui/      The interactive research platform: an arithmetic simulator that
 │                     replays the measured rates as a live race, with ZERO Burn
 │                     dependencies. `cargo run -p blaze-gui --release`. Also runs
-│                     headless (`--headless`, JSON Lines) and reports its own layout
-│                     with no window (`--layout-report`) — see its own CLAUDE.md
+│                     headless (`--headless`, JSON Lines), reports its own layout
+│                     with no window (`--layout-report`) and renders any page to a
+│                     PNG offscreen (`--screenshot`) — see its own CLAUDE.md
 └─ vendor/           GITIGNORED ENTIRELY. Reconstructed by scripts/setup-burn.sh
    ├─ burn-stock/    PRISTINE at the pinned revision. The BASELINE, never edited —
    │                 setup-burn.sh refuses to proceed if it has local modifications
