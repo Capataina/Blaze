@@ -60,7 +60,21 @@ smoke       does this architecture run, and are its outputs numbers? No planner,
 
 `selection` covered four architectures for as long as only four had been measured — an unclassified architecture appearing there would assert a result nobody had taken. The 2026-08-24 classification sweep measured four more, and `known_conclusions()` grew to match: `se`, `gn` and `dws` joined as full-fusion members, each with the shape it was measured at. `gemm` did **not** join, because it has no settled category and the branch's whole contract is that every entry carries a verdict someone can be held to.
 
-**The enlarged `selection` branch has never been run end to end** (`487fa0f`, stated as an explicit unverified). Each of `se`, `gn` and `dws` was measured through `run_one`, which is the same function the branch calls, at exactly the config now recorded — so what is untested is only the branch's own expectation-matching across the enlarged set, not the measurements behind the entries. It was left unrun because the branch's cost is dominated by the pre-existing attention entry rather than by anything the sweep added. Anyone running it should expect a long attention leg and should treat a mismatch on `se`, `gn` or `dws` as a bug in the expectation plumbing before doubting the recorded verdict.
+**The enlarged `selection` branch was run end to end on 2026-08-24 and all seven conclusions reproduced.** It had been carried as an explicit unverified since `487fa0f`: each of `se`, `gn` and `dws` was measured through `run_one`, the same function the branch calls, so what was untested was never the measurements behind the entries — only the branch's own expectation-matching across the enlarged set. That is now tested, `BLAZE_BRANCH=selection ./target/release/blaze-bench`, exit 0:
+
+```
+attention   intermediate   speedup  4.28%   band 1.83%   SNR  2.3×   ✓
+mlp @1025   no fusion      speedup 18.57%   band 1.70%   SNR 10.9×   ✓
+chain       full fusion    framework's plan held                     ✓
+cnn         full fusion    framework's plan held                     ✓
+se          full fusion    framework's plan held                     ✓
+gn          full fusion    framework's plan held                     ✓
+dws         full fusion    framework's plan held, unfused +11.88%    ✓
+```
+
+**Read the two margins against their hand-measured originals rather than in isolation**, because one of them looks weaker than the result it confirms. Attention returns 4.28% where the gate measured 4.22%, which is the same effect to within a twentieth of a percentage point — but at 2.3× signal-to-noise against the gate's 7–17×. Nothing regressed: a classification pass runs a far shorter budget than the gate run did, so it resolves the same effect less sharply. The margin is the number to compare; the SNR is a property of how long the pass was given. MLP's 18.57% against its hand-measured 19% behaves the same way and happens to keep its resolution.
+
+A mismatch on `se`, `gn` or `dws` would still be a bug in the expectation plumbing before it was a wrong hand measurement, since those three were measured *through this branch*. A mismatch on the founding four — attention, mlp, chain, cnn — is the serious case, because it would implicate either the planner or a v1 hand run.
 
 `adaptive` only engages the planner if `burn.toml` carries `planner = "adaptive"` under `[fusion]`; without it the loop still runs, on Burn's own plan, and the binary says so rather than silently reporting a static run as an adaptive one.
 
