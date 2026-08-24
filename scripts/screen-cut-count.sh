@@ -66,8 +66,17 @@ if [ "${1:-}" = "--calibrate" ]; then
   printf '  %-14s %8s %10s   %s\n' arch found expected verdict
   printf '  %s\n' "------------------------------------------------------"
   ok=1
-  # attention is recorded at 5-8 (it varies with depth), mlp at 2, cnn at 0.
-  for pair in "attention:5-8" "mlp:2" "cnn:0"; do
+  # attention is recorded at 5-8 (it varies with depth) and cnn at 0.
+  #
+  # mlp is 5, and the number is worth defending because this folder's own
+  # summary table said 2 until this script disagreed with it. The root
+  # CLAUDE.md's decision record is the primary source and says "8 accepted
+  # merges at 5 distinct boundaries: {2, 7, 9, 11, 12}", which is also what
+  # made the exhaustive 2^5 = 32-partition sweep possible. This screen
+  # reproduces that boundary set exactly, at both width 1024 and width 1025,
+  # so the expectation below is checked against ids rather than against a
+  # remembered count.
+  for pair in "attention:5-8" "mlp:5" "cnn:0"; do
     a="${pair%%:*}"; want="${pair##*:}"
     got=$(count_cuts "$a")
     case "$want" in

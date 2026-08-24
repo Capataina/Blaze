@@ -181,12 +181,37 @@ The classification sweep of 2026-08-24 is the first time this folder's *predicti
 
 ```
 attention              5-8 cut points    the interior optimum lives here
-residual MLP           2 cut points      the alignment cliff lives here
+residual MLP           5 cut points      the alignment cliff lives here
+                                         {2, 7, 9, 11, 12} — CORRECTED 2026-08-24,
+                                         this line read "2" and was wrong
 squeeze-excitation     1 cut point       at depths 2, 4 AND 6 — it does not grow
 group-norm tower       1 cut point
 depthwise-separable    1 cut point
 CNN                    0 cut points      recorded earlier; the original instance
+
+  ── batch 1, measured 2026-08-24 with scripts/screen-cut-count.sh ──
+qk-rmsnorm             4 cut points      {2, 4, 10, 11} — FLAT at every depth
+moe gate               3 cut points      {2, 4, 9}
+layernorm seam         2 cut points      {434, 866} out of 48 seams
+contrastive head       2 cut points      {2, 4}
+aligned norm+gelu      1 cut point       {17} — merge axis nearly inert
 ```
+
+**The single most surprising number in that table is qk-rmsnorm's, and it is worth stating as a finding rather than leaving as a row.** That graph carries five reduction sites per block against attention's one — forty in total at depth eight — and it forms *fewer* merge boundaries than attention does. Measured at matched shapes (`b8 s256 dim256`, both architectures, both depths): attention 7 cuts, qk-rmsnorm 4.
+
+The depth sweep is sharper still, and it was the control that made the comparison readable:
+
+```
+depth       1     2     4     8
+attention   3     6     7     7      grows with repetition, then saturates
+qk          4     4     4     4      flat — the same {2, 4, 10, 11} every time
+```
+
+Attention's plan space grows as blocks are stacked and saturates at seven. qk-rmsnorm's does not grow at all: the identical boundary set appears at depth one and never changes, so every extra block is absorbed into structure the merge machinery has already decided about. **Reduction count and cut count are not the same quantity, and adding reductions can lower the second while raising the first.** Whatever produces attention's rich merge structure, it is not simply "there are reductions here".
+
+That kills the cheapest reading of the wave-2 hypothesis — that more matmul-sandwiched reductions mean a bigger plan space to search — and it does so with a control rather than an argument.
+
+**The MLP row above was wrong until 2026-08-24 and is worth a sentence, because this table is what routes a candidate between the two axes.** It read "2 cut points" while the root `CLAUDE.md`'s decision record — the primary source, and the run that made the exhaustive 32-partition sweep possible — records "8 accepted merges at 5 distinct boundaries: {2, 7, 9, 11, 12}". The error was caught by `../../../../scripts/screen-cut-count.sh --calibrate`, which exists to check a discovery instrument against known graphs and instead caught the known graph being misrecorded. The screen reproduces `{2, 7, 9, 11, 12}` exactly, at width 1024 and 1025 alike, so the correction rests on matching boundary ids rather than on a matching count. Nothing measured moves: 2⁵ = 32 is what was actually swept, so the sweep was always against five boundaries and only this summary line disagreed. The general lesson is the one this folder keeps relearning — a summary of a measurement is not the measurement, and the summary is what later work routes by.
 
 A merge-axis sweep on a one-cut graph compares two plans. It is not a search that came back empty, it is a search with almost nowhere to go — and it will report "the framework's own plan held" in exactly the tone it would use after exhausting a large space. So the reduce-then-broadcast mechanism was never really put to the question on the merge axis: attention's softmax sits between two matmuls and Burn forms separable blocks around it, while SE's global pool sits inside a run of convolutions that Burn fuses into essentially one block regardless.
 
@@ -258,7 +283,22 @@ Consumed by `blaze-bench` (the measurement rig, patched Burn) and by `blaze-base
 
 - **✓ CLASSIFIED — all four 2026-08-24 candidates were measured the same day.** `squeeze_excitation/`, `group_norm/` and `depthwise_separable/` are **full fusion**, the first two confirmed on both axes; `gemm_epilogue/` is **unclassifiable** at both shapes tried. The verdicts and what they cost the packet's predictions are in *what the four candidates actually posed* above; the numbers are in `../../CLAUDE.md`'s classification table.
 - **The two thin columns are still thin, and no candidate in the packet obviously fills them.** *No fusion wins* holds one architecture measured at two odd widths, and *intermediate wins* holds one. What the sweep established is that the packet's reduce-then-broadcast leads are spent: three of them are now measured full-fusion, so a fourth graph built on the same mechanism is predicted to land the same way and is not worth the build. The mechanisms with a demonstrated flip in this repository are **alignment** (the MLP's odd width) and **a reduction between two matmuls** (attention's softmax), and the next candidates should pose one of those in a graph that is not an MLP and not attention — not another convolutional pool-and-scale.
-- **THE WAVE-2 BUILD QUEUE — folded 2026-08-24 from all five research packets (`research/`, waves 1–5), ranked by information per unit cost.** This list supersedes the previous bullet's open-ended "next candidates should pose one of those": the candidates are now chosen. Six measured units, in execution order, each with its packet lineage:
+- **✓ BATCH 1 OF THE QUEUE IS BUILT AND CLASSIFIED — 2026-08-24.** Items 1, 2, 3 and 4 below are struck, and item 6 is untouched. What landed:
+
+  ```
+  item 1  batch-size sweep        ✓ NULL, both arms, and the direction is the finding
+  item 2  layernorm seam          ✓ FULL FUSION  +10.63%  16.1×
+  item 3  qk-rmsnorm block        ◐ PROVISIONAL intermediate  −4.35%  1.3×
+  item 4  aligned norm+gelu       ✓ FULL FUSION  +19.16%  12.8×
+  item 5  shared-trunk fan-out    — not built; moe_gate/ posed the fan-out question instead
+  item 6  threadgroup sweep       — not started
+  ```
+
+  Two candidates outside the queue's numbering were added to the same batch and both earned their place: `contrastive_head/` resolved **no fusion** and `moe_gate/` resolved **INTERMEDIATE at −11.35%**, which is the 4/4/4 matrix's second intermediate architecture and the largest interior margin this project has measured. The numbers are in `../../CLAUDE.md`'s classification table, which owns them.
+
+  **The queue's ordering assumption was right and its prediction was wrong, in the same batch.** Item 2 was placed before item 3 precisely because its answer decides how item 3 reads, and it did: bare norm seams resolve to full fusion, so a LayerNorm-sandwiched graph resolving toward full fusion is now this repository's own result rather than only Apollo's and FusionStitching's. But the queue named item 3 "the intermediate column's best remaining bet", and it is the one candidate in the batch that never resolved, while the unranked MoE gate is the one that landed.
+
+- **The original queue, retained because items 5 and 6 are still live and because the reasoning behind the struck items is what makes batch 2 choosable.** Folded 2026-08-24 from all five research packets (`research/`, waves 1–5), ranked by information per unit cost. Six measured units, in execution order, each with its packet lineage:
 
   1. **Batch-size sweep on already-built workloads** (wave 3, from Korch ASPLOS '24: full fusion won at batch 1 and lost 2.24× at batch 16 on a real model, because codegen quality collapses on large kernels at large shapes). Zero build cost — reuse the existing sweep machinery with batch as the axis on the chain and the residual MLP. Tests a mechanism nothing built so far touches, and any flip found is a new two-column member for free.
   2. **Isolated LayerNorm microbenchmark, seam-instrumented** (wave 3's contradiction test, refined by wave 5). The literature is split: Apollo and FusionStitching both found LayerNorm-sandwiched graphs resolving toward *full* fusion, while Blaze's softmax resolved *interior* — so the matmul-sandwiched-reduction mechanism creates the decision point without fixing its direction. Wave 5 adds a checkable sub-prediction: TVM never classifies the norm ops at all (they default opaque), so check whether Burn even FORMS cuts at the mean/variance/normalise seams before interpreting any timing. This runs before item 3 because it decides how item 3's result gets read.

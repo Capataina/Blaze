@@ -214,7 +214,31 @@ attention      b8 s256 d256 d4            +3.53%  intermediate   −4.22%    0.5
 gemm   small   b1024 w512 d2              +9.62%  none resolved       —   10.25%   0.9×   UNCLASSIFIABLE
 gemm   big     b1024 w2048 d8             +1.95%  [0 1][2]       −5.46%    4.91%   1.1×   PROVISIONAL
 gemm   big r2  same, 6 rounds             −0.25%  [0 1][2]       −7.56%    7.22%   1.0×   PROVISIONAL
+─── batch 1 — the ingredient decomposition, 2026-08-24 ─────────────────────────────────────
+moe            b256 w1024 E4 e4 d4        −0.62%  [0][1 2 3]    −11.35%    2.34%   4.8×   INTERMEDIATE
+moe    r2      same, 6 rounds                  —  [0][1][2 3]    −9.66%   14.99%   0.6×   medians agree, band polluted
+moe    r3      same, 6 rounds                  —  [0][1 2][3]   −11.08%    1.12%   9.9×   INTERMEDIATE reproduced
+qk             b8 s256 dim256 d8 e4       +8.69%  [0][1 2][3][4] −4.35%    3.25%   1.3×   PROVISIONAL intermediate
+qk     r2      same, 3 rounds                  —  [0][1 2 3][4]  −4.24%   29.68%   0.1×   medians agree, band polluted
+contrastive    b1024 w1024 emb768 d6      −3.25%  no fusion      −3.14%    1.68%   1.9×   NONE  worth screen 3.1×
+lnseam         b4096 w4096 d48           +10.63%  full fusion         —    0.66%  16.1×   FULL
+lngelu         b2048 w4096 d10           +19.16%  full fusion         —    1.50%  12.8×   FULL
+─── the batch axis, item 0, mlp arm — Korch's collapse does not reproduce ──────────────────
+mlp    w1024   b256 d8 e4  re-measure     +6.54%  full fusion         —    2.37%   2.8×   agrees with the +5.83% row
+mlp    w1024   b512 d8 e4                +10.98%  full fusion         —    0.86%  12.8×   FULL
+mlp    w1024   b1024 d8 e4               +14.41%  full fusion         —    2.34%   6.2×   FULL
+mlp    w1024   b2048 d8 e4               +20.86%  full fusion         —    5.36%   3.9×   FULL
+─── the batch axis, item 0, chain arm — same null, same direction ──────────────────────────
+chain          b512 w4096 d48         +1197.56%  full fusion         —   60.05%  19.9×   FULL
+chain          b1024 w4096 d48        +2359.92%  full fusion         —    3.62%   652×   FULL
+chain          b2048 w4096 d48        +3733.12%  full fusion         —    0.19%  19765×  FULL
 ```
+
+**Two rows carry a polluted band and are kept rather than dropped, because dropping them would overstate the result.** `moe r2` and `qk r2` show baseline bands of 14.99% and 29.68% against candidate bands under 1% in the same run, which is the signature of one cold outlier in the framework's-pick arm rather than a genuinely noisy workload. Their medians agree with their siblings to within about a point, so they are evidence *for* the effect and *against* its resolution — and a table showing only the runs that resolved would read as three clean wins where the honest count is two.
+
+**The batch-axis block is a null, and its direction is the interesting part.** Korch (ASPLOS '24, §6.4) reports full fusion winning at batch 1 and losing 2.24× at batch 16 on a fusable subgraph, because codegen quality collapses as kernel complexity grows. On mlp@1024 the opposite happens, monotonically: fusion is worth +6.54%, +10.98%, +14.41% and +20.86% across a factor of eight in batch. Whatever TVM does at large shapes, CubeCL's fuser on Metal gets *better* value from fusion as these tensors grow, and no verdict flip is available on this axis for this architecture over this range. The b256 row is a re-measure of an existing cell and reproduces it (+6.54% against the recorded +5.83%, bands 2.37% and 1.05%), which is what licenses reading the other three as a trend rather than as drift.
+
+The chain arm says the same thing far more loudly: +1198%, +2360%, +3733% across the same factor of four, ending at a signal-to-noise ratio of roughly twenty thousand. Both arms were swept because a single architecture could not tell a null apart from a property of that architecture, and both moved the same way. **The honest summary is that the batch axis is not where a verdict flip lives on this backend, and that the mechanism Korch names either does not apply to CubeCL's fuser or does not bite below the shapes reachable on one M5.** The second possibility is the one that would revive this axis, and it needs a machine with more memory rather than more thought.
 
 Two rows are **cited rather than re-measured**, and are marked so: the CNN and attention cells come from the v1 gate work (`070744d` and the root record), which took them under this same protocol at greater length than a classification pass would. Re-running settled cells to refresh a timestamp would spend GPU time to learn nothing.
 
