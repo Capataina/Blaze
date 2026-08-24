@@ -6,7 +6,7 @@ A stranger clones Blaze, runs one command, and watches three training arms race.
 cargo run -p blaze-gui --release
 ```
 
-This crate has **zero Burn dependencies** and must keep them. It depends on `eframe`, `egui`, `serde`, `serde_json`, `egui_kittest` and `image`, and nothing else. The three bundled typefaces are **assets, not dependencies** — `assets/fonts/`, embedded with `include_bytes!`, all SIL Open Font License 1.1 (Space Grotesk v2.0.0, Inter v4.1, JetBrains Mono NL). `cargo tree -p blaze-gui | grep -i burn` returning nothing is a standing check. The last two are the offscreen screenshot instrument's own: `egui_kittest`'s `wgpu` feature builds a `wgpu::Device` with no display handle and no surface (reusing the `wgpu` that `eframe`'s own `wgpu` feature already pulls in), and `image` is what turns its readback into a PNG on disk. Neither adds Burn to the tree, and both are already in the workspace lock via other members, so this cost no new dependency tree.
+This crate has **zero Burn dependencies** and must keep them. It depends on `eframe`, `egui`, `serde`, `serde_json`, `egui_kittest` and `image`, and nothing else. The three bundled typefaces are **assets, not dependencies** — `assets/fonts/`, embedded with `include_bytes!`, all SIL Open Font License 1.1 (Space Grotesk v2.0.0, Inter v4.1, JetBrains Mono NL). `cargo tree -p blaze-gui | grep -i burn` returning nothing is a standing check. The last two *dependencies* — `egui_kittest` and `image` — are the offscreen screenshot instrument's own: `egui_kittest`'s `wgpu` feature builds a `wgpu::Device` with no display handle and no surface (reusing the `wgpu` that `eframe`'s own `wgpu` feature already pulls in), and `image` is what turns its readback into a PNG on disk. Neither adds Burn to the tree, and both are already in the workspace lock via other members, so this cost no new dependency tree.
 
 **`design/gui-mock/blaze-gui-mockup.html` is the design authority.** When this crate's rendered output and the mock disagree, the mock wins — every colour, radius, spacing value and CSS class this crate's `design_tokens.rs` and component layer carry was read directly out of that file's stylesheet, cited by its own CSS rule where it matters. `--screenshot` (below) is how a page redesign checks the two against each other without ever putting a window on screen.
 
@@ -15,6 +15,8 @@ This crate has **zero Burn dependencies** and must keep them. It depends on `efr
 ## Current state, 2026-08-24
 
 Two pages are fully built; four are honest stubs that say what will go in them. The shared component layer (its own section below) landed the same day, after the pages themselves, and every existing bare `ui.button`/`ui.label` call site the mock specifies a real component for has been migrated onto it.
+
+**The mock's own three typefaces landed last, in `d3b9eec`**, closing what this file had recorded as the crate's largest remaining fidelity gap: headings the mock sets in Space Grotesk 700 had been rendering in egui's Ubuntu-**Light**, because egui cannot synthesise a weight it has no face for. That swap moved every text metric in the app at once and called in four hardcoded height reserves that had silently encoded the old font's metrics — see the Traps entry that owns them.
 
 ```
 simulator core        ██████████  done, 30 tests
@@ -26,7 +28,8 @@ layout inspector      ██████████  every page at two window s
                                   and overflow checks structurally cannot see, PLUS a
                                   clip-rect-aware collector and a letter-spaced-run
                                   reconstruction pass (2026-08-24, component layer)
-design tokens         ██████████  done, glyphs verified against the font
+design tokens         ██████████  done: the mock's three families bundled and loaded
+                                  here, glyphs verified against the fallback's cmap
 screenshot instrument ██████████  done: offscreen wgpu, every page, no window ever
                                   opens — the redesign fleet's whole feedback loop
 the flame             ██████████  the v11 corpus engine, 30 tests, equal
@@ -45,7 +48,7 @@ step-time noise       ██████████  done, every line wobbles i
 four stub pages       ██░░░░░░░░  styled placeholders naming their planned contents
 ```
 
-187 tests pass as of the component layer landing (2026-08-24), up from 164 before it: 20 new tests across the four component modules, plus a handful from concurrent work on the layout inspector and the screenshot instrument that landed the same day. This includes six tests that drive synthetic pointer presses through the real widget tree to prove a rail click changes the page and a transport click reaches the lane, and a PNG-capture path (`capture_page_as_png`) with its own tests. `cargo build` at the workspace root succeeds with this crate in it. **This count is a snapshot rather than an invariant** — it has moved several times in one day already and will keep moving; a stale figure here should be re-measured with `cargo test -p blaze-gui` rather than trusted.
+187 tests pass. The count reached 187 at the component layer landing (2026-08-24), up from 164 before it, and **re-measured at 187 after the typeface swap** — `cargo test -p blaze-gui`, 187 passed, 0 failed, exit 0, run fresh against `d3b9eec`: the swap changed metrics rather than assertions, and no test was relaxed to absorb it. The jump from 164 was 20 new tests across the four component modules, plus a handful from concurrent work on the layout inspector and the screenshot instrument that landed the same day. It includes six tests that drive synthetic pointer presses through the real widget tree to prove a rail click changes the page and a transport click reaches the lane, and a PNG-capture path (`capture_page_as_png`) with its own tests. `cargo build` at the workspace root succeeds with this crate in it. **This count is a snapshot rather than an invariant** — it has moved several times in one day already and will keep moving; a stale figure here should be re-measured with `cargo test -p blaze-gui` rather than trusted.
 
 ---
 
@@ -107,7 +110,11 @@ blaze-gui/
    │                               string — spaces and `·` included — so `find()` and
    │                               every check built on it still see the whole phrase
    ├─ design_tokens.rs             every colour, type role and glyph. Pages import
-   │                               from here and never define a colour of their own
+   │                               from here and never define a colour of their own.
+   │                               ALSO the fonts' only loader: `bundled_fonts()` is
+   │                               where the five faces in assets/fonts/ are embedded
+   │                               and registered, with egui's own faces appended last
+   │                               as the fallback tail of each family
    ├─ draw_button.rs               THE COMPONENT LAYER, part 1 of 4. `.btn`/`.btn.primary`/
    │                               `.controls .btn` as one `draw_button(ui, label, kind)`.
    │                               The primary variant tessellates its own rounded rect
@@ -322,7 +329,7 @@ Each of these produced a plausible-looking result rather than an obvious failure
 - **`ui.scope` inherits the surrounding layout.** A scope inside a horizontal row lays its children out *side by side*, so a column built with `scope` puts its clock beside its title instead of beneath it. Use `allocate_ui_with_layout` with `Layout::top_down`.
 - **`Layout::right_to_left` places an item's *left* edge at the rectangle's right edge and grows outward.** Measured directly: a 35pt string in a row ending at x=400 was drawn across 400..435. `place_row_with_left_and_right` right-aligns by choosing the origin instead, which needs the right-hand width to be *measured* rather than guessed.
 - **A wrapping label placed beside another widget has no width to wrap inside** and collapses into a vertical column of single words. Put the bullet character inside the string.
-- **egui's bundled fonts do not contain `★ ✂ ✓ ✗ ⚙`.** They render as empty boxes. The mockup this app is ported from uses all five. `design_tokens::verified_glyphs` and its tests are the guard; every glyph there was checked against the Hack cmap.
+- **egui's bundled fonts do not contain `★ ✂ ✓ ✗ ⚙`.** They render as empty boxes. The mockup this app is ported from uses all five. `design_tokens::verified_glyphs` and its tests are the guard; every glyph there was checked against the Hack cmap. **The 2026-08-24 typeface swap did not invalidate that check, and only because Hack was kept** — the five bundled faces were added *in front of* egui's own rather than replacing them, so the glyph set the app can draw only grew, and a check that passed against Hack still passes. Had Hack been dropped, every one of these verifications would have become unfounded in silence; see the fallback-chain row in Decisions.
 - **A port of a numeric program is a port of its rounding, not only its formulas.** The flame engine matched its reference exactly at frame 30 and differed in 455 of 2128 cells by frame 120, because the crossfade counter was an `f32` accumulating a sixth per update while the reference accumulates in `f64`. The drift moved a transition boundary by a whole frame, and from there the walk was on a different path for good. A second instance of the same class: the frame distance that ranks jump candidates subtracted in `f32` and widened afterwards, which moved the result by one part in ten million and swapped two equally distant candidates. Neither looked wrong on screen. Both were caught only by asserting equality against reference frames, which is why that fixture exists.
 - **epaint panics on drop if a font atlas update was never consumed.** The layout inspector has no renderer, so it clears `textures_delta` explicitly each frame.
 - **Reduced motion must still the decoration, never the content.** Skipping the repaint request entirely under reduced motion froze the race: clocks stopped, the planner never settled, and the app only advanced when the viewer happened to move the mouse. The lane now ticks at 200ms in that mode.
@@ -436,6 +443,8 @@ Each of these produced a plausible-looking result rather than an obvious failure
 - **The candidate strip and the log narration rotate on different schedules.** The plan strip cycles its candidate cut sets every 40 steps (`render_lane_cockpit`), while the log's "trying [2 5]" lines land at evenly spaced points between the pilot's end and the settle step (`simulate_race_from_measured_rates`). Both are honest, neither is wrong, and they do not agree with each other: the strip can be showing one cut set while the log has just announced another. A polish pass should drive the strip from the same event timeline the log uses, so the two always say the same thing.
 - **Reduced motion is honoured but only lightly tested.** The flame holds still, ignition is skipped, the atmosphere stops, and the lane keeps advancing on a 200ms tick, which is asserted. Whether the result feels right to someone who needs that setting is unjudged.
 - **The arm-column title truncates at the narrowest supported window.** At 1080×720 with the rail expanded, "BLAZE · ADAPTIVE" clips to "BLAZE · ADAPTI" against its own badge — visible in `unit3-after/lane-1080x720-railopen.png` in the session scratchpad. `draw_letter_spaced_label_bounded` truncates rather than overlapping, which is the correct failure mode, but truncation mid-word is still a rough edge at the app's absolute floor size. Not fixed here because doing so would mean shrinking the badge, the title's own font, or the column proportions — page composition, out of this pass's scope. The bound is computed once in `render_lane_cockpit::draw_one_column` and is the first thing to revisit.
+- **The lane's two lower charts collapse to almost nothing at 1080×720 with the rail open.** Observed in the typeface swap's own capture pass (`d3b9eec`) and recorded here because it is the one finding from that pass with no other home. It is deliberately logged as **observed rather than attributed**: whether the swap caused it or merely revealed something already true was never established, and the honest reading is that the lane has no vertical slack at its floor size — the same fact the "no spare row" trap records — so any row that grows takes its space from the charts. Do not repeat a cause for this without measuring one. It belongs to the lane's page-redesign pass, alongside the title truncation above, which is visible at the same size.
+
 - **Component-level visual fidelity against the mock was checked in this pass (2026-08-24); page-level composition was not, beyond what was already true.** Buttons, badges, the segmented speed control, the rail's easing and geometry, and letter-spacing were each compared against `design/gui-mock/blaze-gui-mockup.html`'s own CSS values and against rendered captures — see the component layer section above for what changed and why. Whether the *pages themselves* read as beautiful, beyond their components now being faithful, remains a human judgement nobody has made, unchanged from the line above.
 
 ## Place in the whole

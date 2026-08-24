@@ -74,9 +74,12 @@ the GUI simulator      ████████░░  BUILT AND RUNNING — she
                                    landing page with its fusion-concept animations and
                                    diverging bars, the headline lane with lines that
                                    wobble inside their measured bands, a shared component
-                                   layer carrying the mock's own vocabulary, and three
-                                   windowless instruments — a headless pilot, a layout
-                                   report and an offscreen PNG capture. Zero Burn
+                                   layer carrying the mock's own vocabulary, the mock's
+                                   own three typefaces bundled as assets (which closed
+                                   the crate's largest recorded fidelity gap: headings
+                                   the design sets bold had been rendering light), and
+                                   three windowless instruments — a headless pilot, a
+                                   layout report and an offscreen PNG capture. Zero Burn
                                    dependencies.
                                    Four pages remain honest stubs, per-page polish is
                                    ongoing, and whether it LOOKS right is a human

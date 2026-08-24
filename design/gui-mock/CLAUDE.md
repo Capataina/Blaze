@@ -27,6 +27,22 @@ Two things about that command are not obvious and both were found by walking int
 
 The captures themselves are deliberately not committed. They are reproducible from this file in one command, so they are scratch artefacts rather than design sources, and a stale PNG beside a live mock is a second authority waiting to contradict the first. The working method (recorded in `design/CLAUDE.md`) is iterate-in-HTML-first, port-after-approval — this mock is the artefact that workflow produced, and the port's fidelity gap is why per-page redesign agents compare against it screenshot-by-screenshot.
 
+## The type stack this mock authorises, and why the capture can lie about it
+
+The mock declares three families and the weights it is entitled to use, in the stylesheet link on line 8 and the CSS variables just below it:
+
+```
+--disp   Space Grotesk    400 · 500 · 700    headings, clocks, result figures, buttons
+--body   Inter            400 · 500 · 600    prose
+--mono   JetBrains Mono   400 · 500 · 700    every number, log line and axis label
+```
+
+`crates/blaze-gui` bundles those families locally as of 2026-08-24 and its own `CLAUDE.md` owns the port's side of this — which faces, which licence, and the one weight it cannot serve (Inter 600, the mock's `.hero p b`, because the port ships Inter as a variable font instantiated at Regular). What belongs *here* is only what the design specifies; do not restate the bundling detail.
+
+**The mock loads all three from Google Fonts over the network, and carries no `@font-face` of its own.** Its declared fallbacks are `-apple-system` and `Menlo`, so a capture taken with no network — or with the request blocked — renders in San Francisco and Menlo and still looks like a finished, plausible design. Nothing errors and no glyph is missing; it is simply the wrong typeface, which is the same failure shape as every other trap in this folder.
+
+That matters more now than it did before the port bundled the real faces. The side-by-side this file exists to support compares mock against app, and the app's faces are local and always correct — so a mismatch in headings reads as *the app being wrong* when the defective artefact is the reference. Before trusting any side-by-side, check the capture's own headings are geometric Space Grotesk rather than San Francisco; if they are not, the capture is void and no conclusion about the app survives it.
+
 ## The map
 
 ```

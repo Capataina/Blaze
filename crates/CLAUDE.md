@@ -56,6 +56,11 @@ The arrows are the whole architecture, and every one of them is a decision recor
             └────────┬────────┘         (the last two are the offscreen screenshot
                      ▼                   instrument's own — no Burn either way)
             assets/measured_rates.json     a COMMITTED FILE, not a crate
+            assets/fonts/ (~5.7 MB)        FIVE FACES, also committed files. The
+                                           mock's three typefaces are ASSETS rather
+                                           than crates, so "nothing else" above is
+                                           literally true and the directory is
+                                           still the biggest thing in the crate
 
     The gui has no arrow into Burn, into vendor/, or into any Blaze crate. It
     consumes numbers the other crates measured, but it consumes them from a file
