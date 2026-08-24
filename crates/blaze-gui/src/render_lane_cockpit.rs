@@ -403,14 +403,19 @@ fn draw_plan_strip(ui: &mut Ui, state: &LaneCockpitState, arm: Arm, inner: f32) 
 
     let total_gap = gap * (groups.len().saturating_sub(1)) as f32;
     let per_op = ((strip_width - total_gap) / ops as f32).max(2.0);
-    let lit = arm != Arm::StockNone || true;
+    // The no-fusion arm draws its blocks cold. In the mockup every plan block is a
+    // `pb` and only the fused ones carry `pb lit`, so the arm that fuses nothing is
+    // the one that never lights. This read `arm != Arm::StockNone || true`, which is
+    // always true and is a deny-level clippy failure; the dimming survived only
+    // because the branch below repeated the same test. Both now go through this.
+    let lit = arm != Arm::StockNone;
     let mut x = rect.left();
     for (from, to) in &groups {
         let w = per_op * (to - from) as f32;
         let block = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(w, height));
         let (fill, stroke) = if settled && arm == Arm::Blaze {
             (Color32::from_rgba_unmultiplied(0xF6, 0x82, 0x1F, 0x40), Stroke::new(1.0, BLAZE))
-        } else if lit && arm != Arm::StockNone {
+        } else if lit {
             (Color32::from_rgba_unmultiplied(0xF6, 0x82, 0x1F, 0x2E), Stroke::new(1.0, BLAZE))
         } else {
             (PANEL2, Stroke::new(1.0, DIM))
