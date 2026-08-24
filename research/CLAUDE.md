@@ -21,7 +21,7 @@ research/
 │                                                  excitation, group-norm) were built
 │                                                  and MEASURED FULL FUSION the same
 │                                                  day — see wave 2
-└─ Fusion Policy Candidates, Wave 2 — Matmul-Sandwiched Reductions.md
+├─ Fusion Policy Candidates, Wave 2 — Matmul-Sandwiched Reductions.md
                                                    2026-08-24 packet, wave 2: redirected
                                                    from Blaze's own discovered-cut-point
                                                    table after wave 1's falsification.
@@ -36,6 +36,34 @@ research/
                                                    new no-fusion mechanism: threadgroup/
                                                    shared-memory occupancy, distinct from
                                                    register pressure and alignment
+└─ Fusion Policy Candidates, Wave 3 — Academic Partition-Search Evaluations.md
+                                                   2026-08-24 packet, wave 3: reads the
+                                                   EVALUATION SECTIONS of systems that
+                                                   searched over fusion/partition decisions
+                                                   (Korch, Apollo, FusionStitching,
+                                                   DNNFusion, FlashAttention's own IO-
+                                                   complexity analysis; Welder unreachable,
+                                                   Mirage/BOLT only partially verified).
+                                                   Central finding: Korch's Segformer
+                                                   subgraph is a primary-sourced, shape-
+                                                   conditional fusion-strategy flip on a
+                                                   real model (TVM full-fuses at batch 1,
+                                                   loses to a multi-kernel plan by 2.24x at
+                                                   batch 16) — the closest external analogue
+                                                   to Blaze's own thesis found across all
+                                                   three waves, and it names a FIFTH no-
+                                                   fusion mechanism (codegen-complexity
+                                                   collapse) distinct from wave 2's four.
+                                                   Also surfaces a genuine contradiction:
+                                                   Apollo and FusionStitching both measured
+                                                   a LayerNorm-shaped matmul-sandwiched
+                                                   reduction and found FULL fusion optimal,
+                                                   against Blaze's own softmax-shaped
+                                                   reduction finding an INTERIOR cut optimal
+                                                   — tempering wave 2's candidate-1
+                                                   prediction rather than confirming it, and
+                                                   recommending an isolated LayerNorm test
+                                                   before the full transformer block
 ```
 
 ## Conventions
