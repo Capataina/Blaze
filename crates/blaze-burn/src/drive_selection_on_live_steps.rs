@@ -1059,6 +1059,28 @@ pub fn describe_choice() -> Option<String> {
     with_planner(|p| p.describe_choice())
 }
 
+/// How many distinct merge boundaries discovery found, once it has finished.
+///
+/// `None` while still `Discovering` or `Warming`, because the discovery window
+/// runs to the end of warming and a count read before then is a count of the
+/// part of the graph that happened to have executed — the exact mistake that
+/// once had the planner enumerate boundaries `{2,3}` of eight and race a
+/// two-candidate space the winner was never in.
+///
+/// It exists because the size of the plan space is the first thing anyone asks
+/// about a new workload, and the only alternatives were reading it out of
+/// `describe_choice`'s rendered cluster string or turning on `BLAZE_LOG_MERGES`
+/// — which writes to stdout from inside the region a caller is timing, and this
+/// project has measured what that costs: a median moving 0.4886 to 0.6828 ms
+/// and a noise band going from 8.5% to 22.5%.
+pub fn discovered_boundary_count() -> Option<usize> {
+    with_planner(|p| match p.status() {
+        PlannerStatus::Discovering | PlannerStatus::Warming => None,
+        _ => Some(p.discovered_merges.len()),
+    })
+    .flatten()
+}
+
 /// Whether the planner has settled on a plan of its own that no probe has yet
 /// judged.
 ///

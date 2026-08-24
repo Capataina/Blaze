@@ -105,7 +105,7 @@ blaze_burn::engage_if_configured();   // once, at startup
 
 `engage_if_configured()` returns whether it engaged, and is safe and cheap to call unconditionally — without `planner = "adaptive"` it is a no-op (`lib.rs:55-60`). The config path is `config().fusion().planner.is_adaptive()`, backed by `PlannerMode::Adaptive` in `vendor/burn-blaze/crates/burn-std/src/config/fusion.rs:78-83`. Burn's config is a process-global singleton, so this is read once and never changes within a process.
 
-**Inspection, for a caller that wants to log what happened:** `blaze_burn::drive_selection_on_live_steps::status()` returns the current `PlannerStatus`, and `describe_choice()` returns a one-line human string — `"chose … [0 1 2 3][4 5 6 7 8] · equivalence verified, bit-identical"`, `"kept the framework's plan — nothing beat it past the noise band"`, or `"fell back to the framework's plan — <reason>"`.
+**Inspection, for a caller that wants to log what happened:** `blaze_burn::drive_selection_on_live_steps::status()` returns the current `PlannerStatus`, `discovered_boundary_count()` returns how many distinct merge boundaries discovery found (`None` until it has finished, because a count read during `Discovering` or `Warming` is a count of whatever happened to have executed — the exact mistake that once had the planner enumerate boundaries `{2,3}` of eight), and `describe_choice()` returns a one-line human string — `"chose … [0 1 2 3][4 5 6 7 8] · equivalence verified, bit-identical"`, `"kept the framework's plan — nothing beat it past the noise band"`, or `"fell back to the framework's plan — <reason>"`.
 
 **Verification is one optional call, and it is the difference between "faster" and "faster and correct".** Poll after each synchronisation and hand in a probe when it fires:
 
@@ -381,7 +381,9 @@ crates/blaze-bench, scripts/           grep for `drive_selection_on_live_steps`
                                        callers before assuming there are none
 ```
 
-`install()` is `pub(crate)` and `status()` / `describe_choice()` are `pub`, so the module path is part of the public surface — a rename without a re-export is a breaking change to any caller.
+`install()` is `pub(crate)` and `status()` / `describe_choice()` / `discovered_boundary_count()` are `pub`, so the module path is part of the public surface — a rename without a re-export is a breaking change to any caller.
+
+**Why `discovered_boundary_count()` exists rather than a caller reading the number some other way.** The plan space's size is the first thing anyone asks about a new workload, and the two alternatives were both bad. Parsing it out of `describe_choice()`'s rendered cluster string couples a caller to a presentation format. Turning on `BLAZE_LOG_MERGES` writes to stdout from inside the region the caller is timing, and this project has measured what that costs: a median moving 0.4886 to 0.6828 ms and a noise band going from 8.5% to 22.5%. An accessor behind the same mutex as `status()` costs a relaxed read.
 
 **4. ✓ FIXED 2026-08-24 — the two stale doc comments.** They were recorded here as belonging to whoever next edited the source, and the equivalence gate was that edit.
 - `lib.rs` documented a `candidates` closure parameter that `engage_if_configured()` does not take. Replaced with what actually happens — the plan space is *discovered* from the merges Burn accepts — plus the worked example of supplying a verification probe.
