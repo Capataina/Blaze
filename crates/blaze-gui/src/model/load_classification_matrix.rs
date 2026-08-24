@@ -153,9 +153,17 @@ impl MatrixRow {
     /// verdict, a provisional row has not cleared the bar, and an unclassifiable shape
     /// resolved nothing at all.
     pub fn counts(&self) -> bool {
-        self.instrument() == Instrument::Search
-            && !self.provisional
-            && self.verdict != Verdict::Unclassifiable
+        // A forced-plan screen answers the no-fusion question DIRECTLY: "does the
+        // unfused endpoint beat the framework's pick" needs no plan enumeration, so a
+        // width-sweep row with a none verdict at real SNR is category evidence, and
+        // excluding it is what made this page disagree with the campaign's own tally
+        // (it counted attention's no-fusion widths; the old rule here could not). The
+        // full and intermediate categories still require a genuine plan search: a
+        // screen cannot see an interior optimum, and "full" from a screen only means
+        // "beats unfused", not "beats every partition".
+        let instrument_qualifies = self.instrument() == Instrument::Search
+            || self.verdict == Verdict::None;
+        instrument_qualifies && !self.provisional && self.verdict != Verdict::Unclassifiable
     }
 
     /// The honesty labels this row carries, in the order the page prints them.
@@ -332,9 +340,11 @@ mod tests {
     fn the_embedded_snapshot_parses_and_is_stamped() {
         let matrix = ClassificationMatrix::load_embedded();
         assert!(!matrix.rows.is_empty(), "the snapshot carries no rows");
-        assert_eq!(matrix.provenance.snapshot_commit, "5c88444");
+        assert_eq!(matrix.provenance.snapshot_commit, "7eb46ea");
         assert_eq!(matrix.provenance.kind, "dated snapshot");
-        assert_eq!(matrix.category_target, 5);
+        // Three per category: the owner closed the campaign at that bar on
+        // 2026-08-24, superseding the earlier five-per-category ambition.
+        assert_eq!(matrix.category_target, 3);
         assert_eq!(matrix.instruments.len(), 2);
     }
 
@@ -354,7 +364,8 @@ mod tests {
                 row.shape
             );
             assert!(
-                ["primary", "batch_1", "batch_axis", "width"].contains(&row.group.as_str()),
+                ["primary", "batch_1", "batch_2", "batch_axis", "width", "occupancy"]
+                    .contains(&row.group.as_str()),
                 "{} at {} is in unknown group {}",
                 row.architecture,
                 row.shape,
@@ -363,18 +374,25 @@ mod tests {
         }
     }
 
-    /// The one rule the whole page's honesty rests on.
+    /// The one rule the whole page's honesty rests on: nothing provisional or
+    /// unresolved ever counts, and a screen row counts ONLY toward the no-fusion
+    /// category, where a forced-plan screen measures the question directly.
     #[test]
     fn no_provisional_screen_or_unresolved_row_ever_counts() {
         let matrix = ClassificationMatrix::load_embedded();
         for row in &matrix.rows {
-            if row.provisional
-                || row.instrument() == Instrument::Screen
-                || row.verdict == Verdict::Unclassifiable
-            {
+            if row.provisional || row.verdict == Verdict::Unclassifiable {
                 assert!(
                     !row.counts(),
                     "{} at {} would have been counted",
+                    row.architecture,
+                    row.shape
+                );
+            }
+            if row.instrument() == Instrument::Screen && row.verdict != Verdict::None {
+                assert!(
+                    !row.counts(),
+                    "{} at {}: a screen row may only ever count as no-fusion evidence",
                     row.architecture,
                     row.shape
                 );
@@ -394,22 +412,24 @@ mod tests {
         };
 
         // Eight architectures settled as full fusion: chain, cnn, se, gn, dws, mlp,
-        // lnseam, lngelu. Over the target of five, and that imbalance is the recorded
-        // story rather than a defect.
+        // lnseam, lngelu. Well over the closed campaign's three-per-category bar,
+        // and that imbalance is the recorded story rather than a defect.
         assert_eq!(by(Verdict::Full).settled.len(), 8);
         assert!(by(Verdict::Full).met());
 
-        // Two intermediate: attention and the mixture of experts. The category the
-        // whole sweep was launched to fill, and it is still the emptiest.
-        assert_eq!(by(Verdict::Intermediate).settled.len(), 2);
-        assert!(!by(Verdict::Intermediate).met());
-        // The QK block and the large GEMM are provisional intermediates, counted
-        // nowhere and shown separately.
-        assert_eq!(by(Verdict::Intermediate).provisional.len(), 2);
+        // Three intermediate: attention, the mixture of experts, and the QK block —
+        // which batch 2 resolved at 17.4x after diagnosing batch 1's polluted bands
+        // as machine contention. The category the sweep was launched to fill, filled.
+        assert_eq!(by(Verdict::Intermediate).settled.len(), 3);
+        assert!(by(Verdict::Intermediate).met());
+        // The large GEMM stays the one provisional intermediate, counted nowhere.
+        assert_eq!(by(Verdict::Intermediate).provisional.len(), 1);
 
-        // Two no-fusion: the residual MLP and the contrastive head.
-        assert_eq!(by(Verdict::None).settled.len(), 2);
-        assert!(!by(Verdict::None).met());
+        // Three no-fusion: the residual MLP, the contrastive head, and attention at
+        // its off-256 dims — the last counted through the width screen, which
+        // measures unfused-versus-framework directly.
+        assert_eq!(by(Verdict::None).settled.len(), 3);
+        assert!(by(Verdict::None).met());
     }
 
     /// The residual MLP is a member of two categories at once, and that is the point

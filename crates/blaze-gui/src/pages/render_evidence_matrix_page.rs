@@ -12,8 +12,10 @@
 //! A category count that included provisional cells would read as a finished sweep. So a
 //! provisional row is drawn hatched, badged, and excluded from every count, with the
 //! provisional total printed beside the settled one rather than folded into it. The
-//! result is that the intermediate category, the one the whole sweep was launched to
-//! fill, still shows two members against a target of five. That imbalance is the recorded
+//! campaign closed on 2026-08-24 with all three categories past their bar of three
+//! distinct architectures, the intermediate column filled last (attention, the
+//! mixture of experts, then the QK block once its polluted bands were traced to
+//! machine contention). The full-fusion column's overflow to eight is the recorded
 //! story rather than a defect in the page.
 //!
 //! The two instruments behind these rows are not interchangeable: a classification row
@@ -191,10 +193,10 @@ fn draw_category_standing(ui: &mut Ui, matrix: &ClassificationMatrix, width: f32
     section_heading(
         ui,
         width,
-        "WHERE THE SWEEP STANDS",
-        "Five architectures per category is the target. Distinct architectures are counted, once per category \
-         they settle in, so the two that flip category along a shape axis are counted in both. A provisional \
-         cell is shown beside the count and never inside it.",
+        "WHERE THE SWEEP ENDED",
+        "The campaign closed on 2026-08-24 with every category past its bar of three distinct architectures. \
+         Architectures are counted once per category they settle in, so the two that flip category along a \
+         shape axis are counted in both. A provisional cell is shown beside the count and never inside it.",
     );
     ui.add_space(16.0);
 
@@ -248,9 +250,9 @@ fn category_card(ui: &mut Ui, width: f32, count: &CategoryCount) {
         ui.add_space(6.0);
         ui.label(
             egui::RichText::new(if count.met() {
-                "target reached"
+                "bar met, campaign closed"
             } else {
-                "still short of the target"
+                "closed short of the bar"
             })
             .font(mono(9.5))
             .color(if count.met() { colour } else { DIM }),
