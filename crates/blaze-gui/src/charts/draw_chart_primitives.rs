@@ -34,16 +34,25 @@ pub fn draw_hover_readout(
 
     let font = mono(9.5);
     let row_height = painter.fonts_mut(|f| f.row_height(&font));
-    let widest = rows
+    // Measured galleys, not character counts. The old byte-count estimate had two
+    // faults at once: a non-ASCII character inflated it (len() counts bytes), and —
+    // the one that showed — it reserved nothing for the swatch indent the rows are
+    // actually drawn at, so every panel was structurally 12pt narrower than its own
+    // text and the row ends seeped past the border (owner screenshot, 2026-08-24).
+    let text_width = |text: &str| {
+        painter
+            .layout_no_wrap(text.to_string(), font.clone(), TEXT)
+            .size()
+            .x
+    };
+    let widest_row = rows
         .iter()
-        .map(|(_, text)| text.len())
-        .chain(std::iter::once(header.len()))
-        .max()
-        .unwrap_or(0);
-    // Monospace, so a character count is a faithful width estimate and no galley has to
-    // be laid out twice.
-    let char_width = painter.fonts_mut(|f| f.glyph_width(&font, '0'));
-    let panel_width = widest as f32 * char_width + 18.0;
+        .map(|(_, text)| text_width(text))
+        .fold(0.0f32, f32::max);
+    let header_width = text_width(header);
+    // Header starts at +9; rows start at +21 after their swatch; both end 9pt short
+    // of the right edge.
+    let panel_width = (widest_row + 30.0).max(header_width + 18.0);
     let panel_height = row_height * (rows.len() + 1) as f32 + 10.0;
 
     let left = if x + 10.0 + panel_width <= plot.right() {

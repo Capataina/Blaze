@@ -162,7 +162,12 @@ pub fn draw(ui: &mut Ui, width: f32, rows: &[DivergingRow], scale: BarScale) {
             // wider than the annotation it replaces, and without the backdrop it
             // painted straight across the bar (owner-reported overlap). The chip
             // makes the reveal read as a surface on top rather than a collision.
-            let galley = painter.layout_no_wrap(row.detail.clone(), mono(10.5), TEXT);
+            // The reveal is single-line by contract; a multi-line detail is collapsed
+            // rather than trusted, because a two-line galley centred on an 18pt row
+            // overflows it in both directions (measured: the matrix spread passed the
+            // full multi-line provenance here and every hovered row read as broken).
+            let detail = row.detail.replace('\n', " · ");
+            let galley = painter.layout_no_wrap(detail.clone(), mono(10.5), TEXT);
             let pad = egui::vec2(6.0, 3.0);
             let backdrop = egui::Rect::from_min_max(
                 Pos2::new(
@@ -179,7 +184,7 @@ pub fn draw(ui: &mut Ui, width: f32, rows: &[DivergingRow], scale: BarScale) {
             painter.text(
                 Pos2::new(rect.right() - pad.x, rect.center().y),
                 Align2::RIGHT_CENTER,
-                &row.detail,
+                &detail,
                 mono(10.5),
                 fade(TEXT, reveal),
             );

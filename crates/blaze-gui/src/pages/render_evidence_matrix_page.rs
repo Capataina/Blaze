@@ -36,8 +36,8 @@
 //! cell presented as settled.
 
 use crate::theme::design_tokens::{
-    BLAZE, CARD_RADIUS, DIM, FLAME_1, FLAME_3, GLYPH_SEP, HAIRLINE_BRIGHT, MUTED, PANEL2,
-    STOCK_A, TEXT, body, card, display, display_medium, mono, mono_bold,
+    BLAZE, CARD_RADIUS, DIM, FLAME_1, FLAME_3, GLYPH_SEP, GROUND, HAIRLINE_BRIGHT, MUTED,
+    PANEL2, STOCK_A, TEXT, body, card, display, display_medium, mono, mono_bold,
 };
 use crate::components::draw_badge::{BadgeTone, draw_badge};
 use crate::charts::draw_diverging_bars::{self, BarScale, DivergingRow};
@@ -182,6 +182,46 @@ fn draw_provenance_strip(ui: &mut Ui, matrix: &ClassificationMatrix, width: f32)
     });
 }
 
+/// An in-place hover panel for painter-drawn rows, replacing the stock tooltip.
+///
+/// The stock tooltip anchored itself directly onto the row it describes, with a fill
+/// one shade off the page, no border and a black-on-black shadow — so the row's own
+/// bar vanished underneath an effectively invisible window and the reveal text read
+/// as the row breaking rather than as a tooltip appearing (owner screenshot,
+/// 2026-08-24). This draws on the tooltip layer, on an opaque GROUND panel with real
+/// chrome, above the row it describes (below when the window edge is too close), so
+/// the row itself always stays visible.
+fn hover_provenance_panel(ui: &Ui, response: &egui::Response, text: &str) {
+    if !response.hovered() {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let painter = egui::Painter::new(
+        ctx.clone(),
+        egui::LayerId::new(egui::Order::Tooltip, response.id.with("provenance-panel")),
+        ctx.viewport_rect(),
+    );
+    let galley = painter.layout(text.to_string(), body(12.5), TEXT, 380.0);
+    let pad = Vec2::new(12.0, 9.0);
+    let size = galley.size() + pad * 2.0;
+    let row = response.rect;
+    let screen = ctx.viewport_rect();
+    let mut pos = egui::pos2(row.left(), row.top() - size.y - 8.0);
+    if pos.y < screen.top() + 4.0 {
+        pos.y = row.bottom() + 8.0;
+    }
+    pos.x = pos.x.clamp(screen.left() + 4.0, (screen.right() - size.x - 4.0).max(screen.left() + 4.0));
+    let panel = Rect::from_min_size(pos, size);
+    painter.rect(
+        panel,
+        CornerRadius::same(6),
+        GROUND,
+        Stroke::new(1.0, HAIRLINE_BRIGHT),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(panel.min + pad, galley, TEXT);
+}
+
 fn chip(ui: &mut Ui, text: &str, hover: &str, tone: BadgeTone) {
     draw_badge(ui, text, tone).on_hover_text(
         egui::RichText::new(hover).font(body(12.5)).color(TEXT),
@@ -308,15 +348,15 @@ fn draw_meter(ui: &mut Ui, width: f32, count: &CategoryCount, colour: Color32) {
             painter.rect_filled(rect, radius, PANEL2);
         }
     }
-    response.on_hover_text(
-        egui::RichText::new(format!(
+    hover_provenance_panel(
+        ui,
+        &response,
+        &format!(
             "{} settled, {} provisional, against a target of {}.",
             count.settled.len(),
             count.provisional.len(),
             count.target
-        ))
-        .font(body(12.5))
-        .color(TEXT),
+        ),
     );
 }
 
@@ -343,7 +383,12 @@ fn draw_spread(ui: &mut Ui, matrix: &ClassificationMatrix, width: f32) {
                 percent: row.fusion_worth_pct.unwrap_or_default(),
                 annotation: spread_annotation(row),
                 emphasis: row.verdict == Verdict::Intermediate && !row.provisional,
-                detail: provenance_text(row),
+                // COMPACT, single line. This used to be the full multi-line
+                // provenance_text, and the reveal renders in-row on one line — the
+                // two-line galley overflowed the 18pt row in both directions and
+                // read as the row breaking (owner screenshot, 2026-08-24). The full
+                // provenance stays one section down, on the per-cell cards.
+                detail: spread_detail(row),
             })
             .collect();
         draw_diverging_bars::draw(ui, inner, &bars, BarScale::SignedLogarithmic);
@@ -513,9 +558,25 @@ fn cell_card(ui: &mut Ui, width: f32, row: &MatrixRow, colour: Color32) {
     if row.provisional {
         hatch(ui.painter(), rect, HAIRLINE_BRIGHT);
     }
-    response
-        .response
-        .on_hover_text(egui::RichText::new(provenance_text(row)).font(body(12.5)).color(TEXT));
+    hover_provenance_panel(ui, &response.response, &provenance_text(row));
+}
+
+/// The spread row's hover reveal: the key figures on ONE line, because the reveal
+/// draws inside an 18pt row. The full story is [`provenance_text`], on the cards.
+fn spread_detail(row: &MatrixRow) -> String {
+    let mut parts = Vec::new();
+    if let Some(worth) = row.fusion_worth_pct {
+        parts.push(format!("worth {}", signed(worth)));
+    }
+    if let Some(margin) = row.margin_pct {
+        parts.push(format!("margin {}", signed(margin)));
+    }
+    match (row.band_pct, &row.snr_label) {
+        (Some(band), Some(snr)) => parts.push(format!("band {band:.2}% at {snr}")),
+        (Some(band), None) => parts.push(format!("band {band:.2}%")),
+        _ => {}
+    }
+    parts.join(&format!(" {GLYPH_SEP} "))
 }
 
 /// Everything the reader would otherwise have to open the bench folder to learn.
@@ -712,17 +773,17 @@ fn draw_flip_axis(ui: &mut Ui, width: f32, flipper: &Flipper) {
         FLAME_1,
     );
 
-    response.on_hover_text(
-        egui::RichText::new(format!(
+    hover_provenance_panel(
+        ui,
+        &response,
+        &format!(
             "{} wants fusion at {} and does not at {}. The flip happens between {} and {}.",
             flipper.label,
             flipper.full_shapes.join(", "),
             flipper.none_shapes.join(", "),
             flipper.flip_between[0],
             flipper.flip_between[1],
-        ))
-        .font(body(12.5))
-        .color(TEXT),
+        ),
     );
 }
 
@@ -863,11 +924,7 @@ fn batch_rung(ui: &mut Ui, width: f32, row: &MatrixRow, widest: f64) {
         mono(10.5),
         TEXT,
     );
-    response.on_hover_text(
-        egui::RichText::new(provenance_text(row))
-            .font(body(12.5))
-            .color(TEXT),
-    );
+    hover_provenance_panel(ui, &response, &provenance_text(row));
 }
 
 // ── the unresolved ───────────────────────────────────────────────────────────────
@@ -908,11 +965,7 @@ fn draw_unresolved(ui: &mut Ui, matrix: &ClassificationMatrix, width: f32) {
                     draw_badge(ui, snr, BadgeTone::Neutral);
                 }
             });
-            response.response.on_hover_text(
-                egui::RichText::new(provenance_text(row))
-                    .font(body(12.5))
-                    .color(TEXT),
-            );
+            hover_provenance_panel(ui, &response.response, &provenance_text(row));
             ui.add_space(4.0);
             wrapped(ui, inner, &row.note, body(12.0), MUTED);
         }

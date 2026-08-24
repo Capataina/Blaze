@@ -520,7 +520,25 @@ pub fn install(ctx: &egui::Context) {
         v.widgets.active.bg_stroke = Stroke::new(1.0, BLAZE);
         v.widgets.active.corner_radius = CornerRadius::same(8);
         v.selection.bg_fill = Color32::from_rgba_unmultiplied(0xF6, 0x82, 0x1F, 0x59);
+        // Tooltip and popup chrome. Without these, an `on_hover_text` window drew
+        // PANEL-on-PANEL with no border and no shadow — indistinguishable from the
+        // page underneath, so a matrix row's tooltip read as the row being broken
+        // (label overprinted, bar "vanished" behind an invisible window) rather than
+        // as a tooltip appearing over it. Owner screenshot, 2026-08-24.
+        v.window_stroke = Stroke::new(1.0, HAIRLINE_BRIGHT);
+        v.window_corner_radius = CornerRadius::same(6);
+        let shadow = egui::epaint::Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(150),
+        };
+        v.window_shadow = shadow;
+        v.popup_shadow = shadow;
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        // The stock scrollbar at its default width reads as a foreign control on a
+        // page whose every other element is bespoke; thinner, it recedes to a hint.
+        style.spacing.scroll.bar_width = 7.0;
     });
 }
 

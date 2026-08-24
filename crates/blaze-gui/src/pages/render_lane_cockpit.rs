@@ -229,10 +229,14 @@ fn apportion_chart_heights(budget: f32, row_height: f32) -> ChartHeights {
 
     if budget >= all_three {
         let surplus = budget - all_three;
+        // 58/20/22, shifted from 52/22/26 on the owner's round-three feedback: the
+        // cumulative chart is where three lines within a second of each other have
+        // to separate, and at the old split they sat "practically overlapping".
+        // (62/16 was tried first and starved the latency strip into a sliver.)
         ChartHeights {
-            main: min_main + surplus * 0.52,
-            latency: Some(min_latency + surplus * 0.22),
-            advantage: Some(min_advantage + surplus * 0.26),
+            main: min_main + surplus * 0.58,
+            latency: Some(min_latency + surplus * 0.20),
+            advantage: Some(min_advantage + surplus * 0.22),
         }
     } else if budget >= two {
         let surplus = budget - two;
@@ -343,6 +347,11 @@ pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
                     draw_arm_columns(ui, state, content_width, log_height, reduced_motion);
                     ui.add_space(10.0);
                     let header_and_columns = ui.min_rect().height();
+                    // NOT floored higher than this: a taller floor was tried on the
+                    // owner's "cumulative is too short" note and it pushed the
+                    // transport row below the fold at 1440x920 — half-cut buttons on
+                    // the default view is worse than tighter charts. The real fix
+                    // was the apportionment weights, which now favour the race.
                     let remaining = (content_height - header_and_columns - 10.0).max(180.0);
                     draw_charts_and_controls(ui, state, content_width, remaining);
                 });
@@ -1248,7 +1257,10 @@ fn draw_controls(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f32) 
     let row_height = draw_button::button_height(ui, ButtonKind::Compact).max(24.0);
     place_row(
         ui,
-        content_width,
+        // 12pt short of the content edge: the page scrolls, and the right-pinned
+        // readout otherwise sits underneath the scrollbar (owner screenshot,
+        // 2026-08-24). The buttons anchor left, so only the readout moves.
+        content_width - 12.0,
         row_height,
         readout_width,
         |ui: &mut Ui| {

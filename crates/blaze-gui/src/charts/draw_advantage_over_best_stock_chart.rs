@@ -13,11 +13,11 @@
 //! event the main chart marks with a diamond, which is the point: one number, two
 //! views, and the viewer can tie them together.
 
-use crate::theme::design_tokens::{BLAZE, DIM, FLAME_1, HAIRLINE_BRIGHT, MUTED, STOCK_A, mono};
+use crate::theme::design_tokens::{BLAZE, DIM, FLAME_1, GROUND, HAIRLINE_BRIGHT, MUTED, STOCK_A, mono};
 use crate::charts::draw_chart_primitives::{dashed_polyline, draw_hover_readout, map_range, nice_tick_step};
 use crate::components::draw_letter_spaced_label::{draw_letter_spaced_text, em_spacing};
 use crate::model::simulate_race_from_measured_rates::RaceModel;
-use egui::{Align2, Painter, Pos2, Rect, Stroke};
+use egui::{Align2, Painter, Pos2, Rect, Stroke, Vec2};
 
 pub fn draw(
     painter: &Painter,
@@ -106,20 +106,10 @@ pub fn draw(
             );
         }
     }
-    painter.text(
-        Pos2::new(plot.right() - 2.0, plot.top() + 1.0),
-        Align2::RIGHT_TOP,
-        "ahead, seconds saved",
-        mono(9.0),
-        BLAZE.gamma_multiply(0.8),
-    );
-    painter.text(
-        Pos2::new(plot.right() - 2.0, plot.bottom() - 1.0),
-        Align2::RIGHT_BOTTOM,
-        "behind, fee not yet repaid",
-        mono(9.0),
-        STOCK_A.gamma_multiply(0.8),
-    );
+    // The corner captions are painted AFTER the lines, at the end of this function:
+    // painted here they sat underneath the dashed projection, which struck
+    // "ahead, seconds saved" through at any horizon where the forecast climbs into
+    // the top-right corner (owner screenshot, 2026-08-24).
 
     // The live half plots the difference of the two *drawn* walks, so it inherits
     // both arms' wobble and is the noisiest line in the app: two independent bands
@@ -165,6 +155,27 @@ pub fn draw(
     {
         let x = to_x(n);
         crate::charts::draw_cumulative_race_chart::draw_diamond(painter, Pos2::new(x, zero_y), 4.0, FLAME_1);
+    }
+
+    // Corner captions last, on a GROUND chip, so no line can strike them through.
+    for (pos, anchor, text, colour) in [
+        (
+            Pos2::new(plot.right() - 2.0, plot.top() + 1.0),
+            Align2::RIGHT_TOP,
+            "ahead, seconds saved",
+            BLAZE.gamma_multiply(0.8),
+        ),
+        (
+            Pos2::new(plot.right() - 2.0, plot.bottom() - 1.0),
+            Align2::RIGHT_BOTTOM,
+            "behind, fee not yet repaid",
+            STOCK_A.gamma_multiply(0.8),
+        ),
+    ] {
+        let galley = painter.layout_no_wrap(text.to_string(), mono(9.0), colour);
+        let rect = anchor.anchor_size(pos, galley.size());
+        painter.rect_filled(rect.expand2(Vec2::new(4.0, 1.0)), 2.0, GROUND);
+        painter.galley(rect.min, galley, colour);
     }
 
     // What Blaze is worth at the hovered step, exact, and said in words as well as a
