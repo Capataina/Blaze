@@ -449,14 +449,40 @@ Consumed by `blaze-bench` (the measurement rig, patched Burn) and by `blaze-base
 
   **Two things batch 2 got wrong and corrected in-session, recorded because both are cheap to repeat.** The first draft attributed `b6`, `b7` and `b9` from single occurrences — the exact reasoning it had just disqualified — and an independent review caught it; the counts are 1/6, 1/5 and 1/6 against b2's 54–81%. And the gate exclusion was first argued from "the gate's cost does not move with E", which is false: the gate `Linear` is `width → experts`. The conclusion survives on the gate's constant, negligible FLOP *share*, which is the stronger argument and was one grep away.
 
-- **BATCH 3 — PROPOSED, NOT BUILT. Four candidates, chosen to finish batch 2's attribution before widening.** Deposited 2026-08-24. The column now holds three members (attention, moe, qk), so the target of five needs two more — but two of these four are attribution units rather than new architectures, deliberately, because an unattributed fourth member would repeat batch 1's position with a bigger number.
+- **⛔ THE EVIDENCE-MATRIX CAMPAIGN IS CLOSED — owner decision, 2026-08-24, at 9 full / 6 none / 3 intermediate.** Three-plus members per category is declared sufficient; the intermediate column's three *distinct architectures* — `attention`, `moe_gate`, `qk_rmsnorm` — are the result the campaign existed to produce. The stated reason is that cost has outrun value, and the instruction was to wrap gracefully rather than thoroughly.
 
-  0. **The depth control, re-run on a quiet machine.** Config-only, no build, roughly ten minutes: `BLAZE_DEPTH` ∈ {2,4,8} at fixed `BLAZE_EXPERTS=4`. This finishes batch 2's own attribution and is first for that reason. The load-bearing comparison is `E=2,d=4` against `E=4,d=2` — nearly equal Linear counts (20 against 18), sibling count doubled, margins −6.87% and −10.60%. **Prediction:** margin flat in depth, which would leave fan-out as the mechanism; if it rises with depth like it rises with E, the mechanism is "more Linear epilogues" and batch 2's headline needs rewriting.
-  1. **Attribute attention's b4+b5.** Untimed op-stream dump first, at the v1 gate shape, which costs one short smoke run. This project's founding intermediate result is the one member of the column whose cut is *not* attributed, and batch 2 showed its position 4 is heterogeneous (`Matmul` 3×, `Add` 3×, `Reshape` 2×, `MaxDim` 1×) so no single op carries it. **Prediction:** it is not b2's seam, so the column has two mechanisms rather than one — which is a more interesting result than unification and should be reported as such.
-  2. **Bias-free MoE — the falsification test.** `LinearConfig::with_bias(false)` plus a knob; a tiny build, not config-only, since no bias knob exists today. If b2 really is the bias-add seam then removing the biases should **delete b2 from the cut set entirely** and take the interior win with it. **Prediction:** cut set drops to `{4,9}` and moe reverts to full fusion. A clean kill here would be worth more than any new member, and a *survival* would mean b2 is not what batch 2 says it is.
-  3. **Shared-trunk classified, then swept on heads.** Already built; needs only a quiet machine. It is the gate-free fan-out discriminator, its cut set contains b2, and — better than moe for this purpose — its boundary ids are **invariant across both heads and depth**, so a head sweep moves the margin without moving the search space, which the expert sweep could not claim. **Prediction:** intermediate win at b2, margin rising with `BLAZE_HEADS`. That would make it the column's fourth member and confirm fan-out without a gate anywhere in the graph.
+  **The tally's counting basis, stated so nobody re-derives a different number and thinks the record is wrong.** 9/6/3 counts measured *(architecture, shape)* cells, not families: nine full (`chain`, `cnn`, `se`, `gn`, `dws`, `mlp@1024`, `mlp@1032`, `lnseam`, `lngelu`), six none (`mlp@1025`, `mlp@2049`, `contrastive`, `attention@257`, `attention@258`, `attention@384`), three intermediate (`attention@256`, `moe`, `qk`). Counted as *families* the same evidence reads 8 / 2 / 3, because `mlp` and `attention` each carry verdicts at more than one shape. Both numbers are correct about different things; the block near the top of this file counts families.
 
-  What is deliberately **not** in batch 3: another reduce-then-broadcast graph (three are measured full-fusion and a fourth is predicted to land the same way), and any new architecture beyond item 3 — the reserve list's long-skip/DenseNet distance sweep and the auxiliary-head two-reduction candidate stay in reserve until the attribution units land, because they would add members faster than the campaign can explain them.
+  **Everything below this line is DORMANT, not queued.** No future session should read the open items as a mandate to resume. They are recorded because knowing what was left half-done is worth more than pretending the campaign ended tidy — not because anybody is expected to pick them up. Reviving any of them needs a fresh owner decision, not a spare afternoon.
+
+- **BATCH 3 WAS DESIGNED AND IS WITHDRAWN — never built, and not to be built.** It was deposited earlier on 2026-08-24 (commit `416479e`) as a live queue of four candidates, hours before the campaign closed. It is kept only as the record of where the evidence was pointing when work stopped, and every item is **cancelled**: the depth-control re-run, attributing attention's `b4+b5`, the bias-free MoE falsification test, and classifying `shared_trunk` on a head sweep. The reasoning behind each is preserved in `416479e`'s body for anyone who ever reopens the question. Nothing in it is outstanding work.
+
+  **The four cancelled items, one line each, kept only as a record of the shape of the unfinished edge:** the depth-control re-run, attributing attention's `b4+b5`, the bias-free MoE falsification test, and classifying `shared_trunk` on a head sweep.
+
+- **DORMANT OPEN ITEMS — three measurements were left half-done when the campaign closed. Each carries one line on what would settle it, and none is queued.**
+
+  ```
+  what is open                    what it would take to settle          why it is fine
+  ────────────────────────────────────────────────────────────────────────────────────────
+  the depth control at E=4        the same config-only run on a quiet   the gate exclusion,
+  resolved 1 of 3 cells. d=8      machine, ~10 min. The load-bearing    which is what the
+  came back at a 21.71% band      pair is E=2,d=4 against E=4,d=2       sweep was FOR, does
+  and a 10-round retry at         (20 Linears vs 18, sibling count      not depend on it. Only
+  39.46% under load average 16.9  doubled, -6.87% against -10.60%)      fan-out-vs-Linear-count
+                                                                        does, and that is a
+                                                                        refinement, not a result
+  the occupancy sweep resolved    the same five widths on a quiet       it is NOT a null. No
+  1 of 5 cells (lnseam, reduction machine; the instrument is sound      verdict flip was found,
+  width against on-chip capacity) — its anchor reproduced the           and none was excluded
+                                  recorded +10.63% at +11.98%           either. Nothing rests
+                                                                        on it
+  shared_trunk was built and      one classification run, ~5 min on     the mechanism it would
+  never timed. 6 cut points       a quiet machine. It is already        have tested is already
+  {2,5,6,7,9,14}, includes b2,    built, registered and smoke-passed    supported by the moe
+  smoke-finite, no verdict        — nothing needs writing               expert sweep at 7.9-9.6x
+  ```
+
+  **One further gap is a limit on what was concluded rather than an unfinished run, and it is the honest asterisk on the whole intermediate column:** `attention`'s winning cut `b4+b5` is **unattributed**. Batch 2 attributed `b2` — the Linear bias-add epilogue seam — for `moe` and `qk`, but attention's position 4 is heterogeneous across segments (`Matmul` 3×, `Add` 3×, `Reshape` 2×, `MaxDim` 1×), so no operation can be named as the carrier. The column therefore holds three members by *measurement* and two by *explanation*. That is the accurate description of the campaign's result and it is what the record says.
 
 - **The original queue, retained because item 6 is still live and because the reasoning behind the struck items is what makes batches 2 and 3 choosable.** Folded 2026-08-24 from all five research packets (`research/`, waves 1–5), ranked by information per unit cost. Six measured units, in execution order, each with its packet lineage:
 

@@ -210,6 +210,10 @@ All five branches run. Branch 3 is the rig-local validation that matters: drivin
 
 ## The classification table — every architecture, every measured shape
 
+> **⛔ CLOSED by owner decision, 2026-08-24, at 9 full / 6 none / 3 intermediate.** The evidence-matrix campaign is finished: three-plus members per category is declared sufficient, and no further hunting, building or batch design is wanted. The tally counts measured *(architecture, shape)* cells; counted as families the same evidence reads 8 / 2 / 3, because `mlp` and `attention` each carry verdicts at more than one shape.
+>
+> **This table is now a record, not a work queue.** Rows marked `UNMEASURED`, `PROVISIONAL` or `MARGINAL` are closed in that state deliberately and are **not** outstanding tasks. `networks/CLAUDE.md`'s planned-work section lists the three half-done measurements as dormant items with what would settle each; reviving any of them needs a fresh owner decision. Nothing in this file should be read as licensing another run.
+
 Taken 2026-08-24 in one sweep, so the cells are comparable with each other rather than assembled from sessions months apart.
 
 **Provenance, common to every row.** Apple M5, macOS 26.5.2, rustc 1.96.0. Burn `0.22.0-pre.2` @ `2c06be35` + `patches/burn.patch`. `CUBECL_AUTOTUNE_LEVEL` unset (default bucketing). Instrument `BLAZE_BRANCH=single` — blaze-core's protocol in-process: cut points discovered by instrumenting a real run, the confirm gate proving each candidate genuinely differs before anything is timed, an equivalence fingerprint on every candidate, then 3 interleaved rounds with warm-up and sample counts derived per workload from a pilot. Band is **half the p5–p95 spread**, never min/max. *Fusion worth* is the unfused endpoint against Burn's own pick, so a positive number means refusing to fuse costs that much.
