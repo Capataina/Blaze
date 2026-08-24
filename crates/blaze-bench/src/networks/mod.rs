@@ -15,6 +15,12 @@
 //!   group_norm/           live normalisation statistics — two chained reductions
 //!   gemm_epilogue/        matmul-dominated, fusion has almost nothing to work with
 //!   depthwise_separable/  two memory-bound conv stages, nothing compute-bound
+//!   layernorm_seam/       bare norm seams — the reduction with the matmul removed
+//!   qk_rmsnorm/           the sandwich held fixed, the reduction count raised
+//!   contrastive_head/     a matmul-sandwiched softmax that is not attention
+//!   moe_gate/             a gating softmax fanning out into expert chains
+//!   aligned_norm_gelu/    aligned width, norm then GELU — a falsification test
+//!   shared_trunk/         the same fan-out with the gate DELETED
 //! ```
 //!
 //! **Three of those four were classified on 2026-08-24, and two of the three
@@ -28,11 +34,29 @@
 //! The pattern behind the two falsifications is a fact about the framework:
 //! Burn does not offer a merge decision at a reduce-then-broadcast boundary in
 //! a convolutional graph. Attention discovers 5–8 cut points and the residual
-//! MLP 2, while squeeze-excitation, the group-norm tower and depthwise-
-//! separable each discover 1 and the CNN 0. A merge-axis sweep on a one-cut
-//! graph compares two plans; it is not a search that came back empty, it is a
-//! search with nowhere to go. Both were therefore re-run on the
-//! ops-per-kernel axis before either verdict was taken.
+//! MLP 5, at `{2, 7, 9, 11, 12}`, while squeeze-excitation, the group-norm
+//! tower and depthwise-separable each discover 1 and the CNN 0. A merge-axis
+//! sweep on a one-cut graph compares two plans; it is not a search that came
+//! back empty, it is a search with nowhere to go. Both were therefore re-run
+//! on the ops-per-kernel axis before either verdict was taken.
+//!
+//! (The MLP's count read 2 here until 2026-08-24. The root `CLAUDE.md`'s
+//! decision record is the primary source and has always said five distinct
+//! boundaries — which is also what made its exhaustive 2⁵ = 32-partition sweep
+//! possible — and `scripts/screen-cut-count.sh` reproduces that id set exactly.
+//! Nothing measured moved; this summary of it was simply wrong, which is the
+//! failure this folder keeps relearning, since a summary is what later work
+//! routes by.)
+//!
+//! **The batch-1 five and `shared_trunk/` decompose attention's win into
+//! ingredients.** Each isolates one thing the founding set confounds: the
+//! reduction without its matmuls, the sandwich with more reductions, the
+//! sandwich outside attention, a fan-out topology nothing else poses, and an
+//! aligned-width falsification test. `shared_trunk/` is the newest and is the
+//! only one built as a **control** rather than as a candidate — it is
+//! `moe_gate/` with the gating softmax removed, so that the MoE's −11.35%
+//! interior win can be attributed to the gate or to the fan-out. None of the
+//! six is classified.
 //!
 //! `networks/CLAUDE.md` owns that argument in full; the root `CLAUDE.md`'s
 //! classification table owns every number behind these verdicts.
@@ -62,6 +86,7 @@ pub mod layernorm_seam;
 pub mod mlp;
 pub mod moe_gate;
 pub mod qk_rmsnorm;
+pub mod shared_trunk;
 pub mod squeeze_excitation;
 
 pub use aligned_norm_gelu::AlignedNormGeluShape;
@@ -76,6 +101,7 @@ pub use layernorm_seam::LayerNormSeamShape;
 pub use mlp::ResidualStackShape;
 pub use moe_gate::MoeGateShape;
 pub use qk_rmsnorm::QkRmsNormBlockShape;
+pub use shared_trunk::SharedTrunkShape;
 pub use squeeze_excitation::SqueezeExcitationShape;
 
 /// Which architecture a run is exercising.
@@ -104,6 +130,11 @@ pub enum Architecture {
     ContrastiveHead,
     MoeGate,
     AlignedNormGelu,
+    /// Batch 2's discriminator, added 2026-08-24. Not an ingredient like the
+    /// five above — a CONTROL. It is `MoeGate` with the gating softmax and the
+    /// weighted join removed, so the MoE's interior win can be attributed to
+    /// the gate or to the fan-out topology it confounds with.
+    SharedTrunk,
 }
 
 impl Architecture {
@@ -122,6 +153,7 @@ impl Architecture {
             "contrastive" | "contrastive_head" => Some(Architecture::ContrastiveHead),
             "moe" | "moe_gate" => Some(Architecture::MoeGate),
             "lngelu" | "aligned_norm_gelu" => Some(Architecture::AlignedNormGelu),
+            "trunk" | "shared_trunk" => Some(Architecture::SharedTrunk),
             _ => None,
         }
     }
@@ -132,7 +164,7 @@ impl Architecture {
     /// checks the planner against conclusions v1 measured by hand, and only
     /// four architectures have been measured. An unclassified architecture
     /// appearing there would assert a result nobody has taken.
-    pub fn all() -> [Architecture; 13] {
+    pub fn all() -> [Architecture; 14] {
         [
             Architecture::ResidualStack,
             Architecture::ElementwiseChain,
@@ -147,6 +179,7 @@ impl Architecture {
             Architecture::ContrastiveHead,
             Architecture::MoeGate,
             Architecture::AlignedNormGelu,
+            Architecture::SharedTrunk,
         ]
     }
 
@@ -165,6 +198,7 @@ impl Architecture {
             Architecture::ContrastiveHead => "contrastive",
             Architecture::MoeGate => "moe",
             Architecture::AlignedNormGelu => "lngelu",
+            Architecture::SharedTrunk => "trunk",
         }
     }
 
@@ -184,6 +218,7 @@ impl Architecture {
             Architecture::ContrastiveHead => "matmul-softmax-matmul outside attention",
             Architecture::MoeGate => "gating softmax feeding a fan-out of experts",
             Architecture::AlignedNormGelu => "aligned width, norm then GELU, no residual",
+            Architecture::SharedTrunk => "one reduction fanning out to UNGATED sibling heads",
         }
     }
 }

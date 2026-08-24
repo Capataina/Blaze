@@ -14,7 +14,7 @@ use crate::networks::{
     AlignedNormGeluShape, Architecture, AttentionBlockShape, ContrastiveHeadShape,
     ConvolutionalNetworkShape, DepthwiseSeparableShape, ElementwiseChainShape, GemmEpilogueShape,
     GroupNormTowerShape, LayerNormSeamShape, MoeGateShape, QkRmsNormBlockShape, ResidualStackShape,
-    SqueezeExcitationShape,
+    SharedTrunkShape, SqueezeExcitationShape,
 };
 use crate::run_workload_through_burn::BenchWorkload;
 use burn::prelude::*;
@@ -46,6 +46,16 @@ pub struct WorkloadConfig {
     pub embed: usize,
     /// Expert branches in the MoE gate's dense mixture.
     pub experts: usize,
+    /// Consumer chains hanging off the shared trunk's fan-out.
+    ///
+    /// Held separate from `experts` rather than reusing it, even though both
+    /// count sibling branches. The two families are a controlled pair — the
+    /// shared trunk is the MoE with its gate removed — so a sweep that varies
+    /// one fan-out width has to be able to hold the other fixed, and a run's
+    /// `describe()` has to name which knob produced the shape it measured.
+    /// One shared field would make an `E8` sweep and an `H8` sweep
+    /// indistinguishable in every provenance line downstream.
+    pub heads: usize,
 }
 
 impl Default for WorkloadConfig {
@@ -61,6 +71,7 @@ impl Default for WorkloadConfig {
             groups: 8,
             embed: 768,
             experts: 4,
+            heads: 2,
         }
     }
 }
@@ -92,6 +103,7 @@ pub fn build(
         Architecture::ContrastiveHead => Box::new(ContrastiveHeadWorkload::new(config, device)),
         Architecture::MoeGate => Box::new(MoeGateWorkload::new(config, device)),
         Architecture::AlignedNormGelu => Box::new(AlignedNormGeluWorkload::new(config, device)),
+        Architecture::SharedTrunk => Box::new(SharedTrunkWorkload::new(config, device)),
     }
 }
 
@@ -714,5 +726,57 @@ impl BenchWorkload for DepthwiseSeparableWorkload {
     }
     fn describe(&self) -> String {
         format!("depthwise-separable · {}", self.shape.describe())
+    }
+}
+
+// ============================================================ batch 2, 2026-08-24
+//
+// --------------------------------------------------------------- shared trunk
+//
+// Config mapped STRAIGHT THROUGH with no clamp, matching the batch-1 five and
+// for the same reason recorded above them: these are 2-D families, so the
+// oversizing hazard the 4-D adapters clamp against does not exist here, and
+// the mirror hazard — a bare run at `WorkloadConfig::default()` being
+// UNDERSIZED — cannot be fixed by a floor without breaking the sweeps whose
+// whole job is to vary these fields. Shape the classification runs explicitly.
+
+struct SharedTrunkWorkload {
+    stack: crate::networks::shared_trunk::SharedTrunkStack,
+    input: Tensor<2>,
+    shape: SharedTrunkShape,
+    sink: Option<Tensor<2>>,
+}
+
+impl SharedTrunkWorkload {
+    fn new(config: &WorkloadConfig, device: &Device) -> Self {
+        let shape = SharedTrunkShape {
+            batch: config.batch,
+            width: config.width,
+            heads: config.heads,
+            expansion: config.expansion,
+            depth: config.depth,
+        };
+        let stack = shape.init(device);
+        let input = Tensor::<2>::random([shape.batch, shape.width], Distribution::Default, device);
+        Self {
+            stack,
+            input,
+            shape,
+            sink: None,
+        }
+    }
+}
+
+impl BenchWorkload for SharedTrunkWorkload {
+    fn forward(&mut self) {
+        self.sink = Some(self.stack.forward(self.input.clone()));
+    }
+    fn snapshot(&mut self) -> (Vec<f32>, usize) {
+        let out = self.stack.forward(self.input.clone());
+        let width = self.shape.width;
+        (out.into_data().iter::<f32>().collect(), width)
+    }
+    fn describe(&self) -> String {
+        format!("shared trunk · {}", self.shape.describe())
     }
 }

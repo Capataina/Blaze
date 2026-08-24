@@ -318,6 +318,29 @@ fn main() {
                 }
             })
         }
+        Architecture::SharedTrunk => {
+            // `heads` is read here rather than taken from a shared config
+            // because this crate sits outside the workspace and has no
+            // WorkloadConfig — same pattern as MoeGate's `experts` above, and
+            // the default MUST match the bench's (`SharedTrunkShape::default`,
+            // 2). A default that drifts between the two arms does not present
+            // as an error, it presents as a patch-overhead figure.
+            let shape = networks::SharedTrunkShape {
+                batch,
+                width,
+                heads: env_usize("BLAZE_HEADS", 2),
+                expansion,
+                depth,
+            };
+            let stack = shape.init(&device);
+            let input = Tensor::<2>::random([batch, width], Distribution::Default, &device);
+            let mut sink = None;
+            Box::new(move || {
+                for _ in 0..PASSES_PER_ITERATION {
+                    sink = Some(stack.forward(input.clone()));
+                }
+            })
+        }
         Architecture::AlignedNormGelu => {
             let shape = networks::AlignedNormGeluShape {
                 batch,

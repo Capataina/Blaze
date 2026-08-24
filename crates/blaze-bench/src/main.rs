@@ -49,6 +49,7 @@ fn config_from_env() -> WorkloadConfig {
         groups: env_usize("BLAZE_GROUPS", d.groups),
         embed: env_usize("BLAZE_EMBED", d.embed),
         experts: env_usize("BLAZE_EXPERTS", d.experts),
+        heads: env_usize("BLAZE_HEADS", d.heads),
     }
 }
 

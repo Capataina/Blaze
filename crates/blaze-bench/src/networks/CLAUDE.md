@@ -81,6 +81,15 @@ networks/
 │                                             five-op MLP this project started
 │                                             with, at the shape that produced
 │                                             the reproduced 21.5% unfused win
+├─ shared_trunk/    BUILT, NOT YET CLASSIFIED — batch 2's DISCRIMINATOR, and the
+│  │                first family here built as a control rather than a candidate.
+│  │                `moe_gate/` with the gating softmax and the weighted join
+│  │                deleted: one reduction trunk, N ungated sibling heads, a
+│  │                plain sum. Exposes SIX cut points, twice moe's three
+│  ├─ mod.rs                                  family doc + re-exports
+│  └─ define_shared_trunk_block.rs            LayerNorm → heads ×(Linear, Gelu,
+│                                             Linear) → unweighted sum +
+│                                             residual, ×depth. `BLAZE_HEADS`
 └─ depthwise_separable/  CLASSIFIED FULL FUSION — two memory-bound conv stages,
    │                     nothing compute-bound between them. The one candidate
    │                     that landed exactly where the packet predicted
@@ -92,11 +101,13 @@ networks/
 
 **The last four were built as candidates on 2026-08-24 and classified the same day.** `squeeze_excitation/` and `group_norm/` came from the research packet's two strongest *intermediate wins* leads; `gemm_epilogue/` and `depthwise_separable/` from its top *no fusion wins* and *full fusion wins* leads. Three now carry a measured category and one does not, and the split between those two groups is the interesting part rather than a bookkeeping detail — see *what the four candidates actually posed* below. The numbers behind every verdict live in `../../CLAUDE.md`'s classification table, which owns them.
 
+**This map is missing the batch-1 five** — `layernorm_seam/`, `qk_rmsnorm/`, `contrastive_head/`, `moe_gate/` and `aligned_norm_gelu/` all exist as folders and as `Architecture` variants, and none of them was added here when they landed in `685e0c5`. `shared_trunk/` above is drawn correctly; the other five are recorded as a gap rather than swept in, because this file is shared state in a live session and the change that noticed it was scoped to one family. Whoever next edits this map owns the five. `mod.rs`'s own module doc now lists all fourteen and is the accurate inventory until then.
+
 **`define_multi_layer_perceptron.rs` no longer exists.** It was renamed to `mlp/define_residual_feedforward_stack.rs` when the flat file list became one subfolder per family; anything still pointing at the old name is stale.
 
 ## Current state — 2026-08-24
 
-**Eight architectures exist; seven are classified.** The four originals each carry a measured fusion category. Of the four added on 2026-08-24, three were classified the same day — `squeeze_excitation/`, `group_norm/` and `depthwise_separable/` all land in **full fusion** — and `gemm_epilogue/` remains unclassifiable at both shapes tried, for a reason that is itself a result rather than an absence of one.
+**Fourteen architectures exist; seven are classified.** The count was "eight" until 2026-08-24 — batch 1 added five and batch 2's `shared_trunk/` a sixth, none of which changed the classified total, since none has been measured. The four originals each carry a measured fusion category. Of the four added on 2026-08-24, three were classified the same day — `squeeze_excitation/`, `group_norm/` and `depthwise_separable/` all land in **full fusion** — and `gemm_epilogue/` remains unclassifiable at both shapes tried, for a reason that is itself a result rather than an absence of one.
 
 The classification sweep is what turned candidates into members, and it moved the 4/4/4 matrix unevenly:
 
@@ -195,6 +206,11 @@ moe gate               3 cut points      {2, 4, 9}
 layernorm seam         2 cut points      {434, 866} out of 48 seams
 contrastive head       2 cut points      {2, 4}
 aligned norm+gelu      1 cut point       {17} — merge axis nearly inert
+
+  ── batch 2, measured 2026-08-24 with the same screen ──
+shared trunk           6 cut points      {2, 5, 6, 7, 9, 14} — TWICE moe's, and
+                                         FLAT at every depth 1/2/4/8 and every
+                                         head count 2/4/8. b2 is present
 ```
 
 **The single most surprising number in that table is qk-rmsnorm's, and it is worth stating as a finding rather than leaving as a row.** That graph carries five reduction sites per block against attention's one — forty in total at depth eight — and it forms *fewer* merge boundaries than attention does. Measured at matched shapes (`b8 s256 dim256`, both architectures, both depths): attention 7 cuts, qk-rmsnorm 4.
@@ -243,6 +259,55 @@ This is a *better* claim than the parity one, not a retreat: it is mechanistical
 
 So the write-up carries two claims and must not merge them: **alignment governs the residual MLP**, well supported in both directions; and **attention is at least as shape-sensitive by a mechanism not yet identified**. The second is the more striking measurement and the more dangerous to over-claim. Both together are the argument for measuring on the device rather than predicting from the shape, which is the project's thesis and survives the correction intact — arguably better served by a mechanism nobody can predict than by a tidy parity law.
 
+## Batch 2's discriminator: `shared_trunk/` is a control, not a candidate
+
+**Built 2026-08-24. Not classified — no timing has been run on it at all.**
+
+Every other family here was added because someone hoped it would win something. This one was added because of what its answer *separates*, and it is the first family in the folder built as a control.
+
+`moe_gate/` measured an intermediate partition at −11.35%, the largest interior margin this project holds. Its own doc comment is honest that it poses **two** ingredients at once: a matmul-sandwiched gating softmax, and a fan-out of sibling chains sharing one producer. From the MoE block alone those cannot be told apart. `shared_trunk/` is that block with the gate deleted and nothing else changed:
+
+```
+moe_gate/       reduction + fan-out + GATING SOFTMAX + WEIGHTED join
+shared_trunk/   reduction + fan-out +      —         + UNWEIGHTED join
+```
+
+**Two batch-2 results already point away from the gate, and neither settles it.** The winning cut `b2` is a stream *position*, not a semantic label — an op-stream dump shows Burn lowering every `Linear` to `Float::Matmul` → `BaseFloat::Reshape` → `NumericFloat::Add`, so `b2` is a bias-add epilogue rather than anything to do with a gating reduction. And an expert-count sweep found the margin *rising* with fan-out width (−6.87% at E=2, −9.69% at E=4, −11.43% at E=8), where a fixed-size gate would make the relative margin shrink as the expert bodies scale linearly around it.
+
+But the plain residual MLP has as many `Linear` layers as anything here and does not win an intermediate at an aligned width, so a Linear-epilogue seam is not sufficient on its own. The surviving hypothesis is the **conjunction** — a Linear-epilogue seam *and* sibling branches sharing a producer — and `shared_trunk/` is the only graph in the repertoire posing that ungated.
+
+### What the cut-count screen already established, before any timing
+
+Six cut points, `{2, 5, 6, 7, 9, 14}` — **twice `moe_gate/`'s three**, so the merge axis offers 64 partitions where the MoE offers 8. `b2` is in the set, which is the specific thing that had to be true for this graph to be able to answer the question at all.
+
+**And the boundary set is completely flat on both axes**, which is the more interesting half:
+
+```
+depth       1     2     4     8          ids identical at every cell
+heads       —     2     4     8          ids identical at every cell ≥ 2
+            {2, 5, 6, 7, 9, 14} throughout
+```
+
+That is the qk-rmsnorm signature — a plan space that is a property of the block's internal structure rather than of repetition or width — and here it is a convenience rather than a puzzle. **The search space is held constant while the head count moves**, so a head sweep varies the thing the attribution rests on without varying the space being searched. The MoE's expert sweep could not claim that.
+
+(`heads = 1` gives six cuts at a shifted `{2, 4, 5, 7, 9, 13}`, which is the degenerate no-fan-out control and remains legal to run.)
+
+### How to read the result when it arrives
+
+```
+intermediate wins, margin grows in heads   the gate is ruled out. The mechanism
+                                           is the Linear-epilogue seam × sibling
+                                           branches, and moe_gate/'s win is
+                                           attributed without it
+intermediate wins, margin FLAT in heads    the fan-out is implicated but its
+                                           WIDTH is not — a different claim, and
+                                           the E-sweep would need re-reading
+no intermediate                            the gate is back in play, and the MoE
+                                           result needs the softmax after all
+```
+
+The fusion-worth screen comes first in every branch of that. If fused-versus-unfused is inside the noise band this graph settles nothing, whatever the planner reports — and `describe_plan_outcome` will say "the framework's own plan held" in exactly the tone it would use after exhausting a large space.
+
 ## The trap that produced this folder's design
 
 **The first MLP was too small to answer the question, and it took a measurement to notice.**
@@ -290,7 +355,9 @@ Consumed by `blaze-bench` (the measurement rig, patched Burn) and by `blaze-base
   item 2  layernorm seam          ✓ FULL FUSION  +10.63%  16.1×
   item 3  qk-rmsnorm block        ◐ PROVISIONAL intermediate  −4.35%  1.3×
   item 4  aligned norm+gelu       ✓ FULL FUSION  +19.16%  12.8×
-  item 5  shared-trunk fan-out    — not built; moe_gate/ posed the fan-out question instead
+  item 5  shared-trunk fan-out    ✓ BUILT 2026-08-24, NOT CLASSIFIED — and for a
+                                    different reason than the queue gave it. See
+                                    the discriminator section below
   item 6  threadgroup sweep       — not started
   ```
 
@@ -304,16 +371,18 @@ Consumed by `blaze-bench` (the measurement rig, patched Burn) and by `blaze-base
   2. **Isolated LayerNorm microbenchmark, seam-instrumented** (wave 3's contradiction test, refined by wave 5). The literature is split: Apollo and FusionStitching both found LayerNorm-sandwiched graphs resolving toward *full* fusion, while Blaze's softmax resolved *interior* — so the matmul-sandwiched-reduction mechanism creates the decision point without fixing its direction. Wave 5 adds a checkable sub-prediction: TVM never classifies the norm ops at all (they default opaque), so check whether Burn even FORMS cuts at the mean/variance/normalise seams before interpreting any timing. This runs before item 3 because it decides how item 3's result gets read.
   3. **QK-RMSNorm transformer block** (wave 4's headline, refining wave 2's plain transformer block — build the QK-RMSNorm variant as primary, plain-LayerNorm as a config toggle if cheap). Backed by a maintainer-confirmed production regression (PyTorch #179423/#179494: over-fusing this exact shape register-spilled an 11,855-line kernel, +6.3 ms/step on H100 — backward-pass evidence, forward shape buildable). Four reduction sites per block, a third reduction species (RMSNorm ≠ LayerNorm ≠ softmax), and the direct test of whether cut count keeps scaling past attention's. This is the intermediate column's best remaining bet.
   4. **Aligned-width LayerNorm→GELU stack, width 4096, no residual** (wave 4, from PyTorch #119611 — a real fusion regression at an ALIGNED width). Cheap: the existing MLP file with the residual stripped and GELU swapped. It falsification-tests whether the width-parity finding is really about width or partly about activation complexity — run before the novelty claim ships.
-  5. **Shared-trunk, two-head fan-out** (wave 4's #191469, independently converged on by wave 5's compiler-source mining — two disjoint corpora, same candidate, same day). One reduction feeding two independently-fused consumer chains: the only candidate testing the redundant-computation mechanism rather than register pressure.
+  5. **✓ BUILT 2026-08-24 — Shared-trunk, two-head fan-out** (wave 4's #191469, independently converged on by wave 5's compiler-source mining — two disjoint corpora, same candidate, same day). One reduction feeding two independently-fused consumer chains: the only candidate testing the redundant-computation mechanism rather than register pressure. **It was built for a reason the queue did not anticipate** — not as a redundant-computation candidate but as the control that attributes `moe_gate/`'s win. The section below owns that argument.
   6. **Threadgroup/shared-memory occupancy sweep** (wave 2's candidate, priority raised by wave 5: three production compilers on three vendors hard-code the same reduction-width-versus-on-chip-capacity decision with three different numbers). A shape sweep on an existing reduction-carrying workload, not a new file.
 
   **Reserve, recorded so they are not re-derived**: long-skip/DenseNet distance sweep (wave 5's most novel — liveness extension as its own mechanism), auxiliary head with two differently-shaped simultaneous reductions (wave 5), soft-MoE and the AdaLN predicted-negative control (wave 2), Mirage/Welder re-read (wave 3, a research task not a build). Every candidate gets the cut-count screen (one untimed discovery run) before any timing is spent, and the build change fixes `mod.rs`'s stale doc comments in passing since it is editing that module anyway — the exact lines are recorded two bullets down.
 - **A shape whose fusion envelope is inside its own noise band is unclassifiable, and must be reported that way rather than as full fusion.** `gemm_epilogue/` at `b1024 × w512 × d2` produced exactly this: fusion worth +9.62% against a ±10.25% band. The report renders a no-winner outcome as "the framework's own plan held", which reads identically to a settled full-fusion verdict, so the distinction has to be drawn by whoever reads it. Check the unfused row against the band **before** reading the verdict line.
 - **Shape the classification runs explicitly; do not accept the defaults.** The shared `WorkloadConfig` defaults are sized for the MLP's 2-D tensors, so the clamped 4-D shape a bare run produces is `[32×32×64×64] ×6`. There is a second reason beyond cost, learned on the GroupNorm tower: **band quality tracks workload size**, because per-sample dispersion is roughly fixed while the measured quantity is not. The same tower measured ±3.04% at `[32×32×32×32] ×2` (15.8 ms) and ±0.84% at `[32×32×64×64] ×4` (166.6 ms). A shape under ~50 ms cannot resolve the 4% effects this project exists to find, so sizing up is a correctness requirement rather than a nicety.
 - **SE is the expensive one, and the depthwise convolution is the suspect.** At an identical shape the GroupNorm tower runs roughly 6× faster than the SE stack, whose only structurally unusual operation is a `groups = channels` convolution. Whether Metal has a slow path for grouped convolution is unverified and worth one measurement before the shape is tuned around it — the alternative reading is simply that the inverted bottleneck does more arithmetic. **A partial answer arrived with `depthwise_separable/`**, which is also `groups = channels` and runs 253 ms at `[32×64×64×64] ×6`, so grouped convolution is not obviously pathological; the inverted bottleneck reading gained ground without being settled.
-- **`mod.rs`'s own module doc comment is stale on the classification, and this folder cannot fix it** — code again, recorded rather than edited, noticed on the 2026-08-24 documentation sweep. Two sentences are now false, and both read as current:
-  - `networks/mod.rs:20-25` — "The last four are **built but not classified**: they exist, they run, and no fusion measurement has been taken on any of them", then grades `squeeze_excitation/` and `group_norm/` as *intermediate wins* candidates. Three of those four were classified on 2026-08-24 and both named intermediate candidates measured **full fusion** — so the comment states the opposite of the measured result to the Rust reader who looks there first, which is exactly the audience the folder's no-per-family-file decision sends to `mod.rs`.
-  - `networks/mod.rs:33-38` — "The value of fusion spans three orders of magnitude across these four" still counts the founding four. The span claim itself survives the sweep unharmed; only the count is wrong.
+- **✓ FIXED — `mod.rs`'s stale module doc comment**, corrected 2026-08-24 by the change that added `shared_trunk/`, which was editing that block anyway. **Both items this bullet originally named had already been fixed by `685e0c5`** and this entry was simply never struck, which is how a resolved obligation went on being dispatched as live work. What was *actually* still stale, and is what got fixed:
+  - `networks/mod.rs` claimed the residual MLP discovers **2** cut points. The record has always said **5**, at `{2, 7, 9, 11, 12}` — the number that made its exhaustive 2⁵ = 32-partition sweep possible, and the one `scripts/screen-cut-count.sh` reproduces by id. The wrong summary had propagated from this file's own table, which was corrected earlier the same day while `mod.rs`'s copy was not.
+  - Its family listing showed **8** families while 13 modules were declared below it — the batch-1 five were never added. It now lists all fourteen.
+
+  The general lesson is the one this folder keeps paying for: a struck item that is not struck *in writing* gets re-dispatched, and the second agent spends its budget rediscovering that the work was done.
 - **Three source-file doc comments still carry the killed GNN claim, and this folder cannot fix them** — they are code, and a documentation sweep does not edit code. Recorded here at execution granularity for whoever owns that change:
   - `attention/define_attention_block.rs:1-10` — opens "the architecture the literature names as degrading under *full* fusion" and then states the GCN/GraphSAGE claim outright as its "Why this specific shape" justification.
   - `attention/mod.rs:3-5` — repeats "the architecture the operator-fusion literature names as degrading under full fusion".
