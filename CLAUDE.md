@@ -666,8 +666,10 @@ What genuinely remains, in dependency order:
    Blaze look better than it has earned
 3. THE 4/4/4 ARCHITECTURE SWEEP — RUN 2026-08-24, and it filled ONE column.
    Full fusion now holds six members (chain, cnn, se, gn, dws, mlp@1024).
-   No fusion holds one architecture at two odd widths (1025, 2049);
-   intermediate holds one (attention). Both reduce-then-broadcast leads the
+   No fusion holds one architecture (mlp@1025, clean at 14.1x its band);
+   the mlp@2049 row that would generalise the parity finding is PROVISIONAL
+   — three runs agree on -4 to -5% but only one resolved it past its band.
+   Intermediate holds one (attention). Both reduce-then-broadcast leads the
    research packet named — squeeze-excitation and the GroupNorm tower —
    measured FULL FUSION on both axes, so those candidates are spent rather
    than pending, and a third graph built on the same mechanism is predicted

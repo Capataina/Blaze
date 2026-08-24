@@ -174,7 +174,9 @@ dws            32×64×64×64 c64 d6       +10.58%   full fusion         —    
 dws            32×64×64×64 c65 d6        +7.75%   full fusion         —    2.10%   3.7×   FULL
 mlp    w1024   b256 d8 e4                 +5.83%  full fusion         —    1.05%   5.6×   FULL
 mlp    w1025   b256 d8 e4                −16.94%  no fusion     −16.94%    1.21%  14.1×   NONE
-mlp    w2049   b256 d8 e4                 −5.19%  no fusion      −5.19%    1.17%   4.4×   NONE
+mlp    w2049   b256 d8 e4                 −5.19%  no fusion      −5.19%    1.17%   4.4×   PROVISIONAL ×3
+                                          −5.21%  no fusion           —    5.31%   0.98×   see below
+                                          −4.06%  no fusion      −4.06%    2.88%   1.4×
 attention      b8 s256 d256 d4            +3.53%  intermediate   −4.22%    0.56%  7–17×   INTERMEDIATE (cited)
 gemm   small   b1024 w512 d2              +9.62%  none resolved       —   10.25%   0.9×   UNCLASSIFIABLE
 gemm   big     b1024 w2048 d8             +1.95%  [0 1][2]       −5.46%    4.91%   1.1×   PROVISIONAL
@@ -198,6 +200,11 @@ Neither has an interior optimum on either axis, which is what licenses calling t
 - **UNCLASSIFIABLE** — fusion's own worth is inside the noise band, so no plan comparison on that shape means anything. `gemm` at `b1024 × w512 × d2` runs in 3.5 ms with a ±10.25% band; its +9.62% fusion worth is *smaller than its own measurement error*. The renderer reports the no-winner outcome as "the framework's own plan held", which is indistinguishable from a settled full-fusion verdict at a glance, so this distinction is drawn by the reader and by this table — never by the tool.
 - **PROVISIONAL** — a winner appeared but did not clear the bar. `gemm` at the larger shape produced 5.46% and then 7.56% on re-run, picking the *same* cut both times, which is genuinely suggestive; but the signal-to-noise never exceeded 1.1× and the fusion envelope is still inside the band. This project has already had three "wins" at 1.2–1.8% evaporate on reproduction, and a reproduced direction at 1.0× SNR is not a fourth data point, it is the same class of claim.
 - **both axes** — the merge axis alone was searched on a graph exposing one cut point, which is a comparison of two plans rather than a search. The verdict was only taken after the ops axis agreed.
+- **PROVISIONAL ×3** — reserved for `mlp @ 2049`, and it is a different shape of provisional from `gemm`'s. Three runs at the same shape put no-fusion fastest every time, at −5.19%, −5.21% and −4.06%, which is a strikingly stable point estimate. What is *not* stable is the resolution: the bands came back at 1.17%, 5.31% and 2.88%, so the effect cleared its own band decisively in exactly one of three runs and sat inside it in another. Runs two and three were taken with a GPU-rendering application running that this session did not own and could not stop.
+
+  The honest reading is that the *direction* is well reproduced and the *magnitude* is well reproduced, while the claim that either is resolved rests on a single clean run. That is not enough to call the cell settled, and the reason it matters is that this row is what generalises the width-parity finding beyond 1025 — it is doing novelty work, so it gets the stricter bar rather than the looser one. **The two-column flipper claim does not depend on it**: that rests on 1024 (+5.83%, 5.6×) against 1025 (−16.94%, 14.1×), both clean, and both remain settled.
+
+  What would settle it: three runs on a genuinely idle machine, judged on whether the band lands nearer 1% than 5%. The point estimate almost certainly will not move.
 
 **The band is a function of workload size, and that governs which shapes can decide anything.** Per-sample dispersion is roughly fixed while the quantity being measured is not, so the same GroupNorm tower measured ±3.04% at 15.8 ms and ±0.84% at 166.6 ms. A workload under ~50 ms cannot resolve the 4% effects this project exists to find. Size the shape up before concluding a null.
 

@@ -102,7 +102,7 @@ The classification sweep is what turned candidates into members, and it moved th
 
 ```
 full fusion    chain · cnn · se · gn · dws · mlp@1024        6 members — OVER-FULL
-no fusion      mlp@1025 · mlp@2049                           1 architecture, 2 shapes
+no fusion      mlp@1025  (mlp@2049 provisional)              1 architecture
 intermediate   attention  (gemm_epilogue provisional only)   1 architecture
 ```
 
@@ -194,7 +194,11 @@ That is why both were re-run on the **ops-per-kernel axis**, where the register-
 
 **`gemm_epilogue/` reproduced the original workload's defect rather than its result, and that is the honest reading.** It was built to recover this project's 21.5% unfused win by reconstructing the deleted five-operation MLP at the shape that produced it. At that shape the whole workload runs in 3.5 ms and the per-sample band is ±10%, so fusion's own worth (+9.62%) sits inside the noise — the workload cannot answer any question, which is precisely the diagnosis that got the original retired as a calibration instrument in the first place. Scaled up to `b1024 × w2048 × d8` it produced an apparent 5.46% intermediate win, reproduced at 7.56% with the same winning cut, and **it is recorded as provisional rather than as a member** because the fusion envelope is still inside the band at that shape and the signal-to-noise never exceeded 1.1×. Three wins at 1.2–1.8% have already evaporated on reproduction in this project; a 1.1× result is not evidence, however tidily it prints.
 
-**The width-parity finding does not generalise to convolutions.** The MLP flips category on one unit of width, so the obvious question was whether any architecture does. Depthwise-separable at 65 channels behaves like 64 — full fusion wins either way, +7.75% against +10.23%. So the effect is not a universal alignment law and must not be written up as one; what survives is the narrower and still-novel claim, that a matmul-dominated residual stack does it on the matmul's inner dimension.
+**The width-parity finding does not generalise to convolutions, and its generalisation *within* the MLP is provisional.** Two separate probes, with two different strengths of answer.
+
+Across architectures: depthwise-separable at 65 channels behaves like 64 — full fusion wins either way, +7.75% against +10.23%. So this is not a universal alignment law and must not be written up as one. Scope that claim precisely, because the probe can only see what it could resolve: at a ±2.10% band it rules out a flip *of the magnitude the MLP shows* (−17%), not a subtle one, and it was taken under machine contention.
+
+Within the MLP: width 2049 puts no-fusion fastest in all three runs taken (−5.19%, −5.21%, −4.06%) but resolved it past the band in only one, so it is filed provisional. What survives cleanly is the original narrow claim — a matmul-dominated residual stack flips category on the parity of the matmul's inner dimension **at width 1024/1025**, both sides measured, both clean. Whether it recurs at every odd width is likely and unproven, and the write-up should say so in those words rather than borrowing the 1025 row's confidence.
 
 ## The trap that produced this folder's design
 
