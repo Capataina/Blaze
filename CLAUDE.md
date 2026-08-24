@@ -120,6 +120,9 @@ Blaze/
 │  ├─ compare-adaptive-against-stock.sh   branch 2: the three-arm fair fight
 │  ├─ compare-patch-overhead.sh       prices the patch against pristine Burn
 │  └─ measure-crossover.sh            the two-point fit for fee and settled rate
+├─ design/       Visual-design artefacts and iteration records: the flame lab, the
+│                 reference gifs and their ASCII corpus, and the record of eleven
+│                 flame versions so none is re-walked — see design/CLAUDE.md
 ├─ research/      Dated external-evidence packets (literature surveys, candidate
 │                 lists) — see research/CLAUDE.md. First packet: the 4/4/4
 │                 fusion-policy candidates, 2026-08-24
