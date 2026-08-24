@@ -75,6 +75,20 @@ fn env_usize(key: &str, default: usize) -> usize {
 /// branch 2 does it; this binary cannot know and does not try to guess, so the
 /// arm label comes in as an argument and is recorded in the trace verbatim.
 fn run_real_training(arguments: &training::parse_training_arguments::TrainingArguments) {
+    // Refused, not ignored. Pristine Burn has no plan control at all — that
+    // absence is what makes this crate a baseline rather than a second
+    // treatment — so a forced mask here cannot do anything. Ignoring it would
+    // produce a run whose trace named a plan that never existed, which is worse
+    // than a run that did not happen.
+    if arguments.veto_mask.is_some() {
+        eprintln!(
+            "--veto-mask forces a fusion plan through the Blaze patch, and this binary is \
+             compiled against PRISTINE Burn, which has no such control. Run it against \
+             target/release/blaze-bench instead."
+        );
+        std::process::exit(2);
+    }
+
     println!("blaze-baseline — real training workload, against PRISTINE Burn");
     println!("  architecture  {}", arguments.architecture.name());
     println!("  dataset       {}", arguments.architecture.dataset());

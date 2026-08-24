@@ -192,8 +192,22 @@ fn run_real_training(arguments: &training::parse_training_arguments::TrainingArg
     ui::kv("dataset", arguments.architecture.dataset());
     ui::kv("build", "patched — vendor/burn-blaze");
 
+    // A forced plan and an adaptive planner are two writers to one global
+    // mask, and the planner wins every race. Refused rather than resolved:
+    // running anyway would produce a number attributed to a plan that was
+    // overwritten before the first candidate switch.
+    if arguments.veto_mask.is_some() && blaze_burn::adaptive_requested() {
+        ui::fail(
+            "--veto-mask forces a plan and burn.toml requests the adaptive planner; \
+             the planner would overwrite the mask. Run with a burn.toml that does not \
+             set `planner = \"adaptive\"`.",
+        );
+        std::process::exit(2);
+    }
+
     let device = Device::metal(DeviceKind::DefaultDevice);
-    let mut observer = comparisons::train_real_workload::AdaptivePlannerObserver::engage();
+    let mut observer =
+        comparisons::train_real_workload::AdaptivePlannerObserver::engage(arguments.veto_mask);
     ui::kv(
         "planner",
         if observer.is_engaged() {
@@ -202,6 +216,21 @@ fn run_real_training(arguments: &training::parse_training_arguments::TrainingArg
             "static — burn.toml does not request adaptive"
         },
     );
+    if let Some(mask) = arguments.veto_mask {
+        ui::kv("forced plan", &format!("veto mask {mask:#x}"));
+        // The caveat travels with the flag rather than living only in a
+        // document, because this is exactly the number someone will quote.
+        ui::kv(
+            "caveat",
+            "cut positions are STREAM positions and do not map 1:1 onto the \
+             forward-only ones — under a backward pass the same graph discovers \
+             an order of magnitude more of them, so a mask is an exploration \
+             tool, never a replay of a forward-only winner",
+        );
+    }
+    if let Ok(cap) = std::env::var("BLAZE_MAX_OPS_PER_KERNEL") {
+        ui::kv("ops-per-kernel cap", &cap);
+    }
 
     match training::run_training_job(arguments, &device, &mut observer) {
         Ok(_) => ui::ok("Training run completed without the planner breaking it."),

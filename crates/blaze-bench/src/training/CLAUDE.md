@@ -143,6 +143,57 @@ The `cnn` fee spanning 3.9–10.6 s across two runs of the same configuration is
 
 ---
 
+## The two forced-plan controls both reach the training path, verified structurally
+
+Added 2026-08-24 under the owner's contingency rule: when a workload lands outside its predicted class under training, it is re-screened and the hunt continues until one-per-class holds **in the training regime**. Screening needs the shape axes and needs a way to ask whether the planner is blind or the headroom is genuinely absent.
+
+**Both controls were verified functionally rather than by timing**, because the observable is structural and a structural observable does not need a quiet machine. `recorded_execution_counts()` returns fused kernels executed and operations that ran unfused, over a whole run. A control that binds moves those counts; one that never reached the path cannot.
+
+`BLAZE_MAX_OPS_PER_KERNEL` is read inside the patch's fuser, so it should bind in any binary built against `burn-blaze`. It does, on all three, with the planner off and four training steps:
+
+```
+              uncapped              cap 2            fused    unfused
+  cnn         48 / 167       ->     51 / 455         +6%      +172%
+  mlp        328 / 1394      ->    779 / 3841       +138%     +176%
+  attention  190 / 1272      ->    206 / 3019        +8%      +137%
+```
+
+The unfused column is the one that carries the proof. Closing a fuser after two operations pushes everything past the cap out of the fused block, so the same work arrives as far more unfused operations — 2.4× to 2.8× more — while the fused-kernel count moves much less, since the blocks are more numerous but each far smaller. That shape is what a binding cap looks like, and it is visible on the *training* path, backward pass included.
+
+`--veto-mask` binds too, on attention with the planner off:
+
+```
+  mask 0x0                 190 fused / 1272 unfused    the reference plan
+  mask 0x3f                184 / 1401                  six positions vetoed
+  mask 0xffffffffffffffff  520 / 1826                  every position vetoed
+```
+
+The all-vetoed row is worth reading carefully because it looks backwards: vetoing every merge *increases* the fused-kernel count. That is correct and is the distinction the patch was extended to capture — refusing every merge still leaves each block internally fused, so the work arrives as many small fused blocks rather than a few merged ones. "Refuse every merge" and "do not fuse at all" both accept zero merges while executing completely differently, and conflating them once cost this project a 19% win it had already measured.
+
+### The caveat that must travel with every forced mask
+
+**Cut positions are stream positions, and under a backward pass they do not map onto the forward-only ones.** The same graph discovers an order of magnitude more of them — attention goes from 5–8 to 99 — so bit *n* of a mask taken from a forward-only run does not select the decision it selected there. A forced mask under autodiff is an **exploration tool, never a replay of a forward-only winner**, and any result from one is about the mask that ran rather than about the plan someone meant to reproduce.
+
+The caveat is printed by the binary whenever `--veto-mask` is passed, not only written here, because this is exactly the number someone will quote.
+
+### Three things are refused rather than ignored
+
+Each would otherwise produce a run whose trace describes something that did not happen, which is worse than a run that did not happen.
+
+```
+  --width on cnn or attention        exit 2 — that architecture has no hidden
+  --dim on cnn or mlp                        width / model dimension, and
+                                             silently ignoring it makes the
+                                             trace disagree with the command line
+  --veto-mask with adaptive on       exit 2 — two writers to one global mask,
+                                             and the planner wins every race
+  --veto-mask on blaze-baseline      exit 2 — pristine Burn has no plan control;
+                                             that absence is what makes it a
+                                             baseline rather than a treatment
+```
+
+---
+
 ## Traps
 
 - **A feature on one crate's `burn` and not the other's does not present as a compile error.** It presents as a patch-overhead figure. `crates/blaze-bench/Cargo.toml` and `crates/blaze-baseline/Cargo.toml` must carry identical `burn` feature lists, and both now carry `"dataset"` and `"vision"` for MNIST.
@@ -173,7 +224,16 @@ scripts/run-real-workloads.sh --full --window-seconds 60 # the 27-run protocol
 crates/blaze-baseline/target/release/blaze-baseline --train mlp \
     --arm stock_full --smoke --steps 30
 
-cargo test -p blaze-bench --release    # 32 tests, none needing a GPU
+# the class screen: the same training workload at a different shape. The
+# defaults are the measured cells and are never moved by these flags.
+./target/release/blaze-bench --train mlp --width 2049 --smoke --steps 30
+./target/release/blaze-bench --train attention --dim 384 --smoke --steps 30
+
+# planner-blind or headroom-absent? force a plan with the planner off.
+BLAZE_MAX_OPS_PER_KERNEL=2 ./target/release/blaze-bench --train mlp --smoke --steps 4
+./target/release/blaze-bench --train attention --veto-mask 0x3f --smoke --steps 4
+
+cargo test -p blaze-bench --release    # 36 tests, none needing a GPU
 ```
 
 The trace is JSON Lines with four line kinds — `header`, `event`, `step`, `summary`. A reader that does not recognise a `kind` should skip the line rather than fail; the set is expected to grow. `step` lines appear once per step inside the measurement window and once per tenth step outside it.
@@ -183,7 +243,9 @@ The trace is JSON Lines with four line kinds — `header`, `event`, `step`, `sum
 ## Gaps and planned work
 
 1. **Run the 27-run protocol.** Built and not run. Sizing from the smoke: a 60-second window gives every architecture at least 500 settled steps (cnn ~4,770, attention ~1,850, mlp ~555), blaze-arm fees are 4–77 s, and no single run exceeds about 2.5 minutes.
-2. **Answer why the forward-only wins do not reproduce.** Three hypotheses are named above and none is tested. The cheapest separator is probably a forced-plan run under autodiff — apply the forward-only winning cut set directly and time it against the reference, which asks "is the headroom gone?" without involving the planner's search at all.
+2. **Answer why the forward-only wins do not reproduce.** Three hypotheses are named above and none is tested. The separator is a forced-plan run under autodiff, which asks "is the headroom gone?" without involving the planner's search at all — and the control for it now exists and is verified to bind (`--veto-mask`, plus `BLAZE_MAX_OPS_PER_KERNEL` for the second axis). What remains is the timing, which needs a quiet machine, and a search strategy: under autodiff the mask space is 2^99 on attention, so it is swept rather than enumerated, and the stream-position caveat above means a forward-only winner cannot simply be replayed into it.
+
+   **The class screen is runnable and unrun.** `--width` and `--dim` expose the two axes the evidence matrix already swept forward-only; the candidates are `mlp@2049`, `mlp@1024`, `attn@257` and `attn@384`. All four build and run and land their realised shape in the trace summary; none has been measured, because a class verdict is a timing claim.
 3. **Exercise the equivalence gate under autodiff.** Blocked on 2: it cannot fire until some configuration settles on a non-reference plan.
 
    The *probe* is no longer part of that gap. It was, and the asymmetry is worth keeping: because the gate has never fired, `probe()` — `valid()`, the plain-device inputs, the readback, the fingerprint — had executed **zero times**, and its determinism was guaranteed by construction rather than observed. A probe that is not deterministic does not fail as a probe; `verify_settled_choice` reports it as *"the probe is not a deterministic function of fixed state"*, or surfaces it as a rejection blamed on the planner, which is a false accusation aimed at the wrong component. The first execution would have been inside somebody's protocol run.

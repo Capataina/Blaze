@@ -111,6 +111,17 @@ impl TraceEvent {
 /// supplies one that does nothing, because pristine Burn has no planner to
 /// drive. Neither binary's copy of the loop differs by a line.
 pub trait TrainingObserver {
+    /// Called once, before the first step runs.
+    ///
+    /// The arm's chance to touch process-global framework state while nothing
+    /// has executed yet — engaging the planner, forcing a plan, arming a
+    /// structural recording. It exists because "before any execution" is a
+    /// genuinely different moment from "at step 0": Burn performs its main
+    /// exploration *during* the first step, so anything armed after it has
+    /// already missed what it came to observe. That defect has been paid for
+    /// once here, in the planner's merge recorder.
+    fn before_first_step(&mut self) {}
+
     /// Called after every step's sync.
     ///
     /// `probe` runs one forward pass on a fixed batch with frozen weights and
@@ -259,6 +270,8 @@ pub fn run(
             ("burn", text("0.22.0-pre.2 @ 2c06be35")),
         ],
     );
+
+    observer.before_first_step();
 
     let started = Instant::now();
     let mut intervals: Vec<f64> = Vec::new();
@@ -439,6 +452,11 @@ pub fn run(
         ("arm", text(&arguments.arm)),
         ("repeat", count(arguments.repeat)),
         ("smoke", flag(arguments.smoke)),
+        // The realised shape, on the summary line as well as the header, so a
+        // single grep of summaries can never be ambiguous about which cell a
+        // number belongs to. Sourced from the workload rather than from the
+        // arguments: it reports what was built, clamps included.
+        ("shape", text(workload.describe())),
         ("steps", count(outcome.steps)),
         ("total_s", number(started.elapsed().as_secs_f64())),
         ("warmup_steps", count(outcome.phase_a_steps)),
@@ -458,6 +476,10 @@ pub fn run(
     }
     if let Some(accuracy) = outcome.final_accuracy {
         summary.push(("final_accuracy", number(accuracy)));
+    }
+    let shape_fields = workload.shape_fields();
+    for (key, value) in &shape_fields {
+        summary.push((key.as_str(), text(value)));
     }
     // Arm-specific fields last, so the common schema is stable across arms and
     // a reader can rely on the leading columns being present everywhere.

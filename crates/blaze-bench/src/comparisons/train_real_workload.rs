@@ -34,16 +34,21 @@ use crate::training::run_hand_rolled_training_loop::{
     PhaseSignals, TraceEvent, TrainingObserver,
 };
 use blaze_burn::drive_selection_on_live_steps::{self as planner, VerificationOutcome};
+use burn_fusion::blaze_plan_control as control;
 use blaze_burn::PlannerStatus;
 use blaze_core::OutputFingerprint;
 
 pub struct AdaptivePlannerObserver {
     engaged: bool,
+    /// A forced merge-veto mask, applied at startup with the planner off.
+    forced_mask: Option<u64>,
     last_status: Option<PlannerStatus>,
     /// The step the planner first reported `Settled`. The fee's boundary, and
     /// the number the forecast arithmetic downstream needs most.
     settled_at: Option<usize>,
     boundaries: Option<usize>,
+    /// Whether `before_first_step` armed the structural recording.
+    recording: bool,
     /// Every verdict this run produced, with the step it landed at. A list
     /// rather than one value because a drift-triggered re-selection settles
     /// again and is re-verified, and each of those is its own claim.
@@ -57,12 +62,14 @@ impl AdaptivePlannerObserver {
     /// `planner = "adaptive"` makes this a no-op, and the run then measures
     /// patched Burn on its own greedy plan — which is a legitimate arm rather
     /// than a failure, so it is reported rather than refused.
-    pub fn engage() -> Self {
+    pub fn engage(forced_mask: Option<u64>) -> Self {
         Self {
             engaged: blaze_burn::engage_if_configured(),
+            forced_mask,
             last_status: None,
             settled_at: None,
             boundaries: None,
+            recording: false,
             verdicts: Vec::new(),
         }
     }
@@ -113,6 +120,46 @@ impl AdaptivePlannerObserver {
 }
 
 impl TrainingObserver for AdaptivePlannerObserver {
+    /// Force a plan, and arm the structural recording — both before anything
+    /// has executed.
+    ///
+    /// # Why the mask goes on here rather than at any later point
+    ///
+    /// Burn caches the plan it chose for a graph and keeps serving it. Setting
+    /// the mask without invalidating that cache changes nothing while appearing
+    /// to work, which is the failure this project has produced three separate
+    /// times — the stride veto, `max_blocks = 1`, and the in-process mask flip
+    /// each ran clean while changing nothing. The generation bump is what makes
+    /// the next execution reconsider, and it is the load-bearing half.
+    ///
+    /// # Why the recording is armed here and not at step 0
+    ///
+    /// Burn performs its main exploration *during* the first step. A recorder
+    /// armed at the first hook firing starts just after the interesting part
+    /// ended — measured on attention, that caught boundaries {2,3} of eight.
+    /// `before_first_step` runs before any execution exists, which is the
+    /// moment that matters.
+    ///
+    /// Only when the planner is **not** engaged. The planner drives the same
+    /// controls, and two writers to one global mask is not a measurement.
+    fn before_first_step(&mut self) {
+        if self.engaged {
+            return;
+        }
+        if let Some(mask) = self.forced_mask {
+            control::set_fusion_disabled(false);
+            control::set_veto_mask(mask);
+        }
+        // Armed even with no forced mask, because the counts it produces are
+        // the observable that shows whether BLAZE_MAX_OPS_PER_KERNEL reached
+        // this path at all. Counting is not timing: these are structural
+        // totals, so they are safe to collect during a run whose durations
+        // nobody intends to quote.
+        control::start_recording_merges();
+        control::bump_plan_generation();
+        self.recording = true;
+    }
+
     fn observe(
         &mut self,
         signals: &PhaseSignals,
@@ -194,6 +241,16 @@ impl TrainingObserver for AdaptivePlannerObserver {
         let mut fields = vec![
             ("planner_engaged".into(), self.engaged.to_string()),
             (
+                "forced_veto_mask".into(),
+                self.forced_mask
+                    .map(|m| format!("{m:#x}"))
+                    .unwrap_or_else(|| "none".into()),
+            ),
+            (
+                "ops_per_kernel_cap".into(),
+                std::env::var("BLAZE_MAX_OPS_PER_KERNEL").unwrap_or_else(|_| "none".into()),
+            ),
+            (
                 "settle_step".into(),
                 self.settled_at
                     .map(|s| s.to_string())
@@ -211,6 +268,20 @@ impl TrainingObserver for AdaptivePlannerObserver {
             ),
             ("equivalence".into(), self.equivalence_summary()),
         ];
+        // The structural readout: fused kernels executed and operations that
+        // ran unfused, over the whole run. This is what makes the ops-per-kernel
+        // cap and the forced mask *observable without timing anything* — a cap
+        // that binds closes fusers earlier, so the same work arrives as more and
+        // smaller fused kernels, and the count moves whether or not the clock
+        // does. It also distinguishes the two plans a merge count cannot:
+        // "refuse every merge" and "do not fuse at all" both accept zero merges
+        // while executing completely differently, and conflating them once cost
+        // this project a 19% win it had already measured.
+        if self.recording {
+            let (fused, unfused) = control::recorded_execution_counts();
+            fields.push(("fused_kernels".into(), fused.to_string()));
+            fields.push(("unfused_ops".into(), unfused.to_string()));
+        }
         if self.verdicts.len() > 1 {
             fields.push((
                 "reverifications".into(),

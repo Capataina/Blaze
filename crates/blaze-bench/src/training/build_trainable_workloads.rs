@@ -112,6 +112,15 @@ pub trait TrainableWorkload {
 
     fn describe(&self) -> String;
 
+    /// The shape this workload actually built, for the trace's summary.
+    ///
+    /// Reported by the workload rather than derived from the arguments, so the
+    /// trace records what was *constructed* rather than what was *requested*.
+    /// The two differ wherever a clamp fires — the CNN's depth is clamped by
+    /// the input side — and a summary that echoed the request back would hide
+    /// exactly the case worth knowing about.
+    fn shape_fields(&self) -> Vec<(String, String)>;
+
     /// Whether accuracy or bits-per-character is the meaningful readout.
     fn is_language_model(&self) -> bool {
         false
@@ -154,6 +163,7 @@ struct MnistWorkload<M: MnistLogits> {
     device: Device,
     probe_pixels: Tensor<2>,
     label: String,
+    shape: Vec<(String, String)>,
 }
 
 impl<M: MnistLogits> TrainableWorkload for MnistWorkload<M> {
@@ -212,6 +222,10 @@ impl<M: MnistLogits> TrainableWorkload for MnistWorkload<M> {
     fn describe(&self) -> String {
         self.label.clone()
     }
+
+    fn shape_fields(&self) -> Vec<(String, String)> {
+        self.shape.clone()
+    }
 }
 
 // ------------------------------------------------------- the language model
@@ -231,6 +245,7 @@ struct LanguageModelWorkload {
     probe_positions: Tensor<2, Int>,
     probe_mask: Tensor<3>,
     label: String,
+    shape: Vec<(String, String)>,
 }
 
 impl TrainableWorkload for LanguageModelWorkload {
@@ -293,6 +308,10 @@ impl TrainableWorkload for LanguageModelWorkload {
 
     fn describe(&self) -> String {
         self.label.clone()
+    }
+
+    fn shape_fields(&self) -> Vec<(String, String)> {
+        self.shape.clone()
     }
 
     fn is_language_model(&self) -> bool {
@@ -428,10 +447,22 @@ pub fn build(
                         "cnn on MNIST · [{batch}x1x28x28] -> (conv3x3 -> relu -> pool2) x{depth} \
                          @ {CONVOLUTIONAL_CHANNELS}ch -> 10"
                     ),
+                    // `depth` is the CLAMPED value, not a requested one — the
+                    // whole reason the workload reports its own shape.
+                    shape: vec![
+                        ("batch".into(), batch.to_string()),
+                        ("channels".into(), CONVOLUTIONAL_CHANNELS.to_string()),
+                        ("depth".into(), depth.to_string()),
+                    ],
                 }))
             } else {
+                // The screen axis. `None` keeps 1025, which is the measured
+                // cell; the alternative — defaulting to a rounder number —
+                // would move the workload into a different fusion class with
+                // nothing reporting that it had happened.
+                let width = arguments.hidden_width.unwrap_or(RESIDUAL_WIDTH);
                 let model = MnistResidualClassifier::new(
-                    RESIDUAL_WIDTH,
+                    width,
                     RESIDUAL_EXPANSION,
                     RESIDUAL_DEPTH,
                     &training_device,
@@ -445,9 +476,15 @@ pub fn build(
                     device: training_device,
                     probe_pixels,
                     label: format!(
-                        "mlp on MNIST · [{batch}x{MNIST_PIXELS}] -> [{RESIDUAL_WIDTH} \
+                        "mlp on MNIST · [{batch}x{MNIST_PIXELS}] -> [{width} \
                          x{RESIDUAL_EXPANSION} residual block]x{RESIDUAL_DEPTH} -> 10"
                     ),
+                    shape: vec![
+                        ("batch".into(), batch.to_string()),
+                        ("hidden_width".into(), width.to_string()),
+                        ("expansion".into(), RESIDUAL_EXPANSION.to_string()),
+                        ("depth".into(), RESIDUAL_DEPTH.to_string()),
+                    ],
                 }))
             }
         }
@@ -456,9 +493,14 @@ pub fn build(
             let seq = LANGUAGE_MODEL_SEQ;
             let vocab = corpus.vocab;
 
+            // The screen axis. 256 is the measured cell; 257 and 384 are the
+            // candidates. 384 is divisible by 128 and still refused fusion
+            // forward-only, which is why this is a separate axis from the
+            // MLP's alignment one rather than the same finding twice.
+            let dim = arguments.model_dim.unwrap_or(LANGUAGE_MODEL_DIM);
             let model = CharacterLanguageModel::new(
                 vocab,
-                LANGUAGE_MODEL_DIM,
+                dim,
                 seq,
                 LANGUAGE_MODEL_DEPTH,
                 &training_device,
@@ -492,8 +534,15 @@ pub fn build(
                 label: format!(
                     "attention LM on tiny-Shakespeare · [{batch}x{seq}] -> \
                      (causal QK^T, scale, softmax, @V, proj) x{LANGUAGE_MODEL_DEPTH} \
-                     @ {LANGUAGE_MODEL_DIM}d -> {vocab} chars"
+                     @ {dim}d -> {vocab} chars"
                 ),
+                shape: vec![
+                    ("batch".into(), batch.to_string()),
+                    ("seq".into(), seq.to_string()),
+                    ("model_dim".into(), dim.to_string()),
+                    ("depth".into(), LANGUAGE_MODEL_DEPTH.to_string()),
+                    ("vocab".into(), vocab.to_string()),
+                ],
                 corpus,
             }))
         }

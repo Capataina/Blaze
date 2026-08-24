@@ -107,6 +107,29 @@ pub struct TrainingArguments {
     pub learning_rate: f64,
     pub seed: u64,
     pub data_dir: PathBuf,
+    /// Hidden width of the residual MLP. `None` keeps the default 1025.
+    ///
+    /// Exposed because the evidence matrix already swept this axis
+    /// forward-only, and the owner's contingency rule requires re-screening a
+    /// workload's class **in the training regime** when it lands outside its
+    /// predicted one. `mlp@2049` and `mlp@1024` are the screen candidates; they
+    /// must run through this same training workload rather than a second one,
+    /// or the comparison is against a different program.
+    pub hidden_width: Option<usize>,
+    /// Model dimension of the attention language model. `None` keeps 256.
+    ///
+    /// Same reasoning; `attn@257` and `attn@384` are the screen candidates.
+    /// Note that 384 is divisible by 128 and still refused fusion forward-only,
+    /// which is why this axis is not the alignment axis and has to be swept
+    /// separately from the MLP's.
+    pub model_dim: Option<usize>,
+    /// A forced merge-veto mask, applied at startup with the planner off.
+    ///
+    /// The separator for the question the training runs opened: when the
+    /// planner keeps the framework's plan, is it blind or is the headroom
+    /// genuinely absent? A forced mask answers that without involving the
+    /// search at all. Only the patched binary can honour it.
+    pub veto_mask: Option<u64>,
 }
 
 /// Steps a `--smoke` run takes unless told otherwise.
@@ -142,6 +165,9 @@ where
     let mut learning_rate: Option<f64> = None;
     let mut seed: u64 = 0xB1A2E_5EED;
     let mut data_dir: Option<PathBuf> = None;
+    let mut hidden_width: Option<usize> = None;
+    let mut model_dim: Option<usize> = None;
+    let mut veto_mask: Option<u64> = None;
 
     // A value-taking flag at the very end of the list is the error this closure
     // exists for. Indexing past the end would panic, and a panic on a typo is a
@@ -214,6 +240,21 @@ where
                     .map_err(|_| format!("--seed expects a whole number, got {raw:?}"))?;
             }
             "--data-dir" => data_dir = Some(PathBuf::from(value(&mut i)?)),
+            "--width" => hidden_width = Some(positive(&value(&mut i)?, "--width")?),
+            "--dim" => model_dim = Some(positive(&value(&mut i)?, "--dim")?),
+            "--veto-mask" => {
+                let raw = value(&mut i)?;
+                // Hex as well as decimal. A mask is a set of bit positions and
+                // is far easier to read as hex, and a driver script that
+                // computed one with printf '%#x' would otherwise be rejected.
+                let parsed = match raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+                    Some(hex) => u64::from_str_radix(hex, 16),
+                    None => raw.parse::<u64>(),
+                };
+                veto_mask = Some(parsed.map_err(|_| {
+                    format!("--veto-mask expects a u64, decimal or 0x-prefixed, got {raw:?}")
+                })?);
+            }
             "--smoke" => smoke = true,
             // Unknown arguments are ignored rather than rejected. Both binaries
             // are also driven by the environment and are launched by scripts
@@ -227,6 +268,25 @@ where
     let Some(architecture) = architecture else {
         return Ok(None);
     };
+
+    // A shape parameter the chosen architecture does not use is refused rather
+    // than ignored. Ignoring it produces a run whose trace says `mlp@1025`
+    // while the command line said 2049, and the only reader who ever notices is
+    // one trying to explain a result that was never measured.
+    if hidden_width.is_some() && architecture != TrainingArchitecture::Mlp {
+        return Err(format!(
+            "--width is the residual MLP's hidden width and {} does not have one \
+             — did you mean --dim?",
+            architecture.name()
+        ));
+    }
+    if model_dim.is_some() && architecture != TrainingArchitecture::Attention {
+        return Err(format!(
+            "--dim is the attention model's dimension and {} does not have one \
+             — did you mean --width?",
+            architecture.name()
+        ));
+    }
 
     if steps.is_some() && window_seconds.is_some() {
         return Err(
@@ -257,7 +317,25 @@ where
         learning_rate: learning_rate.unwrap_or(1e-4),
         seed,
         data_dir: data_dir.unwrap_or_else(|| PathBuf::from("data")),
+        hidden_width,
+        model_dim,
+        veto_mask,
     }))
+}
+
+/// Parse a shape parameter, refusing zero.
+///
+/// A zero width or dimension is not a smaller network, it is a network with no
+/// hidden layer at all — which reaches Burn as a zero-sized tensor and fails a
+/// long way from the flag that caused it.
+fn positive(raw: &str, flag: &str) -> Result<usize, String> {
+    let parsed: usize = raw
+        .parse()
+        .map_err(|_| format!("{flag} expects a whole number, got {raw:?}"))?;
+    if parsed == 0 {
+        return Err(format!("{flag} must be at least 1"));
+    }
+    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -355,6 +433,80 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(parsed.architecture, TrainingArchitecture::Attention);
+    }
+
+    #[test]
+    fn a_shape_parameter_the_architecture_does_not_have_is_refused() {
+        // Silently ignoring it is the failure mode: the trace would say the
+        // default shape while the command line said something else, and the
+        // only reader who notices is one explaining a result never measured.
+        let error = parse(args(&["--train", "cnn", "--width", "2049"])).unwrap_err();
+        assert!(error.contains("--width"), "{error}");
+        assert!(error.contains("cnn"), "{error}");
+
+        let error = parse(args(&["--train", "mlp", "--dim", "384"])).unwrap_err();
+        assert!(error.contains("--dim"), "{error}");
+
+        // …and each is accepted on the architecture that does have it.
+        assert_eq!(
+            parse(args(&["--train", "mlp", "--width", "2049"]))
+                .unwrap()
+                .unwrap()
+                .hidden_width,
+            Some(2049)
+        );
+        assert_eq!(
+            parse(args(&["--train", "attention", "--dim", "384"]))
+                .unwrap()
+                .unwrap()
+                .model_dim,
+            Some(384)
+        );
+    }
+
+    #[test]
+    fn the_default_shapes_are_untouched_when_nothing_is_passed() {
+        // The screen candidates must not become the defaults by accident: the
+        // measured cells are mlp@1025 and attention@256, and `None` here is
+        // what preserves them.
+        for name in ["cnn", "mlp", "attention"] {
+            let parsed = parse(args(&["--train", name])).unwrap().unwrap();
+            assert_eq!(parsed.hidden_width, None, "{name}");
+            assert_eq!(parsed.model_dim, None, "{name}");
+            assert_eq!(parsed.veto_mask, None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_zero_shape_is_refused_because_it_is_not_a_smaller_network() {
+        // Zero reaches Burn as a zero-sized tensor and fails a long way from
+        // the flag that caused it.
+        assert!(parse(args(&["--train", "mlp", "--width", "0"])).is_err());
+        assert!(parse(args(&["--train", "attention", "--dim", "0"])).is_err());
+        assert!(parse(args(&["--train", "mlp", "--width", "wide"])).is_err());
+    }
+
+    #[test]
+    fn a_veto_mask_reads_decimal_and_hex_alike() {
+        let decimal = parse(args(&["--train", "attention", "--veto-mask", "48"]))
+            .unwrap()
+            .unwrap();
+        let hex = parse(args(&["--train", "attention", "--veto-mask", "0x30"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(decimal.veto_mask, Some(48));
+        assert_eq!(hex.veto_mask, decimal.veto_mask);
+
+        // Zero is a legal mask — it means "veto nothing", which is the
+        // reference plan and a genuine thing to force deliberately.
+        assert_eq!(
+            parse(args(&["--train", "cnn", "--veto-mask", "0"]))
+                .unwrap()
+                .unwrap()
+                .veto_mask,
+            Some(0)
+        );
+        assert!(parse(args(&["--train", "cnn", "--veto-mask", "0xZZ"])).is_err());
     }
 
     #[test]
