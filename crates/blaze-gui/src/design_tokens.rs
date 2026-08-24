@@ -48,6 +48,147 @@ pub const LOG_BACKGROUND: Color32 = Color32::from_rgb(0x0D, 0x0E, 0x11);
 
 pub const CARD_RADIUS: u8 = 10;
 
+// ── corner radii, each one read off the mock's CSS ──────────────────────────────
+// `design/gui-mock/blaze-gui-mockup.html` is the design authority. Every radius here
+// is the literal value in its stylesheet, so a component that rounds its corners has
+// somewhere to read the number from instead of inventing one.
+
+/// Buttons and the speed selector: `border-radius:8px`.
+pub const BUTTON_RADIUS: u8 = 8;
+/// Pill badges: `border-radius:20px`, which at a 16pt tall badge is a full capsule.
+pub const PILL_RADIUS: u8 = 20;
+/// The inset log panes: `.tui{border-radius:7px}`.
+pub const LOG_RADIUS: u8 = 7;
+/// Operation blocks in the fusion diagrams: `.op{border-radius:4px}`.
+pub const OP_RADIUS: u8 = 4;
+/// Plan-strip blocks and magnitude bars: `border-radius:3px`.
+pub const CHIP_RADIUS: u8 = 3;
+
+// ── the spacing scale, and the edge-inset law ──────────────────────────────────
+// The mock centres each page in a bounded column and pads it. Content is never flush
+// against the window, and the owner caught exactly that defect on the lane: "Blaze
+// adaptive touching the right side border", on a page the layout report passed 24/24.
+// The report checked overlap and overflow; it never checked breathing room. These are
+// the numbers that turned that judgement into an assertion.
+
+/// `.lanewrap{max-width:1280px;padding:26px 34px 20px}`.
+pub const LANE_MAX_WIDTH: f32 = 1280.0;
+pub const LANE_INSET_X: f32 = 34.0;
+pub const LANE_INSET_TOP: f32 = 26.0;
+pub const LANE_INSET_BOTTOM: f32 = 20.0;
+
+/// `.wrap{max-width:1120px;padding:56px 44px 110px}`.
+pub const PAGE_MAX_WIDTH: f32 = 1120.0;
+pub const PAGE_INSET_X: f32 = 44.0;
+pub const PAGE_INSET_TOP: f32 = 56.0;
+
+/// **The floor the layout law enforces.** No card, panel or content column may come
+/// closer than this to the window edge, or to the rail's inner edge.
+///
+/// It is deliberately the smallest inset the mock uses anywhere (`.lanewrap`'s 20pt
+/// bottom padding) rather than the most generous. A law set at the lane's 34pt side
+/// padding would fire on the landing page's own legitimate geometry at narrow widths;
+/// a law set at the minimum fires only on content that genuinely has no breathing
+/// room, which is the defect being hunted. Tightening it is a decision to make once a
+/// page is deliberately laid out closer than this, not before.
+pub const MIN_EDGE_INSET: f32 = 20.0;
+
+/// The grid gap between sibling cards: `gap:13px` on `.cols`, `.cards` and `.fstack`.
+pub const CARD_GUTTER: f32 = 13.0;
+
+/// The floor the layout law enforces between two side-by-side cards. Lower than
+/// [`CARD_GUTTER`] because a page may legitimately tighten its grid; two cards closer
+/// than this are touching rather than adjacent.
+pub const MIN_CARD_GUTTER: f32 = 8.0;
+
+// ── accent fills, taken from the mock's rgba() values ──────────────────────────
+// These are the translucent oranges the mock uses for state. They were previously
+// written inline at their call sites as raw hex, which is how the palette drifts.
+
+/// `.navitem:hover{background:rgba(246,130,31,.06)}`.
+pub const NAV_HOVER_TINT: Color32 = Color32::from_rgba_premultiplied(0x0F, 0x08, 0x02, 0x0F);
+/// `.op.hot{background:rgba(246,130,31,.15)}` and the selected speed button.
+pub const ACCENT_TINT_15: Color32 = Color32::from_rgba_premultiplied(0x25, 0x13, 0x05, 0x26);
+/// `.plan .pb.lit{background:rgba(246,130,31,.18)}`.
+pub const ACCENT_TINT_18: Color32 = Color32::from_rgba_premultiplied(0x2C, 0x17, 0x06, 0x2E);
+
+/// The primary button's vertical gradient: `linear-gradient(180deg,#F6821F,#DD5B1D)`.
+/// egui's `RectShape` is a solid fill, so a faithful primary button tessellates its
+/// rounded rectangle to a mesh and recolours the vertices by y. A solid approximation
+/// is exactly the "the buttons all look weird" complaint surviving the port.
+pub const BUTTON_PRIMARY_TOP: Color32 = Color32::from_rgb(0xF6, 0x82, 0x1F);
+pub const BUTTON_PRIMARY_BOTTOM: Color32 = Color32::from_rgb(0xDD, 0x5B, 0x1D);
+/// `.btn.primary{color:#16110B}` — near-black, because the fill is bright orange.
+pub const BUTTON_PRIMARY_TEXT: Color32 = Color32::from_rgb(0x16, 0x11, 0x0B);
+
+/// `.col.leader{border-color:rgba(246,130,31,.6)}`.
+pub const LEADER_BORDER: Color32 = Color32::from_rgba_premultiplied(0x94, 0x4E, 0x12, 0x99);
+
+// ── motion ─────────────────────────────────────────────────────────────────────
+
+/// `#rail{transition:width .18s cubic-bezier(.4,0,.2,1)}`.
+pub const RAIL_TRANSITION_SECONDS: f32 = 0.18;
+/// The rail's width curve. This is CSS's standard-easing control pair, and it is the
+/// reason the ported rail read as janky: `Context::animate_bool_with_time` interpolates
+/// **linearly**, so the rail started and stopped at full speed where the mock eases out
+/// of the move. Same duration, different curve, and the curve is what the eye reads.
+pub const RAIL_EASING: (f32, f32, f32, f32) = (0.4, 0.0, 0.2, 1.0);
+
+/// The label fade uses CSS's *default* `ease`, not the width's curve
+/// (`transition:opacity .18s` names no timing function). Two different curves on one
+/// interaction, which is why they are two constants.
+pub const LABEL_FADE_EASING: (f32, f32, f32, f32) = (0.25, 0.1, 0.25, 1.0);
+
+/// Evaluates a CSS `cubic-bezier(x1,y1,x2,y2)` curve at linear time `t`.
+///
+/// The curve is parametric: both x and y are cubic Béziers in an unknown parameter,
+/// with the first and last control points pinned to (0,0) and (1,1). CSS defines the
+/// output as *y at the parameter where x equals t*, so the parameter has to be solved
+/// for rather than substituted. Newton's method converges in a handful of iterations
+/// because x is monotonic for any control pair CSS accepts, with a bisection fallback
+/// for the flat regions where the derivative approaches zero and Newton stalls.
+pub fn ease(curve: (f32, f32, f32, f32), t: f32) -> f32 {
+    let (x1, y1, x2, y2) = curve;
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 || t >= 1.0 {
+        return t;
+    }
+    // A cubic Bézier from 0 to 1 with the two inner control values `a` and `b`.
+    let curve_at = |a: f32, b: f32, u: f32| {
+        let v = 1.0 - u;
+        3.0 * v * v * u * a + 3.0 * v * u * u * b + u * u * u
+    };
+    let slope_at = |a: f32, b: f32, u: f32| {
+        let v = 1.0 - u;
+        3.0 * v * v * a + 6.0 * v * u * (b - a) + 3.0 * u * u * (1.0 - b)
+    };
+
+    let mut u = t;
+    for _ in 0..8 {
+        let x = curve_at(x1, x2, u) - t;
+        if x.abs() < 1e-6 {
+            return curve_at(y1, y2, u);
+        }
+        let d = slope_at(x1, x2, u);
+        if d.abs() < 1e-6 {
+            break;
+        }
+        u -= x / d;
+    }
+    // Newton stalled on a flat stretch, so fall back to bisection, which cannot.
+    let (mut low, mut high) = (0.0f32, 1.0f32);
+    let mut u = t;
+    for _ in 0..24 {
+        let x = curve_at(x1, x2, u);
+        if (x - t).abs() < 1e-6 {
+            break;
+        }
+        if x < t { low = u } else { high = u }
+        u = (low + high) * 0.5;
+    }
+    curve_at(y1, y2, u)
+}
+
 // ── type roles ─────────────────────────────────────────────────────────────────
 // Proportional for prose, monospace for every number, log line and structural
 // glyph. That split is the whole typographic system.
@@ -65,6 +206,72 @@ pub fn body(size: f32) -> FontId {
 pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
+
+// ── the type scale, and the one gap the port has not closed ────────────────────
+//
+// **The typeface is the largest outstanding fidelity gap, and it is deliberate.**
+// The mock sets three families: Space Grotesk 700 for display, Inter for body, and
+// JetBrains Mono for everything numeric. This app draws with egui's bundled faces —
+// Ubuntu-Light for proportional text and Hack for monospace. So every heading the
+// mock renders **bold** is rendered **light** here, and egui cannot synthesise a
+// weight it has no face for: asking for bold Ubuntu-Light returns Ubuntu-Light.
+//
+// Bundling the three families was evaluated during this pass and not done, for two
+// reasons worth writing down rather than rediscovering. It reverses a decision this
+// crate recorded deliberately ("egui's built-in monospace rather than a bundled
+// JetBrains Mono"), whose stated revival condition — a glyph the bundled fonts lack —
+// has not fired. And a typeface swap changes every text metric in the app, which is
+// the single widest blast radius available across exactly the pages a redesign fleet
+// is about to lay out; landing it underneath four concurrent page redesigns would
+// re-break each of them.
+//
+// What the functions below buy is that the swap stays cheap. **Pages call a role, not
+// a family.** Every size and weight intent in the app resolves through one table here,
+// so bundling the real faces later is an edit to this block rather than to every page.
+// Sizes are the mock's own CSS values; the family mapping is the part that is
+// provisional.
+
+/// Headings, clocks and the big result figures. The mock's `font-weight:700` display
+/// face; here the heaviest proportional face available.
+pub fn display_bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
+}
+
+/// Section headings and button labels: the mock's `font-weight:500` display face.
+pub fn display_medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
+}
+
+/// Emphasised body text, the mock's `<b>` inside a paragraph (`font-weight:600`).
+pub fn body_strong(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
+}
+
+/// Monospace at the mock's `font-weight:500`/`700`, used for the accented fragments
+/// inside otherwise dim mono strings, such as the lane's `SIMULATED`.
+pub fn mono_bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Monospace)
+}
+
+// The mock's literal sizes, so no page invents one. Named for the role rather than
+// the number, because the number is what changes when the scale is retuned.
+pub const SIZE_HERO_TITLE: f32 = 46.0;
+pub const SIZE_PAGE_TITLE: f32 = 23.0;
+pub const SIZE_SECTION_TITLE: f32 = 21.0;
+pub const SIZE_CLOCK: f32 = 28.0;
+pub const SIZE_RESULT_FIGURE: f32 = 25.0;
+pub const SIZE_CARD_TITLE: f32 = 15.0;
+pub const SIZE_BUTTON: f32 = 14.5;
+pub const SIZE_BODY: f32 = 15.0;
+pub const SIZE_BODY_SMALL: f32 = 13.0;
+pub const SIZE_LEDE: f32 = 14.0;
+pub const SIZE_CAPTION: f32 = 12.0;
+pub const SIZE_MONO_LABEL: f32 = 11.5;
+pub const SIZE_MONO_SMALL: f32 = 11.0;
+pub const SIZE_MONO_CAPTION: f32 = 10.5;
+pub const SIZE_MONO_TINY: f32 = 10.0;
+pub const SIZE_LOG_LINE: f32 = 10.3;
+pub const SIZE_BADGE: f32 = 9.5;
 
 // ── glyphs, each one checked against the bundled Hack font ──────────────────────
 
@@ -260,6 +467,62 @@ mod tests {
                 "the stops are out of order at {i}"
             );
         }
+    }
+
+    #[test]
+    fn the_easing_curve_pins_both_ends_and_never_leaves_the_unit_interval() {
+        for curve in [RAIL_EASING, LABEL_FADE_EASING] {
+            assert_eq!(ease(curve, 0.0), 0.0);
+            assert_eq!(ease(curve, 1.0), 1.0);
+            // Out of range must clamp rather than extrapolate: an animation driven
+            // past its end would otherwise overshoot the rail's expanded width.
+            assert_eq!(ease(curve, -3.0), 0.0);
+            assert_eq!(ease(curve, 9.0), 1.0);
+            for i in 0..=100 {
+                let y = ease(curve, i as f32 / 100.0);
+                assert!((0.0..=1.0).contains(&y), "{curve:?} left the unit interval at {i}: {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_easing_curve_is_monotonic_so_the_rail_never_moves_backwards() {
+        // A width animation that reverses mid-move is visible as a stutter, and it is
+        // the failure a hand-rolled solver produces when Newton diverges.
+        for curve in [RAIL_EASING, LABEL_FADE_EASING] {
+            let mut previous = 0.0;
+            for i in 0..=500 {
+                let y = ease(curve, i as f32 / 500.0);
+                assert!(y >= previous - 1e-4, "{curve:?} went backwards at {i}: {previous} then {y}");
+                previous = y;
+            }
+        }
+    }
+
+    #[test]
+    fn the_rail_curve_actually_eases_out_rather_than_running_linear() {
+        // The whole point of the constant. cubic-bezier(.4,0,.2,1) is ahead of the
+        // linear ramp through the middle of the move: it covers most of the distance
+        // early and settles, where a linear ramp arrives at full speed. If this ever
+        // reads as linear, the rail is janky again and the cause is here.
+        let midpoint = ease(RAIL_EASING, 0.5);
+        assert!(midpoint > 0.6, "the rail curve is not easing out: mid = {midpoint}");
+        // Reference value derived independently of this solver, by bisecting x(u)=0.5
+        // on the parametric definition and evaluating y there: u = 0.6933443,
+        // y = 0.7755613. The first value written here was a guess at 0.8035 and this
+        // assertion caught it, which is the reason it carries a real number rather
+        // than only the inequality above.
+        assert!((midpoint - 0.7755613).abs() < 1e-4, "mid = {midpoint}");
+    }
+
+    #[test]
+    fn the_edge_inset_law_is_the_tightest_inset_the_mock_actually_uses() {
+        // The floor must not exceed any real inset in the design, or the law fires on
+        // faithful geometry. The mock's tightest is the lane's 20pt bottom padding.
+        for real in [LANE_INSET_X, LANE_INSET_TOP, LANE_INSET_BOTTOM, PAGE_INSET_X, PAGE_INSET_TOP] {
+            assert!(MIN_EDGE_INSET <= real, "the law {MIN_EDGE_INSET} is tighter than a real inset {real}");
+        }
+        assert!(MIN_CARD_GUTTER <= CARD_GUTTER);
     }
 
     #[test]
