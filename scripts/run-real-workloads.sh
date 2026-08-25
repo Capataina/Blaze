@@ -74,10 +74,13 @@ usage: scripts/run-real-workloads.sh [--fetch-only] [--smoke] [--full]
                                      [--window-seconds N] [--smoke-steps N]
 
   --fetch-only      download and verify the datasets, then stop
-  --smoke           build both arms and run all 9 configurations briefly
-                    (the default)
-  --full            the 27-run protocol: 3 architectures x 3 arms x 3 repeats,
+  --smoke           build both arms and run every configuration briefly
+                    (the default): one run per architecture per arm
+  --full            the full protocol: every architecture x 3 arms x 3 repeats,
                     arm order alternated between repeats
+  ARCHITECTURES=    environment override for the workload list. Defaults to all
+                    six, so --smoke is 18 configurations and --full is 54 runs;
+                    scope it to screen one graph, e.g. ARCHITECTURES="moe"
   --window-seconds  length of the measurement window in --full mode (default 60)
   --smoke-steps     steps per smoke configuration (default 30)
 USAGE

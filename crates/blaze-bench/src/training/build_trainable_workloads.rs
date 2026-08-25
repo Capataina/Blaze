@@ -489,8 +489,11 @@ pub fn build(
             let optimiser = AdamConfig::new().init();
             let sampler = DeterministicSampler::new(arguments.seed);
 
-            // One macro-free helper rather than five copies of the struct
-            // literal. Every MNIST-shaped body reaches the SAME training step —
+            // One local macro rather than three more copies of the struct
+            // literal. It serves the three no-fusion-hunt arms below; the cnn
+            // and mlp arms further down still write theirs out, deliberately
+            // untouched by this change. Every MNIST-shaped body reaches the
+            // SAME training step —
             // gather, forward, cross-entropy, backward, Adam — which is what
             // makes these three new architectures comparable with the two that
             // came before rather than five separately-written programs.

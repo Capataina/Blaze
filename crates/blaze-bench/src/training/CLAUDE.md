@@ -256,8 +256,10 @@ Each would otherwise produce a run whose trace describes something that did not 
 
 9 of 9 configurations, 20 steps each, ~43 s total, on a machine that had just finished a measurement round. **Indicative only** — nothing is warmed, the Blaze arm is still `Sampling` at step 20, and no timed window was run.
 
+The per-step column is **one sample, not a median.** At 20 steps the loop writes a step record every tenth step outside a measurement window, so each run logged exactly two — indices 0 and 10 — and there is nothing to take a median of. The nine values below are the step-10 record verbatim. The traces' own `window_median_ms` field sits at `0.000000` in all nine files, because no measurement window ran.
+
 ```
-                 step 0     median(step>=10)   loss over 10 steps
+                 step 0     step 10 (n=1)      loss over 10 steps
   contrastive
     stock_full   5828.6 ms        52.31 ms     2.3158 -> 1.5421
     stock_none   1211.3           56.18        identical
@@ -274,7 +276,7 @@ Each would otherwise produce a run whose trace describes something that did not 
 
 Loss falls on all three and is identical across all three arms, which is the standing check that the shared-by-source arrangement is running one program twice. The probe is deterministic on all nine, over 10,240 values on the two batch-1024 graphs and 2,560 on the mixture.
 
-**The mixture wants fusion badly under training.** Its no-fusion arm is 78% slower than full fusion — 222.85 against 125.46 ms — which is the largest fusion-worth gap any training workload here has shown. That is a fact about `stock_none`, not a verdict on the planner, and it says the interesting question on this graph is whether an *interior* partition beats full fusion rather than whether no-fusion does.
+**The mixture wants fusion badly under training.** Its no-fusion arm is 78% slower than full fusion — 222.85 against 125.46 ms — which is the largest fusion-worth gap any training workload here has shown. That ratio is one step-10 sample over another and inherits the n=1 caveat above; it is a lead, not a measurement. That is a fact about `stock_none`, not a verdict on the planner, and it says the interesting question on this graph is whether an *interior* partition beats full fusion rather than whether no-fusion does.
 
 **Boundary counts under autodiff, and the one that has a forward number to compare against:**
 
@@ -284,9 +286,23 @@ Loss falls on all three and is identical across all three arms, which is the sta
   moe            75     forward {2, 4, 9} = 3, invariant across E=2/4/8
 ```
 
-The mixture's 3 → 75 is a **25× expansion**, the largest ratio measured so far and well past attention's 5–8 → 99 and the MLP's 5 → 51. Its forward cut set is attributed — all three cuts sit on a `NumericFloat::Add` seam — and none of that attribution transfers, because 75 boundaries are not the same three decisions seen more often. If the planner finds an intermediate here it is a third witness for the interior-optimum claim; if it does not, the honest reading is that the forward cut set did not survive into the training graph rather than that the effect was never real.
+The mixture's 3 → 75 is a **25× expansion**, the largest ratio measured so far and well past attention's 5–8 → 99 and the MLP's 5 → 51. If the planner finds an intermediate here it is a third witness for the interior-optimum claim; if it does not, the honest reading is that the forward cut set did not survive into the training graph rather than that the effect was never real.
+
+**Only one of moe's three forward cuts is attributed, and this file said all three were.** Corrected 2026-08-25 after a review caught it. `crates/blaze-bench/CLAUDE.md` is the primary record and it is narrower: **b2 is the only cut id in this repository attributed to an operation**, because it is the only one whose dominance was counted and found overwhelming. b4 is not an `Add` seam — it is `NumericFloat::Sub` inside the gate softmax and `NumericFloat::Mul` in the expert-join segments, so reading it as one graph location is wrong. b9 is uncharacterised.
+
+That correction landed in `416479e` on 2026-08-24, from an independent review of *exactly this over-reach class*, and this file reintroduced the wide claim in new prose a day later while citing no new counting. It is worth naming as a recurrence rather than a typo: a killed claim came back wearing different words, which is the failure mode a diff-level check cannot see.
 
 `gemm`'s 33 is worth flagging for the opposite reason: this is the graph chosen for having the *least* for fusers to weld, and it still discovers 33 merge decisions once a backward pass is in it. Whatever "matmul-dominated" means forward-only, it does not mean a small plan space under training.
+
+---
+
+## What pinning the forward shape does and does not buy
+
+Worth stating before a write-up leans on "the same cell" as though it settled something.
+
+The three no-fusion-hunt shapes are frozen at their measured cells, and the justification is comparability with the forward-only verdicts. That justification is **weaker than it reads**, and this folder's own boundary table is what weakens it: moe's forward graph exposes 3 merge decisions and its training graph exposes 75. So roughly **96% of the decision space being measured under training has no forward-only counterpart at all**, and pinning the forward shape guarantees fidelity of the minority component.
+
+Pinning is still strictly better than not pinning — it costs nothing, it removes one free variable, and without it a disagreement could not even be attributed. But "it is the same cell" is a statement about the graph's *shape*, not about the decision space the planner actually searches, and the two have been measured to differ by more than an order of magnitude. Do not let the phrase carry more weight than that.
 
 ---
 
@@ -299,6 +315,8 @@ The mixture's 3 → 75 is a **25× expansion**, the largest ratio measured so fa
 - **The probe must stay deterministic.** `verify_settled_choice` calls it twice and attributes any difference to the fusion plan, so a stochastic forward path would make it accuse the planner of changing an answer it never touched. There is no dropout anywhere in `define_real_training_models.rs` and there must not be. The probe also draws its fixed batch from a **separate** sampler stream, so whether verification fires cannot change which examples training sees.
 - **`PROBE_STREAM_SALT` must not equal `DeterministicSampler`'s internal salt.** That constructor XORs the seed with `0x9E37_79B9_7F4A_7C15`; salting with the same value cancels it and hands the probe the exact training stream — the failure the constant exists to prevent, wearing its own mechanism. Caught while writing it, and worth stating because the resulting bug is invisible.
 - **Drift slices overlap below 200 window steps.** `first_100_mean_ms` and `last_100_mean_ms` share samples when the window is short, and on an 80-step window they came out byte-identical, which reads as perfect stability and means nothing. The summary carries `drift_slices_overlap` for exactly this; do not quote the drift check without it.
+- **Nothing in code links these bodies to the graphs they transcribe.** `training/` references `networks/` only in comments; there is no shared type, no import, and no test comparing the pairs. Fidelity rests entirely on someone having read both. So **any future edit to `networks/{contrastive_head,gemm_epilogue,moe_gate}/` or `networks/mlp/` silently invalidates the comparison these workloads exist to support** — and the failure is the silent kind: the workload runs, the loss falls, the trace looks perfect, and the number is about a different graph. If you edit a `networks/` body, check whether `training/` transcribes it.
+- **The source graphs validate their shapes and the transcriptions do not.** `ContrastiveHeadShape::validate()` and `MoeGateShape::validate()` implement a documented "fail loudly, never clamp" policy; the trainable constructors have no equivalent. Today nothing reaches them with a bad shape — every dimension is a constant and `--experts 0` is refused by the parser — so this is a missing guard rather than a live defect. `MnistMoeClassifier::forward` still carries `.expect("every block has at least one expert")`, whose guarantee in the source came from `validate()` and here comes from the parser instead.
 - **Smoke figures are indicative and must never be quoted as measurements.** The first steps of any run pay kernel compilation and autotune — step 0 on the MLP was 8.6 seconds against a settled 108 ms — and in smoke mode no arm is warmed and none has settled.
 - **The readback perturbs the step it happens on.** Loss and accuracy cost a device round trip inside the timed region, so the cadence is every 10 steps outside the window and every 200 inside it, and every step line carries `readback` so the paying steps are excludable rather than invisible.
 - **A capped fee that has not actually finished settling looks like a working measurement.** Hitting `PHASE_A_MAX_STEPS`/`PHASE_A_MAX_SECONDS` mid-`Sampling` does not fail the run — it opens the measurement window on whichever candidate happened to be rotating in, then keeps rotating candidates through it. attention@257 at the default caps produced "windows" whose bands read 173–179%, which look like ordinary contention noise rather than what they are: several different plans being measured as if they were one. `fee_is_lower_bound` is the tell — check it before trusting a band that wide, and reach for `BLAZE_TRAIN_MAX_FEE_STEPS`/`BLAZE_TRAIN_MAX_FEE_SECONDS` rather than assuming the workload is simply noisy.
