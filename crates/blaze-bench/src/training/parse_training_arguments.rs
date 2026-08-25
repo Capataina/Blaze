@@ -66,6 +66,20 @@ pub enum TrainingArchitecture {
     Contrastive,
     Gemm,
     Moe,
+    // ------------------------------------------- the production round, 2026-08-25
+    //
+    // The owner's direction: the architectures so far are not how real networks
+    // are trained. These four are real architectures with real trainer features
+    // — dropout, label smoothing, AdamW with weight decay, learning-rate
+    // schedules, batch normalisation — kept deliberately light, at MNIST and
+    // tiny-Shakespeare scale rather than ImageNet.
+    //
+    // They are not shape variants of anything. Each poses an execution shape
+    // the repertoire does not already have.
+    GptMini,
+    ResnetMini,
+    LstmChar,
+    Autoencoder,
 }
 
 impl TrainingArchitecture {
@@ -77,6 +91,10 @@ impl TrainingArchitecture {
             "contrastive" | "contr" | "similarity" => Some(Self::Contrastive),
             "gemm" | "tower" | "gemm_epilogue" => Some(Self::Gemm),
             "moe" | "mixture" | "moe_gate" => Some(Self::Moe),
+            "gpt" | "gpt_mini" | "gpt-mini" | "transformer" => Some(Self::GptMini),
+            "resnet" | "resnet_mini" | "resnet-mini" => Some(Self::ResnetMini),
+            "lstm" | "lstm_char" | "lstm-char" | "rnn" => Some(Self::LstmChar),
+            "autoencoder" | "ae" | "autoenc" => Some(Self::Autoencoder),
             _ => None,
         }
     }
@@ -89,10 +107,14 @@ impl TrainingArchitecture {
             Self::Contrastive => "contrastive",
             Self::Gemm => "gemm",
             Self::Moe => "moe",
+            Self::GptMini => "gpt_mini",
+            Self::ResnetMini => "resnet_mini",
+            Self::LstmChar => "lstm_char",
+            Self::Autoencoder => "autoencoder",
         }
     }
 
-    pub fn all() -> [Self; 6] {
+    pub fn all() -> [Self; 10] {
         [
             Self::Cnn,
             Self::Mlp,
@@ -100,7 +122,22 @@ impl TrainingArchitecture {
             Self::Contrastive,
             Self::Gemm,
             Self::Moe,
+            Self::GptMini,
+            Self::ResnetMini,
+            Self::LstmChar,
+            Self::Autoencoder,
         ]
+    }
+
+    /// Whether this workload's objective is reconstruction rather than
+    /// classification.
+    ///
+    /// The autoencoder has no class head and no softmax, so "accuracy" is
+    /// meaningless for it and the trace reports reconstruction error instead.
+    /// Reported as a property rather than inferred from a zero accuracy, which
+    /// is what a broken classifier also looks like.
+    pub fn is_reconstruction(self) -> bool {
+        matches!(self, Self::Autoencoder)
     }
 
     /// The dataset this architecture trains on, for the trace and the report.
@@ -109,15 +146,21 @@ impl TrainingArchitecture {
         // would compile forever and silently mislabel the next architecture
         // that trains on something else; this way the compiler asks.
         match self {
-            Self::Attention => "tiny-shakespeare",
+            // The character corpus: two language models, one transformer and
+            // one recurrent.
+            Self::Attention | Self::GptMini | Self::LstmChar => "tiny-shakespeare",
             // Every other body is `[batch, width] -> [batch, width]`, so an
             // MNIST classifier wraps it in exactly two matmuls — an input
             // embedding and a linear head — around a body of tens of GFLOPs.
+            // The autoencoder is the exception that proves it: same dataset,
+            // no head at all, because its target IS its input.
             Self::Cnn
             | Self::Mlp
             | Self::Contrastive
             | Self::Gemm
-            | Self::Moe => "mnist",
+            | Self::Moe
+            | Self::ResnetMini
+            | Self::Autoencoder => "mnist",
         }
     }
 }
@@ -466,7 +509,13 @@ where
 /// The flag surface, as a string, so `--help` and an error can share it.
 pub fn usage() -> String {
     "\
-usage: <binary> --train <cnn|mlp|attention|contrastive|gemm|moe> [options]
+usage: <binary> --train <ARCH> [options]
+
+  ARCH is one of:
+    cnn mlp attention              the founding set, one per forward class
+    contrastive gemm moe           the no-fusion hunt
+    gpt_mini resnet_mini           the production round: real architectures
+    lstm_char autoencoder          with real trainer features
 
   --steps N              run exactly N steps (what --smoke uses)
   --window-seconds S     settle, then measure for S seconds. Mutually
@@ -534,9 +583,15 @@ mod tests {
 
     #[test]
     fn an_unknown_architecture_names_what_was_expected() {
-        let error = parse(args(&["--train", "resnet"])).unwrap_err();
-        assert!(error.contains("resnet"), "{error}");
+        // The example used to be "resnet", which the production round then
+        // turned into a real alias — so this test began asserting that a valid
+        // architecture was rejected. A name chosen for being *architecturally*
+        // implausible rather than merely absent today is what keeps it honest.
+        let error = parse(args(&["--train", "not-an-architecture"])).unwrap_err();
+        assert!(error.contains("not-an-architecture"), "{error}");
+        // The message lists the canonical set, so it must name both ends of it.
         assert!(error.contains("attention"), "{error}");
+        assert!(error.contains("autoencoder"), "{error}");
     }
 
     #[test]
@@ -774,6 +829,50 @@ mod tests {
         for arch in ["contrastive", "gemm", "moe"] {
             assert!(parse(args(&["--train", arch, "--width", "512"])).is_err(), "{arch}");
             assert!(parse(args(&["--train", arch, "--dim", "512"])).is_err(), "{arch}");
+        }
+    }
+
+    #[test]
+    fn the_production_round_architectures_parse_and_route_to_the_right_corpus() {
+        for (name, expected, dataset) in [
+            ("gpt_mini", TrainingArchitecture::GptMini, "tiny-shakespeare"),
+            ("transformer", TrainingArchitecture::GptMini, "tiny-shakespeare"),
+            ("lstm_char", TrainingArchitecture::LstmChar, "tiny-shakespeare"),
+            ("rnn", TrainingArchitecture::LstmChar, "tiny-shakespeare"),
+            ("resnet_mini", TrainingArchitecture::ResnetMini, "mnist"),
+            ("autoencoder", TrainingArchitecture::Autoencoder, "mnist"),
+            ("ae", TrainingArchitecture::Autoencoder, "mnist"),
+        ] {
+            assert_eq!(TrainingArchitecture::parse(name), Some(expected), "{name}");
+            assert_eq!(expected.dataset(), dataset, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_the_autoencoder_is_a_reconstruction_objective() {
+        // Reported as a property rather than inferred from a zero accuracy,
+        // because a broken classifier looks exactly like a zero accuracy too.
+        for a in TrainingArchitecture::all() {
+            assert_eq!(
+                a.is_reconstruction(),
+                a == TrainingArchitecture::Autoencoder,
+                "{}",
+                a.name()
+            );
+        }
+    }
+
+    #[test]
+    fn the_production_round_exposes_no_shape_flags() {
+        // All four are pinned. A shape flag silently ignored would give a trace
+        // naming a network that was never built.
+        for arch in ["gpt_mini", "resnet_mini", "lstm_char", "autoencoder"] {
+            for flag in ["--width", "--dim", "--experts"] {
+                assert!(
+                    parse(args(&["--train", arch, flag, "128"])).is_err(),
+                    "{arch} {flag}"
+                );
+            }
         }
     }
 

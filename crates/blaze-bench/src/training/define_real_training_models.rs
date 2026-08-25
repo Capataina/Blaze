@@ -71,7 +71,9 @@
 //! there must not be.
 
 use burn::nn::{
-    Embedding, EmbeddingConfig, Gelu, LayerNorm, LayerNormConfig, Linear, LinearConfig, Relu,
+    BatchNorm, BatchNormConfig, Dropout, DropoutConfig, Embedding, EmbeddingConfig, Gelu, LayerNorm,
+    LayerNormConfig, Linear, LinearConfig, Lstm, LstmConfig, Relu,
+    attention::{MhaInput, MultiHeadAttention, MultiHeadAttentionConfig},
     conv::{Conv2d, Conv2dConfig},
     pool::{MaxPool2d, MaxPool2dConfig},
 };
@@ -670,5 +672,443 @@ impl MnistMoeClassifier {
             y = mixed.expect("every block has at least one expert") + residual;
         }
         self.head.forward(y)
+    }
+}
+
+// ==================================================================
+// The production round — real architectures, real trainer features
+// ==================================================================
+//
+// The owner's direction, 2026-08-25: the architectures so far are not how real
+// networks are trained. Everything above is a fusion topology wearing a loss —
+// a body lifted from `networks/` with an embedding and a head bolted on, a
+// constant learning rate, no regularisation and no schedule.
+//
+// These four are real architectures with real trainer features, kept
+// deliberately light: MNIST and tiny-Shakespeare scale, per-run minutes.
+//
+// ```text
+//   gpt_mini      transformer char-LM   dropout, label smoothing, AdamW +
+//                                       weight decay, cosine LR with warmup
+//   resnet_mini   residual CNN          batch norm, skips, label smoothing,
+//                                       step-decay LR
+//   lstm_char     recurrent char-LM     the genuinely different EXECUTION
+//                                       shape: a sequential recurrence
+//   autoencoder   dense autoencoder     a different LOSS and gradient
+//                                       structure — MSE, no softmax anywhere
+// ```
+//
+// # Determinism, which these four make harder and the device settles
+//
+// The verification probe must be a deterministic function of fixed state, and
+// three of these four introduce something that is not. The mechanism that saves
+// it is the same one in every case, and it was read out of the vendored source
+// rather than assumed: **stochastic and stateful layers in this Burn revision
+// branch on `input.device().is_autodiff()`.**
+//
+// ```text
+//   Dropout        returns its input unchanged on a non-autodiff device
+//   RRelu          fixed midpoint slope, identical to LeakyReLU
+//   GaussianNoise  returns its input unchanged
+//   BatchNorm      NOT stochastic, but stateful — on an autodiff device it
+//                  computes batch statistics and UPDATES its running buffers,
+//                  so two consecutive calls give two different answers
+// ```
+//
+// The probe runs `model.valid()` against inputs built on the **plain** device,
+// so all four take their inference branch and the probe is deterministic for
+// free. That is why dropout is left at a real 0.1 here rather than zeroed:
+// zeroing it would remove a trainer feature this round exists to exercise, and
+// it buys nothing the device gating does not already give.
+//
+// **The cost is a limitation of the gate, and it is stated rather than hidden.**
+// On a non-autodiff device these layers take a *different code path*, so the
+// probe verifies the inference graph rather than the training graph. The
+// equivalence claim on `gpt_mini` and `resnet_mini` is therefore narrower than
+// on the earlier workloads: it says the chosen plan computes the framework's
+// answers *on the inference graph*. Nothing here verifies the training graph's
+// arithmetic, and no probe built on `valid()` can.
+
+// ------------------------------------------------------------------ gpt_mini
+
+/// One full pre-norm transformer block: `LN -> MHA -> residual -> LN -> MLP ->
+/// residual`.
+///
+/// This is the shape the round is about. `networks/attention/` is a bare
+/// `QK^T -> softmax -> @V -> proj` core with no normalisation, no MLP sub-layer
+/// and no dropout; a real block wraps that core in four more things, and
+/// whether the core's fusion behaviour survives the wrapping is the question.
+///
+/// # Comparability, stated exactly
+///
+/// This is a **superset** of the measured attention cell, not the same graph.
+/// At `dim 256, seq 256, batch 8, 4 blocks` the core matches the v1 gate shape,
+/// and the block adds two LayerNorms, a 4x MLP, a causal mask fill and dropout
+/// nodes per block. Read a result here as being about a transformer block whose
+/// core is the measured cell — never as a re-measurement of that cell.
+#[derive(Module, Debug)]
+pub struct TransformerBlock {
+    norm_attention: LayerNorm,
+    attention: MultiHeadAttention,
+    norm_feedforward: LayerNorm,
+    feedforward_in: Linear,
+    feedforward_out: Linear,
+    activation: Gelu,
+    dropout: Dropout,
+}
+
+impl TransformerBlock {
+    fn new(dim: usize, heads: usize, expansion: usize, dropout: f64, device: &Device) -> Self {
+        Self {
+            norm_attention: LayerNormConfig::new(dim).init(device),
+            // Dropout is left ON at the configured probability. Burn applies it
+            // to the RAW SCORES, before masking and before the softmax, which
+            // is an unusual placement — it puts an elementwise multiply
+            // immediately upstream of the reduction that this whole project's
+            // intermediate results hinge on. Worth knowing when reading a plan.
+            attention: MultiHeadAttentionConfig::new(dim, heads)
+                .with_dropout(dropout)
+                .init(device),
+            norm_feedforward: LayerNormConfig::new(dim).init(device),
+            feedforward_in: LinearConfig::new(dim, dim * expansion).init(device),
+            feedforward_out: LinearConfig::new(dim * expansion, dim).init(device),
+            activation: Gelu::new(),
+            dropout: DropoutConfig::new(dropout).init(),
+        }
+    }
+
+    /// `[batch, seq, dim]` -> `[batch, seq, dim]`.
+    fn forward(&self, x: Tensor<3>, causal: Tensor<3, Bool>) -> Tensor<3> {
+        // Pre-norm, which is what every modern transformer uses: it is what
+        // makes a deep stack trainable without a warmup long enough to hide the
+        // instability. The residual is added to the UN-normalised input.
+        let normed = self.norm_attention.forward(x.clone());
+        let attended = self
+            .attention
+            .forward(MhaInput::self_attn(normed).mask_attn(causal))
+            .context;
+        let x = x + self.dropout.forward(attended);
+
+        let normed = self.norm_feedforward.forward(x.clone());
+        let hidden = self.activation.forward(self.feedforward_in.forward(normed));
+        let projected = self.feedforward_out.forward(hidden);
+        x + self.dropout.forward(projected)
+    }
+}
+
+/// A real transformer character language model.
+#[derive(Module, Debug)]
+pub struct GptMiniLanguageModel {
+    token_embedding: Embedding,
+    position_embedding: Embedding,
+    embedding_dropout: Dropout,
+    blocks: Vec<TransformerBlock>,
+    norm_final: LayerNorm,
+    head: Linear,
+}
+
+impl GptMiniLanguageModel {
+    pub fn new(
+        vocab: usize,
+        dim: usize,
+        seq: usize,
+        depth: usize,
+        heads: usize,
+        expansion: usize,
+        dropout: f64,
+        device: &Device,
+    ) -> Self {
+        Self {
+            token_embedding: EmbeddingConfig::new(vocab, dim).init(device),
+            position_embedding: EmbeddingConfig::new(seq, dim).init(device),
+            embedding_dropout: DropoutConfig::new(dropout).init(),
+            blocks: (0..depth)
+                .map(|_| TransformerBlock::new(dim, heads, expansion, dropout, device))
+                .collect(),
+            // The final norm before the head, which every GPT-style model
+            // carries and which is easy to leave out — without it the head
+            // reads an un-normalised residual stream whose scale grows with
+            // depth.
+            norm_final: LayerNormConfig::new(dim).init(device),
+            head: LinearConfig::new(dim, vocab).init(device),
+        }
+    }
+
+    /// `[batch, seq]` token ids -> `[batch, seq, vocab]` raw logits.
+    ///
+    /// `causal` comes from Burn's `generate_autoregressive_mask`, where **true
+    /// means masked out**. It is built once by the caller rather than per
+    /// forward: it is a constant of the run, and rebuilding it each step would
+    /// add an allocation and a graph node per step for no reason.
+    pub fn forward(
+        &self,
+        tokens: Tensor<2, Int>,
+        positions: Tensor<2, Int>,
+        causal: Tensor<3, Bool>,
+    ) -> Tensor<3> {
+        let mut y = self.embedding_dropout.forward(
+            self.token_embedding.forward(tokens) + self.position_embedding.forward(positions),
+        );
+        for block in &self.blocks {
+            y = block.forward(y, causal.clone());
+        }
+        self.head.forward(self.norm_final.forward(y))
+    }
+}
+
+// --------------------------------------------------------------- resnet_mini
+
+/// One residual stage: `conv-bn-relu -> conv-bn -> (+ skip) -> relu`.
+///
+/// The skip carries a 1x1 projection **only when the shape changes**, which is
+/// how a real ResNet does it: an identity skip is free, and inserting a 1x1
+/// convolution where the shapes already match would add a matmul per block for
+/// nothing. The `Option` is therefore load-bearing rather than defensive.
+#[derive(Module, Debug)]
+pub struct ResidualStage {
+    conv_a: Conv2d,
+    norm_a: BatchNorm,
+    conv_b: Conv2d,
+    norm_b: BatchNorm,
+    projection: Option<Conv2d>,
+    projection_norm: Option<BatchNorm>,
+    activation: Relu,
+}
+
+impl ResidualStage {
+    fn new(in_channels: usize, out_channels: usize, stride: usize, device: &Device) -> Self {
+        let changes_shape = in_channels != out_channels || stride != 1;
+        Self {
+            conv_a: Conv2dConfig::new([in_channels, out_channels], [3, 3])
+                .with_padding(burn::nn::PaddingConfig2d::Same)
+                .with_stride([stride, stride])
+                .init(device),
+            norm_a: BatchNormConfig::new(out_channels).init(device),
+            conv_b: Conv2dConfig::new([out_channels, out_channels], [3, 3])
+                .with_padding(burn::nn::PaddingConfig2d::Same)
+                .init(device),
+            norm_b: BatchNormConfig::new(out_channels).init(device),
+            projection: changes_shape.then(|| {
+                Conv2dConfig::new([in_channels, out_channels], [1, 1])
+                    .with_stride([stride, stride])
+                    .init(device)
+            }),
+            projection_norm: changes_shape.then(|| BatchNormConfig::new(out_channels).init(device)),
+            activation: Relu::new(),
+        }
+    }
+
+    fn forward(&self, x: Tensor<4>) -> Tensor<4> {
+        // The skip is taken from the INPUT, before either convolution — that
+        // is what makes it a residual connection rather than a second path
+        // through the same computation.
+        let skip = match (&self.projection, &self.projection_norm) {
+            (Some(conv), Some(norm)) => norm.forward(conv.forward(x.clone())),
+            _ => x.clone(),
+        };
+
+        let y = self.activation.forward(self.norm_a.forward(self.conv_a.forward(x)));
+        // No activation before the add: the second normalisation feeds the
+        // residual directly and the ReLU comes after the join. Putting it
+        // before would stop the skip carrying negative values, which is most of
+        // what it is for.
+        let y = self.norm_b.forward(self.conv_b.forward(y));
+        self.activation.forward(y + skip)
+    }
+}
+
+/// A small residual convolutional network for MNIST — nine convolutions.
+///
+/// Real vision training in miniature: batch normalisation, skip connections,
+/// a downsampling stride between stages, and global average pooling instead of
+/// a flatten, which is what every ResNet since the original has used.
+///
+/// # Hypothesis, recorded before measuring
+///
+/// Full-fusion class, with Blaze tying at a small fee. The bench's plain CNN
+/// discovers **zero** merge boundaries forward-only, so the convolutional
+/// family has never offered the merge axis anything; batch norm and the skip
+/// joins add elementwise work between the convolutions, so the interesting
+/// number here is the training-graph boundary count rather than a comparison
+/// against a forward-only verdict that does not exist.
+#[derive(Module, Debug)]
+pub struct ResnetMiniClassifier {
+    stem: Conv2d,
+    stem_norm: BatchNorm,
+    activation: Relu,
+    stages: Vec<ResidualStage>,
+    head: Linear,
+}
+
+impl ResnetMiniClassifier {
+    /// `widths` gives the channel count per stage; the first stage keeps the
+    /// stem's spatial size and each later stage halves it with a stride-2
+    /// convolution.
+    pub fn new(stem_channels: usize, widths: &[usize], device: &Device) -> Self {
+        let mut stages = Vec::with_capacity(widths.len() * 1);
+        let mut channels = stem_channels;
+        for (index, width) in widths.iter().enumerate() {
+            let stride = if index == 0 { 1 } else { 2 };
+            stages.push(ResidualStage::new(channels, *width, stride, device));
+            channels = *width;
+        }
+        Self {
+            stem: Conv2dConfig::new([1, stem_channels], [3, 3])
+                .with_padding(burn::nn::PaddingConfig2d::Same)
+                .init(device),
+            stem_norm: BatchNormConfig::new(stem_channels).init(device),
+            activation: Relu::new(),
+            stages,
+            head: LinearConfig::new(channels, MNIST_CLASSES).init(device),
+        }
+    }
+
+    /// `[batch, 1, 28, 28]` -> `[batch, 10]` raw logits.
+    pub fn forward(&self, images: Tensor<4>) -> Tensor<2> {
+        let mut y = self
+            .activation
+            .forward(self.stem_norm.forward(self.stem.forward(images)));
+        for stage in &self.stages {
+            y = stage.forward(y);
+        }
+        // Global average pooling over the spatial axes, done with `mean_dim`
+        // rather than an adaptive pool module so the graph is an explicit pair
+        // of reductions. Each `mean_dim` keeps its axis at size 1, so the two
+        // calls leave `[batch, channels, 1, 1]` and the flatten is exact.
+        let pooled = y.mean_dim(3).mean_dim(2);
+        self.head.forward(pooled.flatten::<2>(1, 3))
+    }
+}
+
+// ----------------------------------------------------------------- lstm_char
+
+/// A recurrent character language model — the genuinely different execution
+/// shape in this repertoire.
+///
+/// # Hypothesis, recorded before measuring
+///
+/// **The strongest remaining structural hope for a no-fusion winner.** Every
+/// other workload here is a wide feed-forward graph whose operations are
+/// available to the fuser all at once. A recurrence is the opposite: the
+/// timestep loop is a long dependency chain of small kernels, each waiting on
+/// the last, so there is little parallel surface to weld and a fuser that
+/// bundles aggressively may simply be lengthening the critical path.
+///
+/// Burn's `Lstm` is `batch_first` by default and returns **all** timesteps
+/// alongside the final state, which is what a language model needs — one
+/// prediction per position rather than one per sequence.
+#[derive(Module, Debug)]
+pub struct LstmCharLanguageModel {
+    embedding: Embedding,
+    layers: Vec<Lstm>,
+    dropout: Dropout,
+    head: Linear,
+}
+
+impl LstmCharLanguageModel {
+    pub fn new(
+        vocab: usize,
+        embed: usize,
+        hidden: usize,
+        layers: usize,
+        dropout: f64,
+        device: &Device,
+    ) -> Self {
+        let mut stack = Vec::with_capacity(layers);
+        let mut input_width = embed;
+        for _ in 0..layers {
+            // `new(d_input, d_hidden, bias)` — all three positional.
+            stack.push(LstmConfig::new(input_width, hidden, true).init(device));
+            input_width = hidden;
+        }
+        Self {
+            embedding: EmbeddingConfig::new(vocab, embed).init(device),
+            layers: stack,
+            dropout: DropoutConfig::new(dropout).init(),
+            head: LinearConfig::new(hidden, vocab).init(device),
+        }
+    }
+
+    /// `[batch, seq]` token ids -> `[batch, seq, vocab]` raw logits.
+    ///
+    /// No positional embedding, deliberately: a recurrence carries order in its
+    /// state, which is the whole reason it is a different execution shape.
+    pub fn forward(&self, tokens: Tensor<2, Int>) -> Tensor<3> {
+        let mut y = self.embedding.forward(tokens);
+        for layer in &self.layers {
+            // `None` starts from a zero state each batch. Carrying state across
+            // batches would be truncated backpropagation through time, which is
+            // a different training regime and would make each step depend on
+            // the one before — so a step would stop being independent and the
+            // arms could not be compared step for step.
+            let (output, _final_state) = layer.forward(y, None);
+            y = self.dropout.forward(output);
+        }
+        self.head.forward(y)
+    }
+}
+
+// --------------------------------------------------------------- autoencoder
+
+/// A dense MNIST autoencoder — a different loss and gradient structure.
+///
+/// # Hypothesis, recorded before measuring
+///
+/// Genuinely open. Every graph this project has measured ends in a softmax
+/// cross-entropy, so the backward graph has had one shape throughout. This one
+/// has **no classifier head and no softmax anywhere**: its target is its input,
+/// its loss is a mean squared error, and the gradient that enters the network
+/// is a plain elementwise difference rather than a softmax Jacobian. What that
+/// does to the fusion decisions on the backward pass is not something any
+/// existing result predicts.
+#[derive(Module, Debug)]
+pub struct MnistAutoencoder {
+    encoder: Vec<Linear>,
+    decoder: Vec<Linear>,
+    activation: Gelu,
+}
+
+impl MnistAutoencoder {
+    /// `widths` is the encoder's descent, ending at the bottleneck; the decoder
+    /// mirrors it back up to the pixel count.
+    pub fn new(widths: &[usize], device: &Device) -> Self {
+        let mut encoder = Vec::new();
+        let mut width = MNIST_PIXELS;
+        for target in widths {
+            encoder.push(LinearConfig::new(width, *target).init(device));
+            width = *target;
+        }
+        let mut decoder = Vec::new();
+        for target in widths.iter().rev().skip(1) {
+            decoder.push(LinearConfig::new(width, *target).init(device));
+            width = *target;
+        }
+        decoder.push(LinearConfig::new(width, MNIST_PIXELS).init(device));
+        Self {
+            encoder,
+            decoder,
+            activation: Gelu::new(),
+        }
+    }
+
+    /// `[batch, 784]` -> `[batch, 784]` reconstruction.
+    ///
+    /// No activation on the final layer. The inputs are normalised rather than
+    /// bounded to `[0, 1]`, so squashing the output would cap the
+    /// reconstruction below the range of its own target and put a floor under
+    /// the loss that no amount of training could cross.
+    pub fn forward(&self, pixels: Tensor<2>) -> Tensor<2> {
+        let mut y = pixels;
+        for layer in &self.encoder {
+            y = self.activation.forward(layer.forward(y));
+        }
+        let last = self.decoder.len() - 1;
+        for (index, layer) in self.decoder.iter().enumerate() {
+            y = layer.forward(y);
+            if index != last {
+                y = self.activation.forward(y);
+            }
+        }
+        y
     }
 }

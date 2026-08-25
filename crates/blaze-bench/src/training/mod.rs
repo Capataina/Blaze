@@ -40,6 +40,7 @@ pub mod define_real_training_models;
 pub mod load_real_datasets;
 pub mod parse_training_arguments;
 pub mod run_hand_rolled_training_loop;
+pub mod schedule_learning_rate;
 pub mod write_training_trace;
 
 use parse_training_arguments::TrainingArguments;
@@ -57,7 +58,7 @@ pub fn run_training_job(
     device: &burn::prelude::Device,
     observer: &mut dyn TrainingObserver,
 ) -> Result<RunOutcome, String> {
-    let mut workload = build_trainable_workloads::build(arguments, device)?;
+    let (mut workload, schedule) = build_trainable_workloads::build(arguments, device)?;
 
     let mut trace = match arguments.trace.as_ref() {
         Some(path) => TraceWriter::create(path)?,
@@ -80,6 +81,7 @@ pub fn run_training_job(
         workload.as_mut(),
         observer,
         arguments,
+        &schedule,
         &mut trace,
     )?;
 

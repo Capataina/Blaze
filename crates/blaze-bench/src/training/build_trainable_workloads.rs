@@ -51,17 +51,21 @@
 //! changed an answer it never touched.
 
 use super::define_real_training_models::{
-    CharacterLanguageModel, MNIST_PIXELS, MnistContrastiveClassifier,
-    MnistConvolutionalClassifier, MnistGemmTowerClassifier, MnistMoeClassifier,
-    MnistResidualClassifier, build_causal_mask, build_position_ids, max_useful_pooling_depth,
+    CharacterLanguageModel, GptMiniLanguageModel, LstmCharLanguageModel, MNIST_PIXELS,
+    MnistAutoencoder, MnistContrastiveClassifier, MnistConvolutionalClassifier,
+    MnistGemmTowerClassifier, MnistMoeClassifier, MnistResidualClassifier, ResnetMiniClassifier,
+    build_causal_mask, build_position_ids, max_useful_pooling_depth,
 };
+use burn::nn::attention::generate_autoregressive_mask;
 use super::load_real_datasets::{
     self, DeterministicSampler, ImageCorpus, MNIST_IMAGES_HELD, TextCorpus,
 };
 use super::parse_training_arguments::{TrainingArchitecture, TrainingArguments};
+use super::schedule_learning_rate::{LearningRateSchedule, ScheduleKind};
 use burn::module::AutodiffModule;
-use burn::nn::loss::CrossEntropyLoss;
-use burn::optim::{AdamConfig, GradientsParams};
+use burn::nn::loss::{CrossEntropyLoss, CrossEntropyLossConfig, MseLoss, Reduction};
+use burn::optim::momentum::MomentumConfig;
+use burn::optim::{AdamConfig, AdamWConfig, GradientsParams, SgdConfig};
 use burn::prelude::*;
 
 /// What one step is worth reporting about itself.
@@ -184,6 +188,11 @@ struct MnistWorkload<M: MnistLogits> {
     sampler: DeterministicSampler,
     batch: usize,
     device: Device,
+    /// Built once rather than per step, and carrying the label smoothing the
+    /// production round asks for. `smoothing: None` is exactly the previous
+    /// behaviour — the founding arms' loss values are unchanged by this, which
+    /// is checkable against the recorded smoke numbers rather than asserted.
+    loss: CrossEntropyLoss,
     probe_pixels: Tensor<2>,
     label: String,
     shape: Vec<(String, String)>,
@@ -205,8 +214,7 @@ impl<M: MnistLogits> TrainableWorkload for MnistWorkload<M> {
 
         let model = self.model.take().expect("model is only absent mid-step");
         let logits = model.logits(inputs);
-        let loss = CrossEntropyLoss::new(None, &logits.device())
-            .forward(logits.clone(), targets.clone());
+        let loss = self.loss.forward(logits.clone(), targets.clone());
 
         let gradients = loss.backward();
         let gradients = GradientsParams::from_grads(gradients, &model);
@@ -371,6 +379,222 @@ fn sync_training_device(training: &Device) -> Result<(), String> {
         .map_err(|e| format!("training device sync failed: {e:?}"))
 }
 
+// ================================================================
+// The production round's workloads
+// ================================================================
+
+/// Label smoothing per architecture. `None` is plain cross-entropy.
+///
+/// A real classifier smooths its targets; every workload before the production
+/// round did not, and their recorded loss values depend on that. So this is
+/// keyed per architecture rather than switched on globally.
+fn label_smoothing_for(architecture: TrainingArchitecture) -> Option<f32> {
+    match architecture {
+        TrainingArchitecture::ResnetMini => Some(0.1),
+        _ => None,
+    }
+}
+
+impl MnistLogits for ResnetMiniClassifier {
+    fn logits(&self, pixels: Tensor<2>) -> Tensor<2> {
+        let [batch, _] = pixels.dims();
+        self.forward(pixels.reshape([batch, 1, 28, 28]))
+    }
+}
+
+// -------------------------------------------------------- character models
+
+/// Run-constant tensors a character model may need.
+///
+/// Positions and the causal mask are constants of the run, built once and
+/// handed to every step. They are arguments rather than module fields because
+/// a float tensor cannot be a module member at all, and because a `Bool` one
+/// that could be would then be moved by `valid()` — putting the probe's mask on
+/// a different device from its inputs, which is a failure that would surface as
+/// a device mismatch a long way from its cause.
+pub struct CharacterModelInputs {
+    positions: Tensor<2, Int>,
+    causal: Tensor<3, Bool>,
+}
+
+/// The forward surface the two character language models share.
+pub trait CharLogits: AutodiffModule {
+    /// `[batch, seq]` ids -> `[batch, seq, vocab]` raw logits.
+    fn logits(&self, tokens: Tensor<2, Int>, aux: &CharacterModelInputs) -> Tensor<3>;
+}
+
+impl CharLogits for GptMiniLanguageModel {
+    fn logits(&self, tokens: Tensor<2, Int>, aux: &CharacterModelInputs) -> Tensor<3> {
+        self.forward(tokens, aux.positions.clone(), aux.causal.clone())
+    }
+}
+
+impl CharLogits for LstmCharLanguageModel {
+    fn logits(&self, tokens: Tensor<2, Int>, _aux: &CharacterModelInputs) -> Tensor<3> {
+        // A recurrence carries order in its state and cannot look ahead, so it
+        // needs neither a positional embedding nor a causal mask. That absence
+        // is the architecture, not an omission.
+        self.forward(tokens)
+    }
+}
+
+struct CharacterModelWorkload<M: CharLogits> {
+    model: Option<M>,
+    optimiser: burn::optim::ModuleOptimizer,
+    loss: CrossEntropyLoss,
+    corpus: TextCorpus,
+    sampler: DeterministicSampler,
+    batch: usize,
+    seq: usize,
+    vocab: usize,
+    device: Device,
+    inputs: CharacterModelInputs,
+    probe_tokens: Tensor<2, Int>,
+    probe_inputs: CharacterModelInputs,
+    label: String,
+    shape: Vec<(String, String)>,
+}
+
+impl<M: CharLogits> TrainableWorkload for CharacterModelWorkload<M> {
+    fn train_step(&mut self, learning_rate: f64, readback: bool) -> Option<StepMetrics> {
+        let starts = self.sampler.indices(self.batch, self.corpus.len());
+        let (inputs, targets) = self.corpus.gather(&starts, self.seq);
+        let rows = self.batch * self.seq;
+
+        let tokens = Tensor::<2, Int>::from_data(
+            TensorData::new(inputs, [self.batch, self.seq]),
+            &self.device,
+        );
+        let targets =
+            Tensor::<1, Int>::from_data(TensorData::new(targets, [rows]), &self.device);
+
+        let model = self.model.take().expect("model is only absent mid-step");
+        let logits = model.logits(tokens, &self.inputs);
+        // Cross-entropy takes [rows, classes] against [rows], so batch and
+        // sequence fold together and every position becomes its own training
+        // example.
+        let flat = logits.reshape([rows, self.vocab]);
+        let loss = self.loss.forward(flat.clone(), targets.clone());
+
+        let gradients = loss.backward();
+        let gradients = GradientsParams::from_grads(gradients, &model);
+        self.model = Some(self.optimiser.step(learning_rate, model, gradients));
+
+        if !readback {
+            return None;
+        }
+        let predicted = flat.argmax(1).squeeze_dim::<1>(1);
+        let correct: i32 = predicted.equal(targets).int().sum().into_scalar();
+        Some(StepMetrics {
+            loss: loss.into_scalar(),
+            correct: correct.max(0) as usize,
+            total: rows,
+        })
+    }
+
+    fn probe(&mut self) -> (Vec<f32>, usize) {
+        let frozen = self
+            .model
+            .as_ref()
+            .expect("model is only absent mid-step")
+            .valid();
+        let logits = frozen.logits(self.probe_tokens.clone(), &self.probe_inputs);
+        (logits.into_data().iter::<f32>().collect(), self.vocab)
+    }
+
+    fn sync(&self) -> Result<(), String> {
+        sync_training_device(&self.device)
+    }
+
+    fn describe(&self) -> String {
+        self.label.clone()
+    }
+
+    fn shape_fields(&self) -> Vec<(String, String)> {
+        self.shape.clone()
+    }
+
+    fn is_language_model(&self) -> bool {
+        true
+    }
+}
+
+// ------------------------------------------------------------ autoencoder
+
+/// The autoencoder's step, which shares nothing with the classifiers.
+///
+/// Its target **is** its input, so no labels are gathered; its loss is a mean
+/// squared error rather than a cross-entropy, so no softmax appears anywhere in
+/// the forward or the backward graph. That is the whole reason it is in the
+/// repertoire, and it is why it gets its own workload rather than another
+/// `MnistLogits` implementation.
+struct AutoencoderWorkload {
+    model: Option<MnistAutoencoder>,
+    optimiser: burn::optim::ModuleOptimizer,
+    corpus: ImageCorpus,
+    sampler: DeterministicSampler,
+    batch: usize,
+    device: Device,
+    probe_pixels: Tensor<2>,
+    label: String,
+    shape: Vec<(String, String)>,
+}
+
+impl TrainableWorkload for AutoencoderWorkload {
+    fn train_step(&mut self, learning_rate: f64, readback: bool) -> Option<StepMetrics> {
+        let indices = self.sampler.indices(self.batch, self.corpus.count);
+        let (pixels, _labels) = self.corpus.gather(&indices);
+        let inputs = Tensor::<2>::from_data(
+            TensorData::new(pixels, [self.batch, MNIST_PIXELS]),
+            &self.device,
+        );
+
+        let model = self.model.take().expect("model is only absent mid-step");
+        let reconstruction = model.forward(inputs.clone());
+        // `Reduction::Mean`, never `BatchMean` — MSE panics on that variant at
+        // runtime rather than rejecting it at compile time.
+        let loss = MseLoss::new().forward(reconstruction, inputs, Reduction::Mean);
+
+        let gradients = loss.backward();
+        let gradients = GradientsParams::from_grads(gradients, &model);
+        self.model = Some(self.optimiser.step(learning_rate, model, gradients));
+
+        if !readback {
+            return None;
+        }
+        Some(StepMetrics {
+            loss: loss.into_scalar(),
+            // No classes, so no accuracy. Zeroes here would render as 0% and
+            // read as a broken classifier; the architecture's
+            // `is_reconstruction()` is what tells the trace to omit the field.
+            correct: 0,
+            total: 0,
+        })
+    }
+
+    fn probe(&mut self) -> (Vec<f32>, usize) {
+        let frozen = self
+            .model
+            .as_ref()
+            .expect("model is only absent mid-step")
+            .valid();
+        let out = frozen.forward(self.probe_pixels.clone());
+        (out.into_data().iter::<f32>().collect(), MNIST_PIXELS)
+    }
+
+    fn sync(&self) -> Result<(), String> {
+        sync_training_device(&self.device)
+    }
+
+    fn describe(&self) -> String {
+        self.label.clone()
+    }
+
+    fn shape_fields(&self) -> Vec<(String, String)> {
+        self.shape.clone()
+    }
+}
+
 // ------------------------------------------------------------------ shapes
 
 /// Batch size per architecture, matching the measured forward-only cells.
@@ -390,6 +614,13 @@ pub fn batch_size(architecture: TrainingArchitecture) -> usize {
         TrainingArchitecture::Contrastive => 1024,
         TrainingArchitecture::Gemm => 1024,
         TrainingArchitecture::Moe => 256,
+        // The production round. `gpt_mini` matches the measured attention
+        // cell's batch of 8 so its core sits where this project has numbers;
+        // the rest are chosen to keep a step in the tens of milliseconds.
+        TrainingArchitecture::GptMini => 8,
+        TrainingArchitecture::ResnetMini => 64,
+        TrainingArchitecture::LstmChar => 16,
+        TrainingArchitecture::Autoencoder => 256,
     }
 }
 
@@ -432,6 +663,36 @@ pub const MOE_EXPERTS: usize = 4;
 pub const MOE_EXPANSION: usize = 4;
 pub const MOE_DEPTH: usize = 4;
 
+// ------------------------------------------- the production round, 2026-08-25
+//
+// Sized LIGHT on purpose: per-run minutes at MNIST and tiny-Shakespeare scale.
+// `gpt_mini` sits at the measured attention cell's core dimensions so a result
+// there is at least in the neighbourhood of one this project already has.
+
+/// A real transformer block stack. The core matches the v1 gate shape.
+pub const GPT_DIM: usize = 256;
+pub const GPT_SEQ: usize = 256;
+pub const GPT_DEPTH: usize = 4;
+pub const GPT_HEADS: usize = 8;
+pub const GPT_EXPANSION: usize = 4;
+pub const GPT_DROPOUT: f64 = 0.1;
+
+/// Stem channels, then one residual stage per width. Nine convolutions in all:
+/// the stem, two per stage, and a 1x1 projection on each stage that changes
+/// shape — which is stages two and three, since the first keeps 32 channels at
+/// stride 1 and therefore needs no projection.
+pub const RESNET_STEM_CHANNELS: usize = 32;
+pub const RESNET_WIDTHS: [usize; 3] = [32, 64, 128];
+
+pub const LSTM_EMBED: usize = 256;
+pub const LSTM_HIDDEN: usize = 256;
+pub const LSTM_LAYERS: usize = 2;
+pub const LSTM_SEQ: usize = 128;
+pub const LSTM_DROPOUT: f64 = 0.1;
+
+/// The encoder's descent to the bottleneck; the decoder mirrors it.
+pub const AUTOENCODER_WIDTHS: [usize; 3] = [512, 128, 32];
+
 /// Separates the probe batch's index stream from the training one.
 ///
 /// The probe draws from its own sampler so that whether verification ever fires
@@ -453,7 +714,7 @@ const PROBE_STREAM_SALT: u64 = 0xA5A5_1234_C0FF_EE01;
 pub fn build(
     arguments: &TrainingArguments,
     device: &Device,
-) -> Result<Box<dyn TrainableWorkload>, String> {
+) -> Result<(Box<dyn TrainableWorkload>, LearningRateSchedule), String> {
     let training_device = device.clone().autodiff();
     training_device.seed(arguments.seed);
     // The plain device is seeded identically so that anything constructed on it
@@ -468,7 +729,9 @@ pub fn build(
         | TrainingArchitecture::Mlp
         | TrainingArchitecture::Contrastive
         | TrainingArchitecture::Gemm
-        | TrainingArchitecture::Moe => {
+        | TrainingArchitecture::Moe
+        | TrainingArchitecture::ResnetMini
+        | TrainingArchitecture::Autoencoder => {
             let corpus = load_real_datasets::load_mnist_training_images(MNIST_IMAGES_HELD);
             if corpus.count == 0 {
                 return Err("MNIST loaded zero images".into());
@@ -488,6 +751,105 @@ pub fn build(
 
             let optimiser = AdamConfig::new().init();
             let sampler = DeterministicSampler::new(arguments.seed);
+            // `with_smoothing(None)` is the plain cross-entropy every arm
+            // before the production round used; only `resnet_mini` asks for a
+            // value. Built here so all five classification arms share one
+            // construction rather than five that could drift.
+            let classification_loss = CrossEntropyLossConfig::new()
+                .with_smoothing(label_smoothing_for(arguments.architecture))
+                .init(&training_device);
+
+            // ---------------------------------------- the production round
+            //
+            // Both of these build their own optimiser and schedule, so neither
+            // goes through the macro below: a real vision net trains with SGD
+            // and momentum on a step-decayed rate, and an autoencoder has a
+            // different loss entirely.
+            if arguments.architecture == TrainingArchitecture::Autoencoder {
+                let model = MnistAutoencoder::new(&AUTOENCODER_WIDTHS, &training_device);
+                let widths = AUTOENCODER_WIDTHS
+                    .iter()
+                    .map(|w| w.to_string())
+                    .collect::<Vec<_>>()
+                    .join("-");
+                return Ok((
+                    Box::new(AutoencoderWorkload {
+                        model: Some(model),
+                        optimiser: AdamWConfig::new().with_weight_decay(0.01).init(),
+                        corpus,
+                        sampler,
+                        batch,
+                        device: training_device,
+                        probe_pixels,
+                        label: format!(
+                            "autoencoder on MNIST · [{batch}x{MNIST_PIXELS}] -> {widths} -> \
+                             {MNIST_PIXELS}, MSE reconstruction"
+                        ),
+                        shape: vec![
+                            ("batch".into(), batch.to_string()),
+                            ("encoder_widths".into(), widths),
+                            ("objective".into(), "mse-reconstruction".into()),
+                            ("optimiser".into(), "adamw wd=0.01".into()),
+                        ],
+                    }) as Box<dyn TrainableWorkload>,
+                    LearningRateSchedule::fixed(arguments.learning_rate),
+                ));
+            }
+
+            if arguments.architecture == TrainingArchitecture::ResnetMini {
+                let model = ResnetMiniClassifier::new(
+                    RESNET_STEM_CHANNELS,
+                    &RESNET_WIDTHS,
+                    &training_device,
+                );
+                let widths = RESNET_WIDTHS
+                    .iter()
+                    .map(|w| w.to_string())
+                    .collect::<Vec<_>>()
+                    .join("-");
+                // SGD with momentum, which is what a residual vision net is
+                // actually trained with. `with_momentum` takes an Option here,
+                // unlike AdamW's bare-f32 weight decay — the two optimiser
+                // configs in this framework do not share a shape.
+                let optimiser = SgdConfig::new()
+                    .with_momentum(Some(MomentumConfig::new()))
+                    .init();
+                let schedule = LearningRateSchedule {
+                    kind: ScheduleKind::StepDecay {
+                        every: 400,
+                        decay: 0.5,
+                    },
+                    peak: arguments.learning_rate.max(2.0e-2),
+                    warmup_steps: 0,
+                    horizon: 2_000,
+                    floor_fraction: 0.01,
+                };
+                return Ok((
+                    Box::new(MnistWorkload {
+                        model: Some(model),
+                        optimiser,
+                        corpus,
+                        sampler,
+                        batch,
+                        device: training_device,
+                        loss: classification_loss,
+                        probe_pixels,
+                        label: format!(
+                            "resnet_mini on MNIST · [{batch}x1x28x28] -> stem{RESNET_STEM_CHANNELS} \
+                             -> (conv-bn-relu x2 + skip) stages {widths} -> gap -> 10"
+                        ),
+                        shape: vec![
+                            ("batch".into(), batch.to_string()),
+                            ("stem_channels".into(), RESNET_STEM_CHANNELS.to_string()),
+                            ("stage_widths".into(), widths),
+                            ("convolutions".into(), "9".into()),
+                            ("label_smoothing".into(), "0.1".into()),
+                            ("optimiser".into(), "sgd momentum=0.9".into()),
+                        ],
+                    }) as Box<dyn TrainableWorkload>,
+                    schedule,
+                ));
+            }
 
             // One local macro rather than three more copies of the struct
             // literal. It serves the three no-fusion-hunt arms below; the cnn
@@ -499,17 +861,22 @@ pub fn build(
             // came before rather than five separately-written programs.
             macro_rules! mnist_workload {
                 ($model:expr, $label:expr, $shape:expr) => {
-                    Ok(Box::new(MnistWorkload {
+                    Ok((Box::new(MnistWorkload {
                         model: Some($model),
                         optimiser,
                         corpus,
                         sampler,
                         batch,
                         device: training_device,
+                        loss: classification_loss,
                         probe_pixels,
                         label: $label,
                         shape: $shape,
-                    } ) as Box<dyn TrainableWorkload>)
+                    } ) as Box<dyn TrainableWorkload>,
+                    // Every workload predating the production round trained at
+                    // a constant rate, and their numbers must not move because
+                    // the schedule module appeared.
+                    LearningRateSchedule::fixed(arguments.learning_rate)))
                 };
             }
 
@@ -587,13 +954,14 @@ pub fn build(
                     depth,
                     &training_device,
                 );
-                Ok(Box::new(MnistWorkload {
+                Ok((Box::new(MnistWorkload {
                     model: Some(model),
                     optimiser,
                     corpus,
                     sampler,
                     batch,
                     device: training_device,
+                    loss: classification_loss,
                     probe_pixels,
                     label: format!(
                         "cnn on MNIST · [{batch}x1x28x28] -> (conv3x3 -> relu -> pool2) x{depth} \
@@ -606,7 +974,7 @@ pub fn build(
                         ("channels".into(), CONVOLUTIONAL_CHANNELS.to_string()),
                         ("depth".into(), depth.to_string()),
                     ],
-                }))
+                }), LearningRateSchedule::fixed(arguments.learning_rate)))
             } else {
                 // The screen axis. `None` keeps 1025, which is the measured
                 // cell; the alternative — defaulting to a rounder number —
@@ -619,13 +987,14 @@ pub fn build(
                     RESIDUAL_DEPTH,
                     &training_device,
                 );
-                Ok(Box::new(MnistWorkload {
+                Ok((Box::new(MnistWorkload {
                     model: Some(model),
                     optimiser,
                     corpus,
                     sampler,
                     batch,
                     device: training_device,
+                    loss: classification_loss,
                     probe_pixels,
                     label: format!(
                         "mlp on MNIST · [{batch}x{MNIST_PIXELS}] -> [{width} \
@@ -637,11 +1006,142 @@ pub fn build(
                         ("expansion".into(), RESIDUAL_EXPANSION.to_string()),
                         ("depth".into(), RESIDUAL_DEPTH.to_string()),
                     ],
-                }))
+                }), LearningRateSchedule::fixed(arguments.learning_rate)))
             }
         }
+        TrainingArchitecture::GptMini | TrainingArchitecture::LstmChar => {
+            let is_gpt = arguments.architecture == TrainingArchitecture::GptMini;
+            let seq = if is_gpt { GPT_SEQ } else { LSTM_SEQ };
+            let corpus = load_character_corpus_checked(arguments, seq)?;
+            let vocab = corpus.vocab;
+
+            // The causal mask, from Burn's own helper. TRUE MEANS MASKED OUT —
+            // verified in the vendored source rather than assumed, because the
+            // opposite convention would train the model to predict the token it
+            // was just given and the loss would collapse toward zero while
+            // every pass line still read green.
+            let inputs = CharacterModelInputs {
+                positions: build_position_ids(batch, seq, &training_device),
+                causal: generate_autoregressive_mask(batch, seq, &training_device),
+            };
+            let probe_inputs = CharacterModelInputs {
+                positions: build_position_ids(batch, seq, device),
+                causal: generate_autoregressive_mask(batch, seq, device),
+            };
+
+            let probe_starts = DeterministicSampler::new(arguments.seed ^ PROBE_STREAM_SALT)
+                .indices(batch, corpus.len());
+            let (probe_ids, _) = corpus.gather(&probe_starts, seq);
+            let probe_tokens =
+                Tensor::<2, Int>::from_data(TensorData::new(probe_ids, [batch, seq]), device);
+
+            let loss = CrossEntropyLossConfig::new()
+                // Label smoothing on the transformer, as a real language model
+                // is trained; the recurrent model is left plain so the two
+                // differ in architecture rather than in two things at once.
+                .with_smoothing(if is_gpt { Some(0.1) } else { None })
+                .init(&training_device);
+            let sampler = DeterministicSampler::new(arguments.seed);
+
+            if is_gpt {
+                let model = GptMiniLanguageModel::new(
+                    vocab,
+                    GPT_DIM,
+                    seq,
+                    GPT_DEPTH,
+                    GPT_HEADS,
+                    GPT_EXPANSION,
+                    GPT_DROPOUT,
+                    &training_device,
+                );
+                // Cosine with linear warmup, the transformer's schedule. The
+                // horizon is fixed here and NOT taken from the run's length —
+                // see `schedule_learning_rate` for why that distinction is what
+                // keeps the three arms computing the same gradients.
+                let schedule = LearningRateSchedule {
+                    kind: ScheduleKind::CosineWithWarmup,
+                    peak: arguments.learning_rate.max(3.0e-4),
+                    warmup_steps: 100,
+                    horizon: 2_000,
+                    floor_fraction: 0.1,
+                };
+                return Ok((
+                    Box::new(CharacterModelWorkload {
+                        model: Some(model),
+                        optimiser: AdamWConfig::new().with_weight_decay(0.01).init(),
+                        loss,
+                        sampler,
+                        batch,
+                        seq,
+                        vocab,
+                        device: training_device,
+                        inputs,
+                        probe_tokens,
+                        probe_inputs,
+                        label: format!(
+                            "gpt_mini on tiny-Shakespeare · [{batch}x{seq}] -> (LN -> MHA{GPT_HEADS}h \
+                             -> res -> LN -> MLP x{GPT_EXPANSION} -> res) x{GPT_DEPTH} @ {GPT_DIM}d \
+                             -> {vocab} chars"
+                        ),
+                        shape: vec![
+                            ("batch".into(), batch.to_string()),
+                            ("seq".into(), seq.to_string()),
+                            ("model_dim".into(), GPT_DIM.to_string()),
+                            ("heads".into(), GPT_HEADS.to_string()),
+                            ("depth".into(), GPT_DEPTH.to_string()),
+                            ("dropout".into(), GPT_DROPOUT.to_string()),
+                            ("label_smoothing".into(), "0.1".into()),
+                            ("optimiser".into(), "adamw wd=0.01".into()),
+                            ("vocab".into(), vocab.to_string()),
+                        ],
+                        corpus,
+                    }) as Box<dyn TrainableWorkload>,
+                    schedule,
+                ));
+            }
+
+            let model = LstmCharLanguageModel::new(
+                vocab,
+                LSTM_EMBED,
+                LSTM_HIDDEN,
+                LSTM_LAYERS,
+                LSTM_DROPOUT,
+                &training_device,
+            );
+            Ok((
+                Box::new(CharacterModelWorkload {
+                    model: Some(model),
+                    optimiser: AdamWConfig::new().with_weight_decay(0.01).init(),
+                    loss,
+                    sampler,
+                    batch,
+                    seq,
+                    vocab,
+                    device: training_device,
+                    inputs,
+                    probe_tokens,
+                    probe_inputs,
+                    label: format!(
+                        "lstm_char on tiny-Shakespeare · [{batch}x{seq}] -> embed{LSTM_EMBED} -> \
+                         LSTM x{LSTM_LAYERS} @ {LSTM_HIDDEN}h -> {vocab} chars"
+                    ),
+                    shape: vec![
+                        ("batch".into(), batch.to_string()),
+                        ("seq".into(), seq.to_string()),
+                        ("embed".into(), LSTM_EMBED.to_string()),
+                        ("hidden".into(), LSTM_HIDDEN.to_string()),
+                        ("layers".into(), LSTM_LAYERS.to_string()),
+                        ("dropout".into(), LSTM_DROPOUT.to_string()),
+                        ("optimiser".into(), "adamw wd=0.01".into()),
+                        ("vocab".into(), vocab.to_string()),
+                    ],
+                    corpus,
+                }) as Box<dyn TrainableWorkload>,
+                LearningRateSchedule::fixed(arguments.learning_rate.max(2.0e-3)),
+            ))
+        }
         TrainingArchitecture::Attention => {
-            let corpus = load_character_corpus_checked(arguments)?;
+            let corpus = load_character_corpus_checked(arguments, LANGUAGE_MODEL_SEQ)?;
             let seq = LANGUAGE_MODEL_SEQ;
             let vocab = corpus.vocab;
 
@@ -670,7 +1170,7 @@ pub fn build(
                 device,
             );
 
-            Ok(Box::new(LanguageModelWorkload {
+            Ok((Box::new(LanguageModelWorkload {
                 model: Some(model),
                 optimiser: AdamConfig::new().init(),
                 sampler: DeterministicSampler::new(arguments.seed),
@@ -696,7 +1196,7 @@ pub fn build(
                     ("vocab".into(), vocab.to_string()),
                 ],
                 corpus,
-            }))
+            }), LearningRateSchedule::fixed(arguments.learning_rate)))
         }
     }
 }
@@ -706,13 +1206,16 @@ pub fn build(
 /// A corpus shorter than `seq + 1` makes every batch element the same clamped
 /// window, which trains perfectly happily on one sentence and reports a
 /// beautifully falling loss. Caught here rather than discovered in the numbers.
-fn load_character_corpus_checked(arguments: &TrainingArguments) -> Result<TextCorpus, String> {
+fn load_character_corpus_checked(
+    arguments: &TrainingArguments,
+    seq: usize,
+) -> Result<TextCorpus, String> {
     let corpus = load_real_datasets::load_character_corpus(&arguments.data_dir)?;
-    let needed = LANGUAGE_MODEL_SEQ * 16;
+    let needed = seq * 16;
     if corpus.len() < needed {
         return Err(format!(
             "the character corpus is {} characters, which is fewer than the {needed} a \
-             {LANGUAGE_MODEL_SEQ}-character window needs to sample from meaningfully — \
+             {seq}-character window needs to sample from meaningfully — \
              the download is probably truncated",
             corpus.len()
         ));

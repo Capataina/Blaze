@@ -56,7 +56,10 @@ MODE=smoke
 SMOKE_STEPS=30
 REPEATS=3
 
-# The workloads, in the order they were built.
+# The workloads, in the order they were built. Ten of them: three founding, three
+# for the no-fusion hunt, four for the production round — real architectures with
+# real trainer features (dropout, label smoothing, AdamW with weight decay,
+# batch normalisation, learning-rate schedules), kept light.
 #
 # The first three are the founding set, one per forward-only fusion class. The
 # last three were added for the no-fusion hunt, after all three of the first set
@@ -66,7 +69,7 @@ REPEATS=3
 #
 # Overridable so a screen can drive one workload without editing this file:
 #   ARCHITECTURES="moe" scripts/run-real-workloads.sh --smoke
-ARCHITECTURES="${ARCHITECTURES:-cnn mlp attention contrastive gemm moe}"
+ARCHITECTURES="${ARCHITECTURES:-cnn mlp attention contrastive gemm moe gpt_mini resnet_mini lstm_char autoencoder}"
 
 usage () {
   cat <<'USAGE'

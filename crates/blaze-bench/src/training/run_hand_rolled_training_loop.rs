@@ -47,6 +47,7 @@
 //! rules, the spans being compared would not be the same kind of span.
 
 use super::build_trainable_workloads::{StepMetrics, TrainableWorkload};
+use super::schedule_learning_rate::LearningRateSchedule;
 use super::parse_training_arguments::{RunLength, TrainingArguments};
 use super::write_training_trace::{TraceWriter, count, flag, number, text};
 use std::time::Instant;
@@ -259,6 +260,7 @@ pub fn run(
     workload: &mut dyn TrainableWorkload,
     observer: &mut dyn TrainingObserver,
     arguments: &TrainingArguments,
+    schedule: &LearningRateSchedule,
     trace: &mut TraceWriter,
 ) -> Result<RunOutcome, String> {
     let fixed_steps = match arguments.length {
@@ -280,6 +282,7 @@ pub fn run(
             ("smoke", flag(arguments.smoke)),
             ("shape", text(workload.describe())),
             ("learning_rate", number(arguments.learning_rate)),
+            ("learning_rate_schedule", text(schedule.describe())),
             ("seed", text(format!("{:#x}", arguments.seed))),
             (
                 "run_shape",
@@ -327,7 +330,14 @@ pub fn run(
         let readback = step % readback_every == 0;
 
         let step_started = Instant::now();
-        let metrics = workload.train_step(arguments.learning_rate, readback);
+        // The rate is a pure function of the STEP INDEX, never of the run's
+        // length. The three arms take different numbers of steps in the same
+        // measurement window, so a schedule keyed to run length would apply
+        // different rates at the same index — the arms would compute different
+        // gradients, their loss trajectories would diverge, and the cross-arm
+        // identity check that detects binary drift would be destroyed while
+        // presenting as a fusion bug. See `schedule_learning_rate`.
+        let metrics = workload.train_step(schedule.rate_at(step), readback);
         workload.sync()?;
         let step_duration = step_started.elapsed().as_secs_f64();
 
@@ -352,7 +362,14 @@ pub fn run(
             ];
             if let Some(m) = final_metrics.as_ref().filter(|_| readback) {
                 fields.push(("loss", number(m.loss as f64)));
-                fields.push(("accuracy", number(m.accuracy())));
+                // The autoencoder has no classes, so it has no accuracy. The
+                // field is OMITTED rather than written as zero: a zero accuracy
+                // is exactly what a broken classifier produces, and a reader
+                // scanning traces should not have to know which architectures
+                // are reconstruction objectives to tell the two apart.
+                if !arguments.architecture.is_reconstruction() {
+                    fields.push(("accuracy", number(m.accuracy())));
+                }
                 if workload.is_language_model() {
                     fields.push(("bits_per_char", number(m.bits_per_character())));
                 }
@@ -498,7 +515,10 @@ pub fn run(
     if let Some(loss) = outcome.final_loss {
         summary.push(("final_loss", number(loss as f64)));
     }
-    if let Some(accuracy) = outcome.final_accuracy {
+    if let Some(accuracy) = outcome
+        .final_accuracy
+        .filter(|_| !arguments.architecture.is_reconstruction())
+    {
         summary.push(("final_accuracy", number(accuracy)));
     }
     let shape_fields = workload.shape_fields();

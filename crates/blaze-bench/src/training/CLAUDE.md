@@ -48,16 +48,21 @@ training/
 │                                     tiny-Shakespeare from `data/`, and the
 │                                     `DeterministicSampler` that makes both arms
 │                                     draw the same examples. 8 unit tests
-├─ define_real_training_models.rs     the six `#[derive(Module)]` models and the
+├─ define_real_training_models.rs     the ten `#[derive(Module)]` models and the
 │                                     causal mask. The three no-fusion-hunt
 │                                     bodies are TRANSCRIBED from `networks/`,
-│                                     not reinvented. 2 unit tests
+│                                     not reinvented; the four production-round
+│                                     ones are real architectures. 2 unit tests
 ├─ build_trainable_workloads.rs       one training step per architecture, the
 │                                     verification probe, and the shapes that hold
 │                                     each workload inside its measured cell
 ├─ run_hand_rolled_training_loop.rs   the loop, the two-phase run shape, the
 │                                     stability rule and the `TrainingObserver`
 │                                     seam. 5 unit tests
+├─ schedule_learning_rate.rs          cosine-with-warmup and step decay. The rate
+│                                     is a PURE FUNCTION OF THE STEP INDEX, never
+│                                     of the run's length — see the production
+│                                     round below for why. 8 unit tests
 └─ write_training_trace.rs            JSON Lines, hand-rolled. 6 unit tests
 ```
 
@@ -293,6 +298,98 @@ The mixture's 3 → 75 is a **25× expansion**, the largest ratio measured so fa
 That correction landed in `416479e` on 2026-08-24, from an independent review of *exactly this over-reach class*, and this file reintroduced the wide claim in new prose a day later while citing no new counting. It is worth naming as a recurrence rather than a typo: a killed claim came back wearing different words, which is the failure mode a diff-level check cannot see.
 
 `gemm`'s 33 is worth flagging for the opposite reason: this is the graph chosen for having the *least* for fusers to weld, and it still discovers 33 merge decisions once a backward pass is in it. Whatever "matmul-dominated" means forward-only, it does not mean a small plan space under training.
+
+---
+
+## The production round — real architectures with real trainer features
+
+Added 2026-08-25 on the owner's direction: **the architectures so far are not how real networks are trained.** Everything above this section is a fusion topology wearing a loss — a body lifted from `networks/` with an embedding and a head bolted on, a constant learning rate, no regularisation and no schedule. These four are real architectures trained the way real networks are trained, kept deliberately light at MNIST and tiny-Shakespeare scale.
+
+| | shape | what makes it real | hypothesis, recorded before measuring |
+|---|---|---|---|
+| `gpt_mini` | 4 blocks, dim 256, seq 256, batch 8, 8 heads | pre-norm `LN → MHA → res → LN → MLP(4×) → res`, token+positional embeddings, dropout 0.1, label smoothing 0.1, AdamW with weight decay, **cosine LR with warmup** | the intermediate lives here — its bare-attention core carried one at dims 257/258 |
+| `resnet_mini` | 9 convolutions, stem 32, stages 32-64-128, batch 64 | conv-bn-relu with skip connections, 1×1 projections only where the shape changes, global average pooling, label smoothing, **SGD with momentum on a step-decayed rate** | full-fusion class; Blaze ties at a small fee |
+| `lstm_char` | 2 layers, hidden 256, seq 128, batch 16 | Burn's real `Lstm`, dropout between layers, AdamW | **the strongest remaining structural hope for a no-fusion winner** |
+| `autoencoder` | 784-512-128-32-128-512-784, batch 256 | MSE reconstruction, AdamW | genuinely open — see below |
+
+**`lstm_char` is the one to watch, and the reason is structural rather than hopeful.** Every other workload in this tree is a wide feed-forward graph whose operations are available to the fuser all at once. A recurrence is the opposite: the timestep loop is a long dependency chain of small kernels, each waiting on the last, so there is little parallel surface to weld and a fuser that bundles aggressively may simply be lengthening the critical path. Nothing else in the repertoire resembles it — it is a new execution shape rather than a variant of an existing one.
+
+**`autoencoder` is the only workload whose gradient does not begin at a softmax.** Every graph this project has measured, in either regime, ends in a softmax cross-entropy, so the backward graph has had exactly one shape throughout. This one has no classifier head and no softmax anywhere: its target *is* its input, and the gradient entering the network is a plain elementwise difference rather than a softmax Jacobian. What that does to the backward pass's fusion decisions is not something any existing result predicts, which is why its hypothesis is "open" rather than a guess dressed as one.
+
+### Smoked 2026-08-25 — 12 of 12, and all four train
+
+Twenty steps per configuration, ~2m17s total, on a quiet machine immediately after round 6.
+
+```
+                     step 0      step 10      loss over 10 steps
+  gpt_mini     full  8912.0 ms    82.32 ms    4.3445 -> 4.2378
+               none  1899.7       104.12      4.3445 -> 4.2378
+               blaze 1897.6        81.59      4.3445 -> 4.2378
+  resnet_mini  full  6991.8       200.41      2.3428 -> 2.2065
+               none  1440.6       186.66      2.3428 -> 2.2066
+               blaze 1340.3       184.56      2.3428 -> 2.2065
+  lstm_char    full 12481.0       362.78      4.1875 -> 3.2710
+               none  1103.3       272.14      4.1875 -> 3.2710
+               blaze 2385.6       351.35      4.1875 -> 3.2710
+  autoencoder  full  8833.1         6.55      1.0275 -> 1.0092   (MSE)
+               none  1530.9         3.31      1.0275 -> 1.0092
+               blaze 1707.2         6.12      1.0275 -> 1.0092
+```
+
+Indicative only — nothing warmed, no window run, and the Blaze arm is still `Sampling` at step 20 on three of the four. The probe is deterministic on all twelve, which is the load-bearing confirmation of the device-gating argument above: `gpt_mini` carries dropout and `resnet_mini` carries batch normalisation, and both probe identically twice.
+
+Boundary counts under autodiff: `lstm_char` **134**, `gpt_mini` **94**, `resnet_mini` **49**. The recurrent model has the largest plan space in the entire repertoire, which is worth holding against its no-fusion hypothesis rather than assuming the two agree — "many merge decisions available" and "fusion pays here" are different claims. `autoencoder` reports none: at 6 ms a step it had not left `Warming` by step 20, and discovery's window runs to the end of warming.
+
+### The cross-arm check passes, and its one interesting divergence is batch norm
+
+```
+  arch          stock_full vs blaze_adaptive    stock_none vs stock_full
+  gpt_mini      EXACT, every digit              2.360e-07
+  resnet_mini   EXACT, every digit              6.390e-05
+  lstm_char     EXACT, every digit              0
+  autoencoder   EXACT, every digit              0
+```
+
+**The left column is the check.** `stock_full` and `blaze_adaptive` are different binaries compiled against different Burn checkouts, and they agree to every recorded digit on all four workloads. That is the drift detector reporting no drift.
+
+The right column is the arm deliberately running a different fusion plan, and it differs at f32 accumulation-order magnitude — identical where the plan is identical, epsilon apart where it is not, which is the pattern already on record for the CNN.
+
+**`resnet_mini`'s 6.4e-5 is 270× the transformer's and is not a defect.** Two mechanisms compound it, and both are batch norm. Its variance is a sum of squares, which is the most accumulation-order-sensitive reduction anywhere in this tree; and its running statistics carry each step's difference forward into the next, through nine normalisation layers. So a machine-epsilon difference at step 0 is amplified rather than damped by step 10. Anyone reading a larger number here later should check whether the two same-plan arms still agree exactly before suspecting drift — that is the discriminator, not the size of the gap.
+
+### Comparability, stated exactly, because `gpt_mini` will be read as an attention result
+
+`gpt_mini` is a **superset** of the measured attention cell, not a re-measurement of it. Its core sits at the v1 gate's dimensions — dim 256, seq 256, batch 8, 4 blocks — and a full block adds two LayerNorms, a 4× MLP sub-layer, a causal mask fill and dropout nodes on top of that core. Read a result here as being about a transformer block whose core is the measured cell. `resnet_mini` has no forward-only counterpart at all: the bench's plain CNN discovers **zero** merge boundaries, so there is no verdict to compare against and the interesting number is its training-graph boundary count.
+
+### Determinism, which three of these four threaten and the device settles
+
+The probe must be a deterministic function of fixed state. Dropout, batch normalisation's running statistics, and a stochastic activation would all break that — and the mechanism that saves it is the same in every case, **read out of the vendored source rather than assumed**: stochastic and stateful layers in this Burn revision branch on `input.device().is_autodiff()`.
+
+```
+  Dropout        returns its input unchanged on a non-autodiff device
+  RRelu          fixed midpoint slope, identical to LeakyReLU
+  GaussianNoise  returns its input unchanged
+  BatchNorm      NOT stochastic, but STATEFUL — on an autodiff device it
+                 computes batch statistics and updates its running buffers,
+                 so two consecutive calls give two different answers
+```
+
+Those four are the complete inventory of `is_autodiff` branches in `burn-nn`. The probe runs `model.valid()` against inputs built on the **plain** device, so all four take their inference branch and the probe is deterministic for free. That is why dropout is left at a real 0.1 rather than zeroed: zeroing it would remove a trainer feature this round exists to exercise, and it buys nothing the device gating does not already give.
+
+**The cost is a narrower equivalence claim, and it is stated rather than hidden.** On a non-autodiff device these layers take a *different code path*, so the probe verifies the **inference** graph rather than the training graph. On `gpt_mini` and `resnet_mini` the gate therefore says the chosen plan computes the framework's answers on the inference graph. Nothing verifies the training graph's arithmetic, and no probe built on `valid()` can.
+
+### Three framework traps this round walked into, all found by reading the source first
+
+- **`generate_autoregressive_mask` returns `true` for MASKED OUT.** The opposite convention would train the model to predict the token it was just given; the loss would collapse toward zero and every pass line would still read green. Confirmed twice in the vendored source — the helper's own test expects the upper triangle `true`, and `mha.rs` consumes it as `mask_fill(mask, min_float)`.
+- **`MseLoss` panics at runtime on `Reduction::BatchMean`.** It supports `Mean`, `Auto` and `Sum`, and its match arm is `other => panic!`. The autoencoder uses `Reduction::Mean`.
+- **The two optimiser configs do not share a shape.** `AdamWConfig::with_weight_decay` takes a bare `f32` and defaults **on** at 1e-4; `SgdConfig::with_momentum` takes an `Option<MomentumConfig>` and must be wrapped in `Some`. Their gradient-clipping fields are even spelled differently — `grad_clipping` against `gradient_clipping`.
+
+### Why the learning-rate schedule is hand-rolled when Burn ships one
+
+Burn has `SequentialLrSchedulerConfig`, and cosine-with-warmup is literally its own doc example — two schedulers, one milestone. It was not used, and the reason is a property this rig needs that the framework's does not provide.
+
+`LrScheduler::step(&mut self) -> LearningRate` is **stateful**: it advances an internal counter and takes no step index. `schedule_learning_rate::rate_at(step)` is a **pure function of the step index**. The three arms are separate processes taking different numbers of steps in the same measurement window, and a stateful scheduler that desynchronised — one missed call on a branch, one double call — would have them applying different rates at the same index, computing different gradients, and diverging in loss. That divergence is the exact signal this rig uses to detect that the two binaries have drifted apart, so a schedule that could produce it would be destroying the instrument that detects it, and the symptom would read as a fusion bug.
+
+The pure version is also testable without a GPU, and it avoids `init()` returning a `Result` that panics on a learning rate above 1.0. Burn's remains the right choice for an ordinary training job; it is the wrong one here.
 
 ---
 
