@@ -723,6 +723,12 @@ between this session's `add` and `commit`          `add` and `commit` that no
 
 **The form that is actually safe is `git commit -F <message-file> -- <paths>`.** The pathspec form reads the working tree at the named paths and ignores the index entirely, in one operation with no window. Reach for it by default in this repository.
 
+**It has one blind spot, and it cost a commit on 2026-08-25: the pathspec form only matches paths git already knows about.** An *untracked* file inside a named directory is silently omitted and the commit still succeeds. `7466a43` named `crates/blaze-bench/src/training` as a pathspec, committed the eight tracked files under it, and left `schedule_learning_rate.rs` — a new file — out. The same commit's `mod.rs` declares `pub mod schedule_learning_rate;`, so **a checkout of that SHA cannot compile**: `E0583, file not found for module`. The build, the 55 passing tests and the 12/12 smoke in its body were all true of the working tree and none of them was true of the commit.
+
+So a commit that adds a NEW file needs `git add <the new files>` first, and the pathspec form after. The two are complementary rather than alternatives — `add` makes an untracked file visible to the pathspec, and the pathspec still protects against the shared index.
+
+The check that catches it is the one already prescribed below, run properly: **`git show --stat` against the file list you intended, counting.** Eight files landed where nine were intended, and the missing one was the subject of half the commit message. Reading the stat and recognising the names is not enough; the count has to be checked.
+
 The remaining check is unchanged and still earns its place, because it is what caught both attempts: **read `git show --stat` after committing against the file list you intended**, rather than trusting that the commit succeeded. Recovery while nothing is pushed is `git reset --soft` followed by `git restore --staged <the other session's paths>`, which returns their work to the working tree untouched.
 
 ---
