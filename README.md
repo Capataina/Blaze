@@ -8,13 +8,30 @@ Blaze is a research project asking one question: when a deep-learning framework 
 
 It is built against [Burn](https://github.com/tracel-ai/burn) and its CubeCL GPU stack, in Rust, evaluated on Apple Silicon via Metal.
 
-**Status as of 2026-08-23: no code yet.** This README is the design and the plan. The first experiment has not been run, and the central premise is deliberately unproven — see [The gate](#the-gate).
+**Status as of 2026-08-25: 1.0.0 — built, measured, and the premise held.** The gate described below was passed on 2026-08-23, the runtime planner shipped on 2026-08-24, and the measurement campaign closed on 2026-08-25 with one architecture witnessing each fusion class **under real training with a backward pass**:
+
+```
+intermediate   mixture-of-experts   13.2% faster than the BEST setting a stock
+               (moe, MNIST)         user can choose — a plan stock Burn cannot
+                                    express at any setting. Also attention@257
+                                    (4.9% past best) and attention@258
+no fusion      lstm_char            19.6% faster than the framework default,
+               (Burn's own Lstm)    found by the planner live and verified
+full fusion    everything else      the mlp family, cnn, contrastive, and the
+                                    remaining attention shapes
+```
+
+Every one of those choices was made by the planner on live training steps and checked for numerical equivalence with the two plans proven to execute differently. The honest half travels with them: on `lstm_char`, a user who *already knows* to disable fusion measures 3.4% ahead of Blaze's settled rate on this data, and that loss is stated rather than smoothed — see [When stock Burn is the better choice](#when-stock-burn-is-the-better-choice).
+
+Sections below written in the future tense date from the design phase and are kept as the record of what was planned; where a claim has since been measured, the measurement is named inline. **Tense alone is not the guide, and one section in particular is not:** [Design of the full system](#design-of-the-full-system) describes the complete design — contracts, guarded persistence, the numerical-policy set — in the present tense, and its **guard layer is deferred to v3**, built in `blaze-core` but not wired into the live path. What ships in its place is the drift detector described under [Your shapes change during the run](#your-shapes-change-during-the-run).
 
 ---
 
 ## Contents
 
 - [What Blaze is](#what-blaze-is)
+- [Using Blaze, if you already use Burn](#using-blaze-if-you-already-use-burn)
+- [When Blaze is the better choice — and when it is not](#when-blaze-is-the-better-choice--and-when-it-is-not)
 - [Why — the limitation, verified in Burn's source](#why--the-limitation-verified-in-burns-source)
 - [What Burn actually does today](#what-burn-actually-does-today)
 - [Why nobody has done this, and why it might work anyway](#why-nobody-has-done-this-and-why-it-might-work-anyway)
@@ -27,6 +44,7 @@ It is built against [Burn](https://github.com/tracel-ai/burn) and its CubeCL GPU
 - [Scope boundaries](#scope-boundaries)
 - [Risks](#risks)
 - [Prior art](#prior-art)
+- [Related work in this workspace](#related-work-in-this-workspace)
 - [References](#references)
 
 ---
@@ -112,7 +130,9 @@ fn main() {
 }
 ```
 
-Everything after that is your ordinary code. The planner observes executions as they happen, tries candidate partitions across successive steps, and settles on the fastest one that computes the same answer.
+Everything after that is your ordinary code. The planner observes executions as they happen, tries candidate partitions across successive steps, and settles on the fastest one — then checks that the winner computes the same answer before keeping it.
+
+**The equivalence check is caller-driven, and the order matters.** As shipped, the planner runs inside a sync hook and has no access to your model, so it cannot fingerprint a candidate on its own. It selects on speed, then verifies the *winner* against the framework's plan using a probe your application supplies, and abandons the choice permanently if the numbers moved. Supply no probe and you still get selection — and `describe_choice` tells you, in those words, that the choice is **unverified**.
 
 ### What it actually does, and when it is worth it
 
@@ -126,11 +146,11 @@ periodically        the winner is re-checked against the runner-up, backing
                     selection immediately
 ```
 
-Selection pays for itself in seconds of training on the workloads measured here. Anyone training long enough to care about a few percent of throughput trains for orders of magnitude longer than selection costs — and if you are training for two minutes, you do not need this and should pick a setting by hand.
+Selection pays for itself in seconds of training on the forward-only bench. **Under a real training step it is minutes, not seconds**, because the backward pass roughly triples the step and adds an order of magnitude more merge boundaries to search: on `attention@257` Blaze takes the lead 35 minutes in against the *best* setting a stock user could have guessed and 21 minutes in against the framework default; on `lstm_char` it is 25 minutes against the default; and on `moe` it is **already ahead of the best stock setting before it has finished selecting**, with the entire fee charged. Anyone training long enough to care about a few percent of throughput trains for orders of magnitude longer than selection costs — and if you are training for two minutes, you do not need this and should pick a setting by hand.
 
-**It cannot break your run.** Every failure path — a candidate that will not build, a numerical rejection, an exhausted budget — falls back to Burn's own plan and records why. The worst outcome is that it achieves nothing.
+**It cannot break your run.** Every failure path — a candidate that will not build, a numerical rejection, an exhausted budget — falls back to Burn's own plan and records why. The worst outcome is that it achieves nothing. (On the shipped runtime path the numerical rejection fires on the settled *winner* rather than on each candidate, per the scoping below; on the offline bench it fires per candidate.)
 
-**It will not change your numbers.** Every candidate is fingerprinted against the framework's own output before it is allowed to compete, and any plan that changes a prediction is rejected however fast it is.
+**It will not change your numbers.** Any plan that changes a prediction is rejected however fast it is. Two scopes, because they differ and the difference is worth knowing: the offline bench fingerprints **every candidate** before it competes, while the shipped runtime path fingerprints the **winner** — the only plan whose arithmetic ever reaches you — using the probe you supply. Measured on the live path under real training on `attention@257`, `attention@258`, `moe` and `lstm_char`: equivalent every time, with the two plans proven to have executed differently rather than assumed to. The rejection branch has fired in unit tests and has never yet needed to fire on hardware, because no plan measured here has diverged.
 
 ### Inspecting what it chose
 
@@ -173,11 +193,15 @@ stock user     run with fusion  +  run without  +  decide    ← two runs
 adaptive       one run, decided from measurement             ← one run
 ```
 
-Measured here, the answer genuinely is not guessable: the *same* MLP wants full fusion at width 1024 and loses 19% to it at width **1025**. One unit apart, opposite answers. Nobody predicts that.
+Measured here, the answer genuinely is not guessable: on the forward-only bench the *same* MLP wants full fusion at width 1024 and loses 17–19% to it at width **1025**. One unit apart, opposite answers. Nobody predicts that.
+
+The governing variable turned out to be **alignment**, not oddness — width 1032 is even, is not a power of two, is divisible by the vector width, and behaves like 1024. And the regime moves the answer again: put a backward pass under that same MLP at 1025 and the verdict **inverts**, full fusion beating no fusion by 43% per step (106.1 ms against 152.2). Two variables nobody guesses, in opposite directions, on one model. That is the argument in one workload.
 
 ### An intermediate plan wins — which stock cannot express at any setting
 
-On the attention stack an intermediate partition beats both endpoints by 4.22%, bit-identically. There is no configuration of stock Burn that produces it. Its best available choice is already behind before Blaze has spent anything.
+On the attention stack an intermediate partition beats both endpoints by 4.22%, bit-identically — that figure is the **forward-only bench**, which is the controlled instrument, and it was the result that passed the gate.
+
+It survived the harder regime. Under real training with a backward pass the planner finds intermediates unaided on `attention@257` (4.9% past the best stock setting) and `attention@258`, and on a **mixture-of-experts** model the same mechanism is worth **13.2% past the best setting stock Burn can be configured into** — 122.91 ms/step against 141.52, reproduced across both repeats, both settling on the same partition at the same step and both verified equivalent. There is no configuration of stock Burn that produces any of them. Its best available choice is already behind before Blaze has spent anything.
 
 ### Short training — you should not be tuning at all, so set it and forget it
 
@@ -187,7 +211,9 @@ The honest framing is that the cost of a *human decision* never appears in a ben
 
 ### Your shapes change during the run
 
-A batch that shrinks at the end of an epoch, variable sequence lengths, a fine-tuning stage at a different resolution. Stock Burn's setting is fixed for the process; Blaze's contract records the shape a choice was made under and re-selects when it stops holding.
+A batch that shrinks at the end of an epoch, variable sequence lengths, a fine-tuning stage at a different resolution. Stock Burn's setting is fixed for the process; Blaze re-selects when its choice stops paying.
+
+**What ships today is the drift detector, not the full contract.** The guard layer described in [Design of the full system](#design-of-the-full-system) — the fingerprint recording alignment, stride, dtype and device alongside the winner — is built in `blaze-core` and deliberately **deferred to v3**; it stopped being a v2 blocker once plans were shown to be switchable inside one process. What the live path actually does is watch the settled rate against a 5,000-step horizon and reopen selection when it drifts. Observed doing exactly that on a 6,000-step run: settled at step 691, reopened at 5691, re-settled at 5996, and re-verified automatically.
 
 ### You have several models, or move to different hardware
 
@@ -244,12 +270,15 @@ The scenario chosen for it should be one where **an intermediate partition beats
 
 This makes the cost visible rather than hidden, which is what makes the eventual win believable.
 
+**This was built.** `crates/blaze-gui` is the demonstration above, running: `cargo run -p blaze-gui --release`. One thing it deliberately does *not* do is train — it is an arithmetic simulator over the measured rates, fees and settle steps recorded in `results/`, because the app exists to show a proven result rather than to re-prove it, and simulation is what lets three columns race at once, at 1×–25× speed, on a shape you choose. Measured shapes are labelled measured; anything interpolated is labelled an estimate.
+
 ### When stock Burn is the better choice
 
 Stating this plainly is what makes the rest credible.
 
 - **You already know the answer, and the shape never changes.** A fixed production graph you have already benchmarked and pinned. Selection would re-derive a known result and charge you for it.
-- **You need bit-reproducible timing across runs for its own sake.** Adaptive measures, and measurement means the first steps of two runs may differ in which plan they used. The *numbers* are unaffected — every candidate is checked for numerical equivalence before it can be selected — but the timing profile is not identical.
+- **You need bit-reproducible timing across runs for its own sake.** Adaptive measures, and measurement means the first steps of two runs may differ in which plan they used. The *numbers* are unaffected — the selected plan is checked for numerical equivalence before it is kept — but the timing profile is not identical.
+- **You already know the answer AND the correct answer is the non-default one.** Measured on `lstm_char`: against Burn's default of full fusion Blaze is 19.6% faster, but against a user who has already learned to disable fusion, Blaze's settled rate measures **3.4% behind** and never crosses on this data. Part of that gap is a measurement asymmetry — Blaze's window arrives pre-heated by its own selection fee while the stock screens are cold — but no clean same-thermal-state comparison exists here, so the loss stands as measured.
 - **A run so short that selection never completes.** Blaze falls back to Burn's plan, so nothing is lost, but nothing is gained either.
 
 The pattern is that stock wins exactly when the answer is already known and stable. Every other case is one where somebody has to find out, and finding out is what this automates.
@@ -368,7 +397,9 @@ A tiny tractable search space sits directly beside an enormous intractable one. 
 
 Add persistent caching — CubeCL already has the machinery — and the search is paid once ever rather than once per process. That asymmetry is the project's central justification.
 
-**Honestly unverified:** we searched Burn's issue tracker for a prior attempt at plan-level measurement and found nothing either way. That is absence of evidence, not evidence of absence. Ask in their Discord before building deeply.
+**Honestly unverified:** we searched Burn's issue tracker for a prior attempt at plan-level measurement and found nothing either way. That is absence of evidence, not evidence of absence.
+
+This line originally ended "ask in their Discord before building deeply", and **that step was deliberately dropped** rather than forgotten: it puts an async dependency on strangers directly on the critical path with no known latency, and the answer may never arrive. What replaced it is entirely under our own control and was run — `git log -S` over the fusion decision path, message greps, and closed-PR archaeology against a full clone. It found nothing either way, and Burn's squashed one-line commit bodies carry no reasoning, so this stays weak evidence rather than a clean negative. The residual risk — that maintainers tried plan-level measurement and rejected it for a reason that never reached the code — is simply accepted.
 
 ---
 
@@ -389,6 +420,8 @@ v2   Pick the winner at runtime, cache it under a guard      the actual system
 v3   Does the winner differ by device?                       the headline claim
        Apple picks P2, NVIDIA picks P3 — rent a GPU for an afternoon
 ```
+
+**Outcome, 2026-08-23–25: v1 passed, v2 shipped, v3 is still open.** The gate found an intermediate partition that is the global optimum on attention — faster than fusing everything *and* faster than fusing nothing, at 7–17× the noise band, bit-identical. v2 followed the next day: the runtime planner now finds such plans on live training steps and verifies them. v3, the cross-device claim, is untouched — every number in this repository is Apple M5, and whether the winner *differs* by device is exactly as unproven as it was on day one.
 
 **The accepted risk, stated plainly:** Blaze has no fallback. If v1 finds no gap, the project becomes a negative-result write-up rather than the system described here. This is a known and deliberately accepted bet, taken 2026-08-23. It is why the gate is two days rather than two months, and why it comes first.
 
@@ -481,6 +514,8 @@ MNIST enters later, only for a demo loss curve a human recognises.
 v1 measures a **microbenchmark, not a workload** — one subgraph, forward only, steady state. Training adds an optimiser, autograd bookkeeping, gradient allocation and data loading, all of which is variance that hides the signal.
 
 **Known trap:** the backward pass emits its own operations into the same fusion stream, so a forward-only measurement covers roughly a third of a training step. Forward-only is a *screening* result, sufficient to justify continuing and never sufficient for the paper. (Reasoned from Burn's architecture, not yet verified in source.)
+
+**Verified by measurement, 2026-08-24 — and it is worse than a caveat about magnitude.** Counting the merge boundaries the planner's own discovery window finds, forward-only against a real training step, the counts do not merely rise, they rise by an order of magnitude: `cnn 0 → 16`, `mlp 5 → 51`, `attention 5–8 → 99`. The CNN's rises **from zero**, so a graph offering no merge decision at all forward-only offers sixteen once the backward pass is in it. The consequence, measured across seven rounds in 2026-08-25: a forward-only verdict does not transfer to a training step even in its **sign**. All six forward-only no-fusion winners defect to another class under training, and training then produces its own no-fusion winner on a recurrent model the forward screens never flagged. The two class maps are kept deliberately separate — the sign flip is the finding, not a discrepancy to reconcile away.
 
 ```
 v1      one subgraph, forward only, median of ~100        screening
@@ -625,30 +660,46 @@ Blaze should be valuable for model servers, repeated local inference, training, 
 
 ## Repository layout
 
-**Nothing below exists yet.** Directories are created when they hold something; empty scaffolding is not progress.
+Directories are created when they hold something; empty scaffolding is not progress. Everything without a `(planned)` marker now exists — the three that keep theirs still hold nothing.
 
 ```
 Blaze/
 ├─ README.md              this file
 ├─ CLAUDE.md              agent-facing state, decisions, traps, next actions
 ├─ .gitignore             written early so a Burn checkout can never be committed
+├─ Cargo.toml             workspace root — excludes vendor/ AND blaze-baseline,
+│                         which resolves `burn` from the other checkout and so
+│                         carries its own lockfile
+├─ burn.toml              Burn's runtime config, and the experiment's independent
+│                         variable — the driver scripts rewrite it between runs
 │
-├─ crates/                (planned)
-│  ├─ blaze-core/            planner, candidate, contract, validator, cache, fingerprint
-│  ├─ blaze-burn/            the Burn adapter
-│  └─ blaze-bench/           experiment runner
+├─ crates/
+│  ├─ blaze-core/            planner, candidate, contract, validator, cache, fingerprint.
+│  │                         ZERO dependencies — it unit-tests with no GPU
+│  ├─ blaze-burn/            the Burn adapter, the only crate that knows both sides
+│  ├─ blaze-bench/           experiment runner, and the real training workloads
+│  ├─ blaze-baseline/        the stock arm: the same workloads against PRISTINE Burn,
+│  │                         so the patch itself can be priced
+│  └─ blaze-gui/             the interactive simulator — no Burn dependencies at all
+│
+├─ design/                visual-design artefacts and the iteration record
+├─ research/              dated external-evidence packets
+├─ results/               raw measurement evidence, one dated directory per block,
+│                         plus the all-runs rollup and the takeover claims
+├─ data/                  GITIGNORED — datasets fetched by run-real-workloads.sh
 │
 ├─ experiments/           (planned) one directory per experiment, inputs beside outputs
-├─ results/               (planned) machine-readable measurements
 ├─ visualisations/        (planned) plan graphs, timelines, heatmaps
 ├─ paper/                 (planned)
 │
-├─ patches/               (planned) TRACKED — the diff against pinned Burn
+├─ patches/               TRACKED — the diff against pinned Burn
 │  └─ burn.patch
 ├─ scripts/               setup-burn.sh, compare-patch-overhead.sh,
-│                         compare-adaptive-against-stock.sh, measure-crossover.sh
+│                         compare-adaptive-against-stock.sh, measure-crossover.sh,
+│                         run-real-workloads.sh, sweep-ops-per-kernel.sh and the
+│                         screens — the measurement protocol's outer loop
 │
-└─ vendor/                (planned) GITIGNORED ENTIRELY
+└─ vendor/                GITIGNORED ENTIRELY
    ├─ burn-stock/            clean pinned Burn        — the baseline
    └─ burn-blaze/            same pin + patch applied — the treatment
 ```
@@ -696,7 +747,13 @@ cargo build --release \
 ./scripts/compare-patch-overhead.sh            # branch 1: the patch is free when unused
 ./scripts/compare-adaptive-against-stock.sh    # branch 2: adaptive vs both stock settings
 ./scripts/measure-crossover.sh                 # the fee, the rate, and where they cross
+./scripts/run-real-workloads.sh --full         # branch 4: the same fight on a REAL
+                                               # training run with a backward pass —
+                                               # the 27-run settle-then-window protocol
+                                               # (--smoke for a 9-configuration check)
 ```
+
+Branch 4 is the one that produces the class map in the status block at the top of this file, and it is the only arm that measures a training step rather than a forward pass. Its raw traces land in `results/`, one dated directory per measurement block; `results/takeover-claims.md` computes the crossover claims from the committed medians, showing its arithmetic.
 
 A stranger reproducing the numbers on their own machine is the definition of done. If they cannot, this is a demo rather than a result.
 
@@ -755,7 +812,7 @@ The narrow, honest claim: **fusion-plan adaptation, measured at runtime, in a dy
 
 ## References
 
-**Burn / CubeCL source** (read 2026-08-23, `tracel-ai/burn` and `tracel-ai/cubecl` at `main`)
+**Burn / CubeCL source** (read 2026-08-23 at `main`, then re-verified against the pins every number in this repository cites: `tracel-ai/burn` at `2c06be351006851d42fdb6df16b976f4a82d9747`, workspace version `0.22.0-pre.2`, and `tracel-ai/cubecl` at `48348968468e433235be3db6e7c344c34bc446c0` as pinned by Burn's own manifest. Machine: Apple M5, macOS 26.5.2, rustc 1.96.0. Paths below are relative to `crates/` inside the checkout.)
 
 - `crates/burn-cubecl-fusion/src/engine/scoring.rs` — the fusion cost model
 - `crates/burn-fusion/src/search/block.rs` — `find_best_optimization_index`
@@ -775,4 +832,4 @@ The narrow, honest claim: **fusion-plan adaptation, measured at runtime, in a dy
 
 ---
 
-*Blaze is a research project. Its central claim is currently unproven by design, and the first experiment exists to find out whether it should continue.*
+*Blaze is a research project. Its central claim was unproven by design, and the first experiment existed to find out whether it should continue — it did. As of 1.0.0 the claim is measured on one device across ten-plus architectures, with each fusion class witnessed under real training, and every win reported beside the cases where stock Burn is still the better choice. Whether the winning plan differs by **device** — v3, the headline claim — remains untested, and the write-up is the deliverable.*
