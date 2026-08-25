@@ -56,14 +56,16 @@ the bench            `select_best_plan` in lib.rs — the whole protocol
   (exhaustive 2ⁿ)                                 │
                                                   └─▶ report
 
-the runtime          blaze-burn's live-step driver, which imports exactly
-  enumerate_forward_round ─▶ (its own sampling) ─▶ drift
-  (greedy rounds)                                    │
-                                                     └─▶ NO confirm,
-                                                         NO verify
+the runtime          blaze-burn's live-step driver
+  enumerate_forward_round ─▶ (its own sampling, 3σ gate) ─▶ drift
+  (greedy rounds)                                             │
+                                                              └─▶ verify the
+                                                                  WINNER only,
+                                                                  via a caller
+                                                                  probe (task 27)
 ```
 
-**The runtime consumes only two of core's modules** — `enumerate_partition_space::enumerate_forward_round` and `track_selection_drift::DriftTracker` (verified: those are the only `use blaze_core` lines in `blaze-burn/src`). It does its own sampling and its own gate, because a planner inside somebody else's training loop cannot start a clock or run an extra pass. `guard/` is imported by neither.
+**The runtime consumes three of core's surfaces** — `enumerate_partition_space::{enumerate_forward_round, Candidate, PlanControl}`, `track_selection_drift::DriftTracker`, and the verification types `{EquivalenceVerdict, OutputFingerprint, SelectionBudget}` (verified: `drive_selection_on_live_steps.rs:126-128` are the three `use blaze_core` lines in `blaze-burn/src`, re-read 2026-08-25 after an external review caught this paragraph claiming two). It does its own sampling and its own gate, because a planner inside somebody else's training loop cannot start a clock or run an extra pass. `guard/` is imported by neither path. The scope table below — confirm at reduced scope, verify winner-only — is the precise statement; an earlier version of this diagram said "NO confirm, NO verify" and predated task 27.
 
 Nothing calls `guard` at the end of either path, which is why the arrow that used to point there has been removed rather than left as an aspiration.
 
