@@ -82,9 +82,15 @@ class hunt                         screens and rounds 2-4. THE NO-FUSION CLASS I
                                    members are full-class or intermediate-class. The
                                    planner found intermediates beating BOTH endpoints on
                                    attn@257 and attn@258, verified with the plans proven
-                                   distinct — which is also the first time the
-                                   equivalence gate has fired under autodiff. Evidence
-                                   in results/; class map in blaze-bench's own file
+                                   distinct — the first time the gate has reached a
+                                   VERIFIED outcome under autodiff. It had already
+                                   FIRED earlier the same night, on cnn r1 at 00:15,
+                                   and returned INCONCLUSIVE: bit-identical, but both
+                                   probes dispatched identically, so the plans were
+                                   never observed to differ. Fired and verified are not
+                                   the same event and results/CLAUDE.md keeps them
+                                   apart. Evidence in results/; class map in
+                                   blaze-bench's own file
 the GUI simulator      ████████░░  BUILT AND RUNNING — shell and rail, the ignition
                                    flame ported cell-for-cell from the design lab, the
                                    landing page with its fusion-concept animations and
