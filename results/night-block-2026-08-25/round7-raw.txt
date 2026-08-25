@@ -18,3 +18,4 @@ TRAIN arch=lstm_char arm=stock_full repeat=2 steps=351 fee_s=8.5796 window_steps
 TRAIN arch=autoencoder arm=stock_full repeat=2 steps=18952 fee_s=1.8369 window_steps=18934 window_s=60.0010 median_ms=2.8860 band_pct=32.2611 smoke=false
 TRAIN arch=gpt_mini arm=blaze_adaptive repeat=1 steps=7358 fee_s=732.4887 window_steps=630 window_s=60.0454 median_ms=94.0919 band_pct=4.4773 smoke=false
 TRAIN arch=lstm_char arm=blaze_adaptive repeat=1 steps=2343 fee_s=929.8355 window_steps=285 window_s=120.2335 median_ms=355.9821 band_pct=64.4624 smoke=false
+TRAIN arch=lstm_char arm=blaze_adaptive repeat=2 steps=2471 fee_s=878.4489 window_steps=423 window_s=120.1084 median_ms=283.4299 band_pct=2.1165 smoke=false

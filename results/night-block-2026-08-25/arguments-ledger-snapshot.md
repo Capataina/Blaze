@@ -199,3 +199,30 @@ promoted), CANDIDATE (will become an argument if tonight's evidence lands).
     framework default becomes 9.21 h under Blaze — 47 minutes saved against
     stock's own plan, 27 minutes against the lucky guess, with the whole
     319 s fee charged and the fee-period steps credited.
+31. **Moe is the strongest intermediate and it wins before it finishes paying:**
+    the planner chose `[0][1][rest]` over 75 boundaries in both repeats,
+    settled at the same step (7957) twice, verified bit-identical with the
+    plans proven distinct — 13.2% past stock's best setting, 50.7% past its
+    worst, and already 91 s ahead of the best setting at the moment of
+    settling, fee fully charged. Round-7 clean windows, 2.1-2.2% bands.
+32. **The no-fusion class has a real-training witness, and the planner found
+    it unaided:** Burn's own Lstm (dropout, AdamW, real backward pass) runs
+    22% faster unfused on stock's own screens; Blaze chose no fusion across
+    134 boundaries — the largest plan space measured — in both repeats
+    (settle 2057/2047) and verified it within rounding both times. 19.6%
+    faster than the framework default; 112 minutes saved per ten hours.
+33. **The two-regime flip is now a complete story:** every forward-only
+    no-fusion winner defected to full under training (11 shape variants),
+    and the training regime then produced its own no-fusion winner on an
+    architecture family (recurrent) the forward screens never flagged. The
+    right setting depends on regime and architecture jointly — nothing
+    static can know it.
+34. **A tie is an argument too:** gemm's endpoints sit 5.4% apart inside
+    5-14% bands, so the screening rule refused it a planner run. Where the
+    setting cannot be resolved, the whole cost of not knowing is one bounded
+    fee — and stock's A/B to learn the same "either" costs more.
+35. **The measurement asymmetry runs against Blaze, measured:** a
+    fee_is_lower_bound window under-sold moe's settled rate by ~1%
+    (124.4 mixed vs 122.6/123.2 clean), and every Blaze window arrives
+    pre-heated by its own fee while stock screens start cold. Where the
+    protocol errs, it errs low on Blaze's wins.
