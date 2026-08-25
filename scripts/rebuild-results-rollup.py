@@ -22,27 +22,38 @@ COLUMNS = ["trace","architecture","shape","width","dim","arm","repeat","smoke",
            "decision","equivalence","burn"]
 
 rows = []
+pins = set()
 for trace in sorted(RESULTS.rglob("*.jsonl")):
     summary = None
+    header = None
     with open(trace) as fh:
         for line in fh:
             try:
                 record = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if record.get("kind") == "summary":
+            if record.get("kind") == "header":
+                header = record
+            elif record.get("kind") == "summary":
                 summary = record  # last summary wins; traces carry exactly one
     if summary is None:
         continue  # partial or killed run: raw evidence stays, the index skips it
     row = {c: summary.get(c, "") for c in COLUMNS}
     row["trace"] = str(trace.relative_to(RESULTS))
-    row["burn"] = "0.22.0-pre.2 @ 2c06be35"
-    # summaries store arm under "arm" and misc knobs as flat strings already;
-    # width/dim may live in the summary's extra fields
-    for k in ("width","dim"):
-        if not row[k]:
-            row[k] = summary.get(k, "")
+    # provenance is transcribed from the trace's own header, never assumed:
+    # a pin bump must show up here, not be flattened to whatever was current
+    # when this script was written
+    row["burn"] = (header or {}).get("burn", "")
+    pins.add(row["burn"])
+    # summaries key the model dimension as "model_dim"; the CSV column is "dim"
+    if not row["dim"]:
+        row["dim"] = summary.get("model_dim", "")
     rows.append(row)
+
+if not rows:
+    sys.exit("refusing to overwrite the index with zero rows - is results/ present?")
+if len(pins) > 1:
+    print(f"NOTE: {len(pins)} distinct burn pins in this index: {sorted(pins)}", file=sys.stderr)
 
 with open(OUT, "w", newline="") as fh:
     writer = csv.DictWriter(fh, fieldnames=COLUMNS)
