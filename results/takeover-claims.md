@@ -7,13 +7,20 @@ Sources: results/all-runs-rollup.csv (medians named per case).
 
 ## attention@257 (char-LM, the planner-found intermediate, 3/3 repeats, verified)
 
-- Blaze settles at 33.35 ms/step: **4.6% better than the best stock setting**
-  (no fusion, 34.97) and **8.2% better than the worst** (full fusion, 36.32).
-- Counting the whole 320 s selection fee, Blaze takes the lead over the BEST
-  stock setting **37 minutes into training** (step ~63,650), and over the
-  framework default **21 minutes in** (step ~34,756).
-- On a ten-hour run: **26 minutes saved against the lucky guess, 47 minutes
+- Blaze settles at 33.35 ms/step: **4.9% better than the best stock setting**
+  (no fusion, 35.07) and **8.2% better than the worst** (full fusion, 36.32).
+- Counting the whole 320 s selection fee (fee-period steps credited), Blaze
+  takes the lead over the BEST stock setting **35 minutes into training**
+  (step ~60,064), and over the framework default **21 minutes in**
+  (step ~34,754).
+- On a ten-hour run: **28 minutes saved against the lucky guess, 47 minutes
   against the framework default.**
+- Correction, 2026-08-25 (caught by the website session's page builders): an
+  earlier version of this section quoted stock-none at 34.97, which was the
+  mean of repeats 1 and 3 with the noisy repeat 2 silently excluded — an
+  aggregation this file's own method line does not permit. The figure is now
+  the median of all three repeats (35.067), the same aggregation the other
+  two arms use. The exclusion had understated Blaze's margin (4.6% vs 4.9%).
 
 ## attention@258 (full beats none here — and the planner still beat both)
 
