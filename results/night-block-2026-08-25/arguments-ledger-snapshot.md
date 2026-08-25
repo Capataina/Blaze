@@ -138,3 +138,64 @@ promoted), CANDIDATE (will become an argument if tonight's evidence lands).
     setting on every architecture** — mlp a dead tie (+0.02%), attention and
     cnn within ~1 noise band. The 10-hour "cost" of Blaze is the fee plus rate
     noise, bounded and shrinking as a fraction forever.
+
+## Appended after the drift analysis (owner's curve-not-average instinct, vindicated)
+
+23. **The within-window drift check found a real mechanism and it favours Blaze.**
+    24/27 windows are flat beyond their own band (the flat-rate forecast holds);
+    the only 3 drifting are attention's Blaze arm, falling -2.8 to -3.8% through
+    the window in all three repeats — the settled plan's kernels warming INSIDE
+    the window, because the plan switch happens at settle while the stock arms
+    warmed before their windows. Blaze's measured settled rate therefore slightly
+    OVERSTATES its long-run cost: last-100 means converge to stock-full's rate.
+    The honest long-run claim strengthens to fee-only. Protocol refinement for
+    the record: discard ~100 post-settle steps from the Blaze window, mirroring
+    the stock arms' warm-up exclusion.
+
+## Appended after round 3 — the training-regime intermediate, planner-found
+
+24. **THE FLAGSHIP, NOW IN THE TRAINING REGIME: the planner found an interior
+    optimum live, on real training steps, three times out of three.** On
+    attention@257 (char-LM, real gradients) blaze settled on the SAME
+    intermediate partition ([0 1][2 3][rest welded]) in all three repeats,
+    verified bit-identical with the two plans proven to execute differently,
+    at 33.35 ms/step — beating stock-none (35.07) by 4.9% and stock-full
+    (36.32) by 8.2%. No setting of the framework's switch can express it.
+    Fee ~320 s; repaid in minutes at these rates.
+25. **The two-setting switch is doubly insufficient.** attn257's stock screens
+    said "no fusion wins here" — and the planner then beat no-fusion itself by
+    4.9%. The better of Burn's two settings was still 5% short of what the
+    same hardware, same graph, same numerics could do. A user cannot reach
+    this plan at any price without measurement.
+26. **Hypothesis promoted by the same result: the no-fusion class may be
+    structurally rare under training.** Unfused is just the all-cuts endpoint
+    of the partition lattice; wherever it beats full fusion, a partition
+    dominating it may exist (attn257: it did). Round 4 tests the last two
+    forward no-fusion candidates (attn@258, mlp@1026); if both fail to be
+    no-fusion-class, "every forward no-fusion cell measured becomes
+    intermediate-class when a planner can search" is the finding — a stronger
+    argument than the class member would have been.
+27. **The equivalence gate's honesty showed both of its faces in one night**:
+    eight runs settled on the framework's plan and said "nothing to verify"
+    rather than claiming a vacuous pass; one run (cnn r1) chose a plan that
+    dispatched identically to the reference and the gate filed INCONCLUSIVE
+    rather than let two indistinguishable executions prove anything; three
+    runs (attn257) exercised the full gate and verified. No overclaim anywhere.
+
+## Final entries — round 4 and the closed hunt
+
+28. **The no-fusion class is EMPTY under training — six of six forward members
+    measured.** mlp@1025/1026/2049 and attn@384 defect to full; attn@257 and
+    attn@258 are dominated by planner-found intermediates. "Turn fusion off"
+    was never a class of its own: it was the shadow an unsearchable
+    intermediate cast on a two-position switch. The advice the forward tables
+    imply ("sometimes disable fusion") is, under training, always beatable —
+    and only a measuring planner can reach what beats it.
+29. **The planner found intermediates on BOTH sides of the switch's verdict:**
+    attn257 (where none beat full) and attn258 (where full beat none), same
+    architecture family, adjacent widths, different stock verdicts, both
+    dominated by measured partitions — settle 6447-7077, verified, reproduced.
+30. **The 10-hour poster, training regime:** on attn257 a 10-hour run at the
+    framework default becomes 9.21 h under Blaze — 47 minutes saved against
+    stock's own plan, 27 minutes against the lucky guess, with the whole
+    319 s fee charged and the fee-period steps credited.
