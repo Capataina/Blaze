@@ -1,0 +1,18 @@
+[12:11:02] screens
+[12:12:05]   contrastive stock_full r1 ok
+[12:13:06]   gemm stock_full r1 ok
+[12:14:11]   moe stock_full r1 ok
+[12:15:14]   contrastive stock_none r1 ok
+[12:16:15]   gemm stock_none r1 ok
+[12:17:21]   moe stock_none r1 ok
+[12:18:23]   contrastive stock_none r2 ok
+[12:19:24]   gemm stock_none r2 ok
+[12:20:31]   moe stock_none r2 ok
+[12:21:34]   contrastive stock_full r2 ok
+[12:22:35]   gemm stock_full r2 ok
+[12:23:40]   moe stock_full r2 ok
+[12:23:40] deciding planner runs from parsed screens
+[12:23:40] planner runs: contrastive moe
+[12:27:59]   contrastive blaze_adaptive r1 ok
+[12:42:19]   moe blaze_adaptive r1 ok
+[12:42:19] ROUND 6 COMPLETE

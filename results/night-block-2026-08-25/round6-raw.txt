@@ -1,0 +1,14 @@
+TRAIN arch=contrastive arm=stock_full repeat=1 steps=1142 fee_s=2.9744 window_steps=1124 window_s=60.0478 median_ms=53.3520 band_pct=5.5165 smoke=false
+TRAIN arch=gemm arm=stock_full repeat=1 steps=9966 fee_s=1.5431 window_steps=9948 window_s=60.0007 median_ms=5.9196 band_pct=12.0552 smoke=false
+TRAIN arch=moe arm=stock_full repeat=1 steps=431 fee_s=4.9632 window_steps=413 window_s=60.0630 median_ms=143.9965 band_pct=7.3982 smoke=false
+TRAIN arch=contrastive arm=stock_none repeat=1 steps=978 fee_s=2.1878 window_steps=961 window_s=60.0584 median_ms=62.4150 band_pct=8.7486 smoke=false
+TRAIN arch=gemm arm=stock_none repeat=1 steps=9168 fee_s=1.1550 window_steps=9149 window_s=60.0041 median_ms=6.5145 band_pct=12.6907 smoke=false
+TRAIN arch=moe arm=stock_none repeat=1 steps=249 fee_s=5.9915 window_steps=232 window_s=60.0280 median_ms=256.0811 band_pct=9.7884 smoke=false
+TRAIN arch=contrastive arm=stock_none repeat=2 steps=1011 fee_s=2.0793 window_steps=994 window_s=60.0419 median_ms=59.1384 band_pct=11.5640 smoke=false
+TRAIN arch=gemm arm=stock_none repeat=2 steps=10428 fee_s=1.1306 window_steps=10410 window_s=60.0046 median_ms=5.6986 band_pct=4.7716 smoke=false
+TRAIN arch=moe arm=stock_none repeat=2 steps=267 fee_s=6.2175 window_steps=247 window_s=60.0002 median_ms=242.9073 band_pct=8.7906 smoke=false
+TRAIN arch=contrastive arm=stock_full repeat=2 steps=1129 fee_s=2.9037 window_steps=1111 window_s=60.0404 median_ms=53.7701 band_pct=5.6930 smoke=false
+TRAIN arch=gemm arm=stock_full repeat=2 steps=10336 fee_s=1.4425 window_steps=10316 window_s=60.0057 median_ms=5.6631 band_pct=13.5847 smoke=false
+TRAIN arch=moe arm=stock_full repeat=2 steps=452 fee_s=4.8397 window_steps=434 window_s=60.0141 median_ms=139.0478 band_pct=7.1406 smoke=false
+TRAIN arch=contrastive arm=blaze_adaptive repeat=1 steps=4285 fee_s=198.4734 window_steps=1057 window_s=60.0499 median_ms=55.7845 band_pct=8.4937 smoke=false
+TRAIN arch=moe arm=blaze_adaptive repeat=1 steps=6480 fee_s=800.0925 window_steps=470 window_s=60.0997 median_ms=124.4431 band_pct=6.6146 smoke=false

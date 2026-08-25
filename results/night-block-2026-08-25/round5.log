@@ -1,0 +1,31 @@
+[10:56:45] --- mlp 513 ---
+[10:57:48]   mlp513 stock_full r1: median_ms=30.9686
+[10:58:51]   mlp513 stock_none r1: median_ms=38.2318
+[10:59:53]   mlp513 stock_none r2: median_ms=37.9826
+[11:00:56]   mlp513 stock_full r2: median_ms=30.7436
+[11:00:56]   mean full= none=
+[11:00:56] --- mlp 1537 ---
+[11:02:02]   mlp1537 stock_full r1: median_ms=223.2594
+[11:03:09]   mlp1537 stock_none r1: median_ms=331.4223
+[11:04:16]   mlp1537 stock_none r2: median_ms=332.4260
+[11:05:22]   mlp1537 stock_full r2: median_ms=224.1638
+[11:05:22]   mean full= none=
+[11:05:22] --- mlp 3073 ---
+[11:06:45]   mlp3073 stock_full r1: median_ms=1227.8434
+[11:08:12]   mlp3073 stock_none r1: median_ms=1670.8846
+[11:09:41]   mlp3073 stock_none r2: median_ms=1660.2492
+[11:11:04]   mlp3073 stock_full r2: median_ms=1225.8401
+[11:11:04]   mean full= none=
+[11:11:04] --- attention 260 ---
+[11:12:07]   attention260 stock_full r1: median_ms=18.1143
+[11:13:10]   attention260 stock_none r1: median_ms=19.6321
+[11:14:12]   attention260 stock_none r2: median_ms=19.8765
+[11:15:15]   attention260 stock_full r2: median_ms=18.7268
+[11:15:15]   mean full= none=
+[11:15:15] --- attention 516 ---
+[11:16:25]   attention516 stock_full r1: median_ms=50.8417
+[11:17:28]   attention516 stock_none r1: median_ms=53.5965
+[11:18:31]   attention516 stock_none r2: median_ms=53.0175
+[11:19:34]   attention516 stock_full r2: median_ms=49.4233
+[11:19:34]   mean full= none=
+[11:19:34] ROUND 5 COMPLETE
