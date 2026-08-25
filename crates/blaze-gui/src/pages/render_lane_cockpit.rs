@@ -1421,11 +1421,17 @@ fn draw_workload_picker(
             &options,
             selected as f64,
         ) {
-            let arch = rates.architectures[picked as usize].clone();
-            *state = LaneCockpitState::new(
-                crate::model::simulate_race_from_measured_rates::RaceModel::new(arch),
-                rates.provenance.measured.clone(),
-            );
+            // Re-clicking the current workload is a no-op, not a restart: the
+            // selector fires on any click, and an unguarded rebuild here reset
+            // the race, the logs and the speed for a click that chose nothing.
+            // The guessed lanes carry the same guard.
+            if picked as usize != selected {
+                let arch = rates.architectures[picked as usize].clone();
+                *state = LaneCockpitState::new(
+                    crate::model::simulate_race_from_measured_rates::RaceModel::new(arch),
+                    rates.provenance.measured.clone(),
+                );
+            }
         }
     });
 }
@@ -1501,6 +1507,38 @@ fn forecast_readout(model: &RaceModel, step: f64) -> (String, Color32) {
 mod tests {
     use super::*;
     use crate::model::load_measured_rates::MeasuredRates;
+
+    /// Phase-3 pin (a sentinel found the feature shipped untested): a backwards
+    /// seek resets the log ring buffers exactly as restart does, a forward seek
+    /// leaves them to the resync path, and `logged_to` can never end up ahead
+    /// of the step either way.
+    #[test]
+    fn seeking_backwards_resets_the_logs_and_never_leaves_logged_to_ahead() {
+        let mut s = state("attention");
+        s.step = 800.0;
+        s.drain_log_windows();
+        assert!(s.logged_to > 0, "the drain must have logged something by step 800");
+
+        s.seek(200.0);
+        assert_eq!(s.step, 200.0);
+        assert!(
+            s.logged_to as f64 <= s.step,
+            "a backwards seek left logged_to ({}) ahead of the step",
+            s.logged_to
+        );
+
+        let logged_before = s.logged_to;
+        s.seek(1_500.0);
+        assert_eq!(s.step, 1_500.0);
+        assert!(
+            s.logged_to >= logged_before,
+            "a forward seek must never rewind the log position"
+        );
+        assert!(s.logged_to as f64 <= s.step);
+
+        s.seek(-50.0);
+        assert_eq!(s.step, 0.0, "a seek clamps at zero rather than going negative");
+    }
 
     fn state(key: &str) -> LaneCockpitState {
         let r = MeasuredRates::load_embedded();

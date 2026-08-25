@@ -89,7 +89,14 @@ fn main() {
         let width: f32 = flag_value(&args, "--width").and_then(|v| v.parse().ok()).unwrap_or(1440.0);
         let height: f32 = flag_value(&args, "--height").and_then(|v| v.parse().ok()).unwrap_or(920.0);
         let rail = args.iter().any(|a| a == "--rail-open");
-        let snap = inspect_layout_geometry::snapshot(&page, egui::vec2(width, height), 4, rail);
+        let arch = flag_value(&args, "--arch").map(|s| s.to_string());
+        let snap = inspect_layout_geometry::snapshot_with_arch(
+            &page,
+            egui::vec2(width, height),
+            4,
+            rail,
+            arch.as_deref(),
+        );
         let problems = snap.problems().len();
         print!("{}", snap.report());
         std::process::exit(if problems == 0 { 0 } else { 1 });
@@ -160,7 +167,8 @@ fn main() {
             },
             None => 0.0,
         };
-        match capture_page_as_png::capture_to_file(&page, size, frame, rail_open, scroll, std::path::Path::new(&out)) {
+        let arch = flag_value(&args, "--arch").map(|s| s.to_string());
+        match capture_page_as_png::capture_to_file(&page, size, frame, rail_open, scroll, arch.as_deref(), std::path::Path::new(&out)) {
             Ok(()) => {
                 println!("wrote {out} ({}x{})", size.x as u32, size.y as u32);
                 return;

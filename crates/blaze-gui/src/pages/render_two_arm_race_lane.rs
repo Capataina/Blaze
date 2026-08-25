@@ -895,6 +895,18 @@ fn draw_gap_chart(painter: &Painter, area: Rect, state: &GuessedLaneState) {
         gap_lo = gap_lo.min(g);
         gap_hi = gap_hi.max(g);
     }
+    // The vertex EXACTLY, folded into the sampled range. A sentinel measured the
+    // sampled minimum drifting non-monotonically as the horizon stretched the 65
+    // samples apart — the axis label understated the fee by up to 8.3% while the
+    // sidebar quoted it exactly, two numbers for one quantity in one frame. This
+    // is the third appearance of the same root defect (reading a chart's own
+    // samples for a number the model computes exactly), so the exact value now
+    // anchors both the domain and the label, and sampling only fills in shape.
+    let exact_fee_gap = -model.selection_fee_seconds_vs(arm);
+    if state.lane == GuessedLane::Right {
+        gap_lo = gap_lo.min(exact_fee_gap);
+    }
+    gap_hi = gap_hi.max(gap_seconds(model, arm, horizon));
     let span = (gap_hi - gap_lo).max(1e-6);
     let (y_lo, y_hi) = (gap_lo - span * 0.16, gap_hi + span * 0.16);
     let to_x = |s: f64| map_range(s, (0.0, horizon), (plot.left(), plot.right()));
@@ -913,12 +925,14 @@ fn draw_gap_chart(painter: &Painter, area: Rect, state: &GuessedLaneState) {
         mono(9.5),
         DIM,
     );
-    // The labelled extreme is the curve's own: on the right lane that is the
-    // vertex, which IS the selection fee — the number this lane exists to show.
+    // The labelled extreme comes from the MODEL, never from the samples: on the
+    // right lane it is the exact fee (the number this lane exists to show, and
+    // the same source the sidebar quotes, so the frame cannot disagree with
+    // itself); on the wrong lane it is the exact gap at the horizon.
     let extreme_label = if state.lane == GuessedLane::Right {
-        gap_lo
+        exact_fee_gap
     } else {
-        gap_hi
+        gap_seconds(model, arm, horizon)
     };
     painter.text(
         Pos2::new(plot.left() - 6.0, to_y(extreme_label)),

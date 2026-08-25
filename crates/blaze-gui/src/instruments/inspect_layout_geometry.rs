@@ -81,10 +81,29 @@ pub struct LayoutSnapshot {
 /// a panel's width, a wrapped label's height and any animated value all settle after
 /// the first pass. Measuring frame one measures a transient.
 pub fn snapshot(page: &str, size: Vec2, frames: usize, rail_hovered: bool) -> LayoutSnapshot {
+    snapshot_with_arch(page, size, frames, rail_hovered, None)
+}
+
+/// [`snapshot`], with every race surface switched to `arch` first — the
+/// workload picker made each race page four views, and the geometry laws
+/// only ever see the one an instrument asks for.
+pub fn snapshot_with_arch(
+    page: &str,
+    size: Vec2,
+    frames: usize,
+    rail_hovered: bool,
+    arch: Option<&str>,
+) -> LayoutSnapshot {
     let ctx = Context::default();
     design_tokens::install(&ctx);
     let mut app = BlazeApp::new(&ctx, true);
     assert!(app.show_page(page), "unknown page {page:?}");
+    if let Some(key) = arch {
+        assert!(
+            app.select_race_architecture(key),
+            "unknown architecture {key:?} for --arch"
+        );
+    }
     app.set_rail_hovered(rail_hovered);
 
     let viewport = Rect::from_min_size(Pos2::ZERO, size);
@@ -992,6 +1011,40 @@ mod tests {
     ];
 
     #[test]
+    /// The picker made every race page FOUR views, and a sentinel measured
+    /// that the laws only ever saw the default one — nine of twelve race
+    /// views unverifiable by any instrument. This sweep closes that: every
+    /// architecture the bundle carries, on every race page, at the default
+    /// size, both rail states, through the same laws as everything else.
+    #[test]
+    fn every_picker_architecture_passes_the_laws_on_every_race_page() {
+        let rates = crate::model::load_measured_rates::MeasuredRates::load_embedded();
+        for page in ["lane", "guessed-right", "guessed-wrong"] {
+            for arch in &rates.architectures {
+                for rail in [false, true] {
+                    let snap = snapshot_with_arch(
+                        page,
+                        Vec2::new(1440.0, 920.0),
+                        4,
+                        rail,
+                        Some(arch.key.as_str()),
+                    );
+                    let overlaps = snap.overlapping_text();
+                    let escaped = snap.out_of_bounds();
+                    assert!(
+                        overlaps.is_empty() && escaped.is_empty(),
+                        "{page} on {} (rail {rail}): {} overlaps, {} off-screen — first overlap: {:?}, first escape: {:?}",
+                        arch.key,
+                        overlaps.len(),
+                        escaped.len(),
+                        overlaps.first().map(|(a, b)| (&a.text, &b.text)),
+                        escaped.first().map(|t| &t.text),
+                    );
+                }
+            }
+        }
+    }
+
     fn no_page_draws_anything_outside_the_window_at_any_supported_size() {
         for page in PAGES {
             for (w, h) in sizes_for(page) {

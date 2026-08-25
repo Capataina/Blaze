@@ -229,6 +229,28 @@ impl BlazeApp {
         self.rail_hovered = hovered;
     }
 
+    /// Switches every race surface to `key`, returning whether the bundle
+    /// carries it.
+    ///
+    /// Exists for the windowless instruments: the workload picker multiplied
+    /// each race page's view space by four, and until this hook the extra
+    /// views were reachable only by a pointer — which silently broke the
+    /// standing contract that everything a viewer sees is also reachable
+    /// through CLI flags. `--arch` on `--screenshot` and `--layout-report`
+    /// routes here.
+    pub fn select_race_architecture(&mut self, key: &str) -> bool {
+        let Some(arch) = self.rates.architecture(key) else {
+            return false;
+        };
+        self.lane = LaneCockpitState::new(
+            RaceModel::new(arch.clone()),
+            self.rates.provenance.measured.clone(),
+        );
+        self.guessed_right.select_architecture(&self.rates, key);
+        self.guessed_wrong.select_architecture(&self.rates, key);
+        true
+    }
+
     /// Jumps the ignition overlay straight to its finished state.
     ///
     /// The overlay covers the entire window for its first few seconds, so a
@@ -248,7 +270,7 @@ impl BlazeApp {
     /// these are accelerators, never the only route.
     fn handle_keys(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
-        let mut pressed = |key: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        let pressed = |key: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
 
         if pressed(Key::Escape) && !self.ignition.finished() {
             self.ignition.skip_immediately();

@@ -128,6 +128,20 @@ pub fn capture_scrolled(
     rail_open: bool,
     scroll: f32,
 ) -> Result<image::RgbaImage, String> {
+    capture_with_arch(page, size, frame, rail_open, scroll, None)
+}
+
+/// [`capture_scrolled`], with every race surface switched to `arch` first.
+/// The workload picker made each race page four views; this is how the other
+/// three stay reachable with no pointer and no window.
+pub fn capture_with_arch(
+    page: &str,
+    size: Vec2,
+    frame: u32,
+    rail_open: bool,
+    scroll: f32,
+    arch: Option<&str>,
+) -> Result<image::RgbaImage, String> {
     let ctx = Context::default();
     design_tokens::install(&ctx);
     let mut app = BlazeApp::new(&ctx, false);
@@ -143,6 +157,11 @@ pub fn capture_scrolled(
             ));
         }
         app.skip_ignition();
+    }
+    if let Some(key) = arch
+        && !app.select_race_architecture(key)
+    {
+        return Err(format!("unknown architecture {key:?} for --arch"));
     }
     app.set_rail_hovered(rail_open);
 
@@ -205,9 +224,10 @@ pub fn capture_to_file(
     frame: u32,
     rail_open: bool,
     scroll: f32,
+    arch: Option<&str>,
     path: &std::path::Path,
 ) -> Result<(), String> {
-    let image = capture_scrolled(page, size, frame, rail_open, scroll)?;
+    let image = capture_with_arch(page, size, frame, rail_open, scroll, arch)?;
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
