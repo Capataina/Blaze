@@ -197,7 +197,9 @@ A methodological rule this measurement obeys and earlier ones did not: **a contr
 
 ---
 
-## Current state — 2026-08-24
+## Current state — 2026-08-25
+
+Frozen at **1.0.0** with the rest of the workspace (`6f1cffa`), which for this crate means the control arm is final: any change to it would invalidate comparison with every number the campaign recorded.
 
 The baseline is built and in use as the **stock arm of the three-arm branch 2 comparison**, driven by `scripts/compare-adaptive-against-stock.sh`:
 
@@ -214,7 +216,7 @@ The definitive N=1200 table landed in `65f1b00`; attention's adaptive arm beat s
 
 **Since 2026-08-24 it is also the stock arm of branch 4, the same fight on a real training run.** Same three arms, driven by `scripts/run-real-workloads.sh`, with `stock_full` and `stock_none` both being this binary under different `burn.toml` settings. The smoke passed 9 of 9 configurations, and the number that matters to *this* crate is that the loss trajectory is **identical across all three arms** — cnn 2.3197 → 2.2182, mlp 2.3512 → 0.3230, attention 4.1693 → 3.7835 over 20 steps. That identity is the evidence the shared-by-source arrangement is working: two binaries against two different Burns, drawing the same batches from the same seeded sampler, producing the same trajectory — identical to all six decimal places the trace records on the MLP and the language model, and on the CNN identical between the two arms sharing a fusion plan while `stock_none` sits one unit in the seventh significant figure away (`2.319740` against `2.319741`), which is what running unfused does to f32 accumulation order. It is the strongest check this crate has ever had that it is running the same program as its sibling, and it is worth re-reading after any change to the shared trees. Read it at full trace precision rather than at the four decimal places a terminal prints: the interesting part is in the last digit.
 
-The branch's own verdict — the planner keeps Burn's plan on all three real workloads — belongs to `blaze-bench/CLAUDE.md` and the root record.
+The branch's own verdict belongs to `blaze-bench/CLAUDE.md` and the root record, and **it moved after the smoke**: "the planner keeps Burn's plan on all three real workloads" was the smoke-era reading and is no longer true as written. The 27-run protocol and the class hunt that followed (`12311d9`, `cc5d22f`, `290c968`) found the CNN choosing an intermediate in one repeat of three, intermediates beating both endpoints on `attn@257` and `attn@258`, and no fusion winning on `lstm_char`. Read the class map there rather than a verdict quoted here.
 
 ---
 
@@ -223,7 +225,7 @@ The branch's own verdict — the planner keeps Burn's plan on all three real wor
 This crate used to say "nothing in this crate is pending", and that was true while its shared surface was frozen. The surface moved on 2026-08-24, so the honest version is shorter than a plan and longer than nothing:
 
 - **The feature-parity invariant is a live watch item, not a settled fact.** It holds today. It has no compile-time enforcement and never will, because the two manifests cannot see each other, so it holds only for as long as whoever edits one remembers the other. Any change to `blaze-bench/Cargo.toml`'s `[dependencies]` reopens it.
-- **The full 27-run branch-4 protocol has not been run** — only the smoke. Nothing in this crate blocks it; it is recorded here because a stale baseline binary is the way that run would silently go wrong, and the three older drivers will not rebuild for you.
+- **✓ The full 27-run branch-4 protocol HAS now been run** — 2026-08-25 (`12311d9`), 3 architectures × 3 arms × 3 repeats at 60 s windows with arm order alternated, this crate supplying two of the three arms throughout. Traces are in `results/night-block-2026-08-25/`, and `results/CLAUDE.md` reads them off. The stale-baseline warning this bullet was written to carry is **not** retired by that: it is exactly the way a re-run would silently go wrong, and the three older drivers still will not rebuild for you.
 - **Nothing else.** The crate remains complete for its job and changes only when blaze-bench's shared surface does — which, on the evidence of this file's own edit history, is more often than "nothing pending" suggested.
 
 ---

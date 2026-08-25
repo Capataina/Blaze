@@ -7,7 +7,7 @@ A standalone research repository testing whether GPU fusion plans should be **me
 `README.md` is the canonical design document — the problem, the science, the measurement protocol, the full system design. **This file does not repeat it.** This file carries current state, the decision record, what is verified versus assumed, the traps, and what happens next.
 
 > [!important] Git is initialised, and the decision record has handed over
-> Version control now exists — 15 commits as of 2026-08-24, `aab4554` through `65f1b00`. The exit condition the earlier version of this callout named has fired, so the arrangement has changed:
+> Version control now exists, with `aab4554` (2026-08-23) as the first commit. The exit condition the earlier version of this callout named has fired, so the arrangement has changed. (No commit count is given here on purpose: this callout carried one, it was stale within a day, and the invariant below is what the reader actually needs — `git log --oneline` is the count.)
 >
 > **The decision record below is history, preserved rather than extended.** It carries the reasoning from before git existed and from the sessions that seeded it, and it stays because the commit log cannot reach back past its own first commit. **New reasoning goes in commit bodies**, which is where every decision made after `aab4554` already lives — the six planner defects, the vendor split, the generation counter, the N=1200 table. Read `git log --format=full` for anything dated after this file's newest record entry.
 >
@@ -16,6 +16,30 @@ A standalone research repository testing whether GPU fusion plans should be **me
 ---
 
 ## Current state — 2026-08-25
+
+**BLAZE IS 1.0.0, AND THE PROJECT IS CONCLUDED AS A RESEARCH SYSTEM.** Every crate moved to `1.0.0` in one batch on 2026-08-25 (`6f1cffa`, both lockfiles regenerated), the owner crossing the one version gate this workspace reserves for explicit confirmation, in his own words, at the close of the measurement campaign. **Read that commit body rather than any paraphrase** — it is the canonical statement of what the version does and does not assert. The short form, because a reader of this file needs the shape before the detail:
+
+```
+what 1.0 ASSERTS        every question the project opened has a measured
+                        answer — Burn's policy verified at the source, the
+                        v1 gate passed on the bench, the runtime planner
+                        selecting/settling/verifying on live training steps,
+                        the equivalence gate firing under autodiff, and the
+                        training-regime class map complete at one
+                        architecture per class across ten architectures with
+                        the planner finding all three classes unaided.
+                        Evidence: 142 committed runs, a claims file with its
+                        method, a 35-entry argument ledger
+
+what it does NOT        one machine, one framework revision, forward-only
+                        claims still scoped forward-only, the selection-time
+                        confirm gate still open (Next actions item 2), and
+                        the equivalence rejection branch still never fired on
+                        hardware because no measured plan diverges. Recorded
+                        boundaries of the claim, not defects in it
+```
+
+**The deliverable is unchanged and is still outstanding**: the public face of this work is the research write-up on the owner's personal website, which is why `blaze-gui` froze at 1.0.0 as a reference implementation rather than becoming the thing people are pointed at. The write-up row below is the one row still at zero.
 
 **THE V1 GATE IS PASSED, AND THE LIVE PATH NOW WINS ON IT.** Two separate results, a day apart, and the second is the one that makes a product claim:
 
@@ -121,14 +145,22 @@ the GUI simulator      ████████░░  BUILT AND RUNNING — she
                                    three windowless instruments — a headless pilot, a
                                    layout report and an offscreen PNG capture. Zero Burn
                                    dependencies.
-                                   0.3.0 as of 2026-08-25, after a three-phase feedback
-                                   campaign: ALL SIX PAGES ARE NOW BUILT (the four
-                                   stubs are gone), the lane has a workload picker
+                                   FROZEN AT 1.0.0 (6f1cffa, 2026-08-25) as a reference
+                                   implementation — the owner's call that day is that
+                                   the public face of this work is the write-up on his
+                                   personal website, NOT this app. It reached that
+                                   freeze through a three-phase feedback campaign that
+                                   closed at 0.3.0: ALL SIX PAGES ARE NOW BUILT (the
+                                   four stubs are gone), the lane has a workload picker
                                    rather than being fixed to attention, the app answers
                                    the keyboard, time became a seekable coordinate, and
                                    the equivalence claim is drawn rather than glyphed.
-                                   341 tests, exit 0. Whether it LOOKS right is a human
-                                   judgement the owner has not yet made. Page-by-page
+                                   343 tests, exit 0, re-measured at 42c3218. The bar
+                                   stays at ████████░░ rather than full because the
+                                   freeze is a decision about scope, not a verdict on
+                                   the result: whether it LOOKS right is a human
+                                   judgement the owner has still not made, and no
+                                   instrument in the crate can make it. Page-by-page
                                    state: crates/blaze-gui/CLAUDE.md
 the write-up           ░░░░░░░░░░  not started — and it is the actual deliverable
 cross-device (v3)      ░░░░░░░░░░  gated on v2
@@ -850,7 +882,10 @@ What genuinely remains, in dependency order:
    decided rather than a plan waiting to be executed. It renders bundled measured rates and never
    runs training, exactly as the pivot specified, and it reads the provenance
    the N=1200 table provides. A three-phase feedback campaign (bug fixes,
-   foundations, features) took it to 0.3.0 on 2026-08-25, and TWO CLAIMS THIS
+   foundations, features) took it to 0.3.0 on 2026-08-25, after which it FROZE
+   AT 1.0.0 (6f1cffa) as a reference implementation — the owner's decision that
+   the public face of this work is the write-up, not the app, so this item is
+   closed rather than pending. TWO CLAIMS THIS
    ENTRY USED TO MAKE ARE NOW FALSE: the four styled stubs are gone — all six
    pages are built — and the lane is no longer fixed to attention, having
    gained a workload picker (5c08dc8). The app also answers the keyboard, and
