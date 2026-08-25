@@ -1,0 +1,25 @@
+[13:14:50] moe clean re-run, raised caps
+[13:33:03]   moe blaze_adaptive r1 ok
+[13:51:21]   moe blaze_adaptive r2 ok
+[13:51:21] production-four screens
+[13:52:24]   gpt_mini stock_full r1 ok
+[13:53:29]   resnet_mini stock_full r1 ok
+[13:55:38]   lstm_char stock_full r1 ok
+[13:56:40]   autoencoder stock_full r1 ok
+[13:57:42]   gpt_mini stock_none r1 ok
+[13:58:47]   resnet_mini stock_none r1 ok
+[14:00:52]   lstm_char stock_none r1 ok
+[14:01:54]   autoencoder stock_none r1 ok
+[14:02:57]   gpt_mini stock_none r2 ok
+[14:04:01]   resnet_mini stock_none r2 ok
+[14:06:07]   lstm_char stock_none r2 ok
+[14:07:08]   autoencoder stock_none r2 ok
+[14:08:11]   gpt_mini stock_full r2 ok
+[14:09:16]   resnet_mini stock_full r2 ok
+[14:11:25]   lstm_char stock_full r2 ok
+[14:12:27]   autoencoder stock_full r2 ok
+[14:12:27] deciding planner runs from parsed screens
+[14:12:27] planner runs: gpt_mini lstm_char
+[14:25:39]   gpt_mini blaze_adaptive r1 ok
+[14:43:09]   lstm_char blaze_adaptive r1 ok
+[14:43:09] ROUND 7 COMPLETE
