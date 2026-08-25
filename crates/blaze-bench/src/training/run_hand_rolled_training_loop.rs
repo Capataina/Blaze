@@ -58,10 +58,34 @@ const STABILITY_TOLERANCE_PCT: f64 = 10.0;
 /// Phase A gives up waiting after this many steps and proceeds anyway, saying
 /// so. A run that waited forever for a condition that never arrives is a hung
 /// protocol, and an unbounded wait is how one arm silently costs an evening.
+///
+/// Overridable per run via `BLAZE_TRAIN_MAX_FEE_STEPS`, because the wait a plan
+/// space needs scales with its boundary count and the default was measured to
+/// sit exactly on the boundary: attention@256's ~100-candidate space settled at
+/// 3,552–3,612 steps — inside the cap by a whisker across three repeats — and
+/// attention@257's needed more, hit the cap mid-Sampling, and its "window" mixed
+/// rotating candidates into a 179% band (2026-08-25). A run that gives up still
+/// says so (`fee_is_lower_bound`), but a raised cap is what turns that report
+/// back into a measurement.
 const PHASE_A_MAX_STEPS: usize = 4_000;
 /// …and after this long, whichever comes first. The step cap alone is not
 /// enough: 4,000 steps is seconds on the chain and many minutes on the MLP.
+/// Overridable via `BLAZE_TRAIN_MAX_FEE_SECONDS`, same reasoning as the steps.
 const PHASE_A_MAX_SECONDS: f64 = 240.0;
+
+fn phase_a_max_steps() -> usize {
+    std::env::var("BLAZE_TRAIN_MAX_FEE_STEPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(PHASE_A_MAX_STEPS)
+}
+
+fn phase_a_max_seconds() -> f64 {
+    std::env::var("BLAZE_TRAIN_MAX_FEE_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(PHASE_A_MAX_SECONDS)
+}
 
 /// Readback cadence outside the measurement window.
 const READBACK_EVERY_OUTSIDE_WINDOW: usize = 10;
@@ -360,8 +384,8 @@ pub fn run(
         }
 
         if !in_window && fixed_steps.is_none() {
-            let capped = step + 1 >= PHASE_A_MAX_STEPS
-                || started.elapsed().as_secs_f64() >= PHASE_A_MAX_SECONDS;
+            let capped = step + 1 >= phase_a_max_steps()
+                || started.elapsed().as_secs_f64() >= phase_a_max_seconds();
             if observer.phase_a_complete(&signals) || capped {
                 phase_a_gave_up = capped && !observer.phase_a_complete(&signals);
                 in_window = true;
