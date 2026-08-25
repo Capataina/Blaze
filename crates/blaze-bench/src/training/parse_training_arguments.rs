@@ -190,7 +190,16 @@ pub struct TrainingArguments {
     /// indicative, and a trace that did not say so would be quoted as a
     /// measurement by the first reader who found it.
     pub smoke: bool,
-    pub learning_rate: f64,
+    /// `None` when `--lr` was not passed, so each architecture can supply its
+    /// own default without the workload having to guess whether an incoming
+    /// 1e-4 was chosen or inherited.
+    ///
+    /// It used to be an `f64` defaulted here and then floored per architecture
+    /// with `.max()`. That made `--lr` a value the run could silently raise —
+    /// `--lr 0.00001` on `resnet_mini` ran at 2e-2, two thousand times higher,
+    /// while the trace header recorded the number the caller typed. A flag that
+    /// is overridden without saying so is worse than one that does not exist.
+    pub learning_rate: Option<f64>,
     pub seed: u64,
     pub data_dir: PathBuf,
     /// Hidden width of the residual MLP. `None` keeps the default 1025.
@@ -491,11 +500,10 @@ where
         arm: arm.unwrap_or_else(|| "unlabelled".into()),
         repeat,
         smoke,
-        // 1e-4 rather than a larger value because the point is a real gradient
-        // step whose loss visibly falls, on three networks of very different
-        // depth, without any per-architecture tuning. A rate that diverges on
-        // one of them would turn a measurement rig into a debugging session.
-        learning_rate: learning_rate.unwrap_or(1e-4),
+        // Passed through as an Option. The per-architecture default lives in
+        // `build_trainable_workloads::default_learning_rate`, next to the
+        // schedule that consumes it.
+        learning_rate,
         seed,
         data_dir: data_dir.unwrap_or_else(|| PathBuf::from("data")),
         hidden_width,
@@ -645,6 +653,28 @@ mod tests {
             .unwrap();
         assert_eq!(parsed.length, RunLength::FixedSteps(7));
         assert!(parsed.smoke);
+    }
+
+    #[test]
+    fn the_learning_rate_is_absent_until_asked_for() {
+        // The distinction the Option exists to preserve: a workload must be
+        // able to tell "the caller chose 1e-4" from "nobody said". Without it
+        // the architecture default has to be applied as a floor, and a floor
+        // silently raises a rate the caller deliberately lowered.
+        assert_eq!(
+            parse(args(&["--train", "resnet_mini"]))
+                .unwrap()
+                .unwrap()
+                .learning_rate,
+            None
+        );
+        assert_eq!(
+            parse(args(&["--train", "resnet_mini", "--lr", "0.00001"]))
+                .unwrap()
+                .unwrap()
+                .learning_rate,
+            Some(1.0e-5)
+        );
     }
 
     #[test]

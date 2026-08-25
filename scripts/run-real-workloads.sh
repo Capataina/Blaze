@@ -270,13 +270,34 @@ if [ "$MODE" = smoke ]; then
     done
   done
   echo
-  echo "  traces in $OUT"
   if [ "$failures" -gt 0 ]; then
     echo "  $failures of $total configurations FAILED"
     exit 1
   fi
   echo "  $total of $total configurations completed"
-  exit 0
+
+  # THE DRIFT CHECK, as an executable check rather than a human reading traces.
+  #
+  # The two binaries are compiled against different Burn checkouts and share
+  # their training code only BY SOURCE, so nothing at compile time can catch
+  # them drifting apart. The signal that they have is that the same fusion plan
+  # stops producing the same numbers — and until now that comparison was made by
+  # eye, which let a commit claim "the drift detector says both binaries run one
+  # program" while no detector existed.
+  #
+  # `stock_full` and `blaze_adaptive` run the SAME plan on DIFFERENT binaries,
+  # so they must agree exactly; any difference is drift. `stock_none` runs a
+  # different plan deliberately, so it may differ at f32 accumulation-order
+  # magnitude — measured at 2.4e-7 on the transformer and 6.4e-5 on the residual
+  # net, where batch norm's sum-of-squares variance and its running statistics
+  # amplify an epsilon across steps. The tolerance sits well above that and well
+  # below anything a real divergence would produce.
+  echo
+  python3 "$(dirname "${BASH_SOURCE[0]}")/check_cross_arm_agreement.py" "$OUT" $ARCHITECTURES
+  drift=$?
+  echo
+  echo "  traces in $OUT"
+  exit $drift
 fi
 
 set -- $ARCHITECTURES

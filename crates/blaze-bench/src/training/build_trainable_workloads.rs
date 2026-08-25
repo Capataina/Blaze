@@ -383,6 +383,33 @@ fn sync_training_device(training: &Device) -> Result<(), String> {
 // The production round's workloads
 // ================================================================
 
+/// The learning rate this architecture trains at when `--lr` is not given.
+///
+/// A default, never a floor. The previous shape was `arguments.learning_rate
+/// .max(2.0e-2)`, which let a run silently raise a rate the caller had chosen
+/// — `--lr 0.00001` on `resnet_mini` trained at 2e-2 while the trace header
+/// recorded 1e-5. `--lr` now always wins, and what it overrides is this.
+///
+/// The values differ because the optimisers do: SGD with momentum on a
+/// convolutional net wants a rate two orders of magnitude above AdamW's on a
+/// transformer, and a single number across all ten would either crawl or
+/// diverge somewhere.
+pub fn default_learning_rate(architecture: TrainingArchitecture) -> f64 {
+    match architecture {
+        // SGD with momentum.
+        TrainingArchitecture::ResnetMini => 2.0e-2,
+        // AdamW on a recurrent stack.
+        TrainingArchitecture::LstmChar => 2.0e-3,
+        // AdamW on a transformer, the conventional starting point.
+        TrainingArchitecture::GptMini => 3.0e-4,
+        // Everything predating the production round. 1e-4 was chosen because
+        // the point is a real gradient step whose loss visibly falls, on
+        // networks of very different depth, with no per-architecture tuning —
+        // and their recorded numbers depend on it.
+        _ => 1.0e-4,
+    }
+}
+
 /// Label smoothing per architecture. `None` is plain cross-entropy.
 ///
 /// A real classifier smooths its targets; every workload before the production
@@ -723,6 +750,10 @@ pub fn build(
     device.seed(arguments.seed);
 
     let batch = batch_size(arguments.architecture);
+    // Resolved once. `--lr` always wins; this is what it overrides.
+    let learning_rate = arguments
+        .learning_rate
+        .unwrap_or_else(|| default_learning_rate(arguments.architecture));
 
     match arguments.architecture {
         TrainingArchitecture::Cnn
@@ -792,7 +823,7 @@ pub fn build(
                             ("optimiser".into(), "adamw wd=0.01".into()),
                         ],
                     }) as Box<dyn TrainableWorkload>,
-                    LearningRateSchedule::fixed(arguments.learning_rate),
+                    LearningRateSchedule::fixed(learning_rate),
                 ));
             }
 
@@ -819,7 +850,7 @@ pub fn build(
                         every: 400,
                         decay: 0.5,
                     },
-                    peak: arguments.learning_rate.max(2.0e-2),
+                    peak: learning_rate,
                     warmup_steps: 0,
                     horizon: 2_000,
                     floor_fraction: 0.01,
@@ -876,7 +907,7 @@ pub fn build(
                     // Every workload predating the production round trained at
                     // a constant rate, and their numbers must not move because
                     // the schedule module appeared.
-                    LearningRateSchedule::fixed(arguments.learning_rate)))
+                    LearningRateSchedule::fixed(learning_rate)))
                 };
             }
 
@@ -974,7 +1005,7 @@ pub fn build(
                         ("channels".into(), CONVOLUTIONAL_CHANNELS.to_string()),
                         ("depth".into(), depth.to_string()),
                     ],
-                }), LearningRateSchedule::fixed(arguments.learning_rate)))
+                }), LearningRateSchedule::fixed(learning_rate)))
             } else {
                 // The screen axis. `None` keeps 1025, which is the measured
                 // cell; the alternative — defaulting to a rounder number —
@@ -1006,7 +1037,7 @@ pub fn build(
                         ("expansion".into(), RESIDUAL_EXPANSION.to_string()),
                         ("depth".into(), RESIDUAL_DEPTH.to_string()),
                     ],
-                }), LearningRateSchedule::fixed(arguments.learning_rate)))
+                }), LearningRateSchedule::fixed(learning_rate)))
             }
         }
         TrainingArchitecture::GptMini | TrainingArchitecture::LstmChar => {
@@ -1060,7 +1091,7 @@ pub fn build(
                 // keeps the three arms computing the same gradients.
                 let schedule = LearningRateSchedule {
                     kind: ScheduleKind::CosineWithWarmup,
-                    peak: arguments.learning_rate.max(3.0e-4),
+                    peak: learning_rate,
                     warmup_steps: 100,
                     horizon: 2_000,
                     floor_fraction: 0.1,
@@ -1137,7 +1168,7 @@ pub fn build(
                     ],
                     corpus,
                 }) as Box<dyn TrainableWorkload>,
-                LearningRateSchedule::fixed(arguments.learning_rate.max(2.0e-3)),
+                LearningRateSchedule::fixed(learning_rate),
             ))
         }
         TrainingArchitecture::Attention => {
@@ -1196,7 +1227,7 @@ pub fn build(
                     ("vocab".into(), vocab.to_string()),
                 ],
                 corpus,
-            }), LearningRateSchedule::fixed(arguments.learning_rate)))
+            }), LearningRateSchedule::fixed(learning_rate)))
         }
     }
 }

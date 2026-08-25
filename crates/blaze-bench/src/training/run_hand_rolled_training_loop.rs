@@ -281,7 +281,12 @@ pub fn run(
             ("repeat", count(arguments.repeat)),
             ("smoke", flag(arguments.smoke)),
             ("shape", text(workload.describe())),
-            ("learning_rate", number(arguments.learning_rate)),
+            // The EFFECTIVE rate, taken from the schedule that will actually
+            // run, never the CLI value. Those were allowed to differ once and
+            // the header recorded the number the caller typed while the run
+            // used another — a field that lies is worse than a missing one,
+            // because anyone grouping traces by it mis-attributes every run.
+            ("learning_rate", number(schedule.peak)),
             ("learning_rate_schedule", text(schedule.describe())),
             ("seed", text(format!("{:#x}", arguments.seed))),
             (
