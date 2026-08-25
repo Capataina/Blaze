@@ -139,6 +139,45 @@ scripts/
                                      anyone calls it closed. Carries `--calibrate`, which
                                      checks it against three known graphs and tells you
                                      not to trust it if they disagree
+
+the two python tools, which measure nothing and are not part of any branch
+├─ rebuild-results-rollup.py         THE ROLLUP GENERATOR (`996b422`, 2026-08-25) —
+│                                    scans every trace under `results/` and emits one
+│                                    row per trace summary into results/all-runs-rollup
+│                                    .csv. NO AGGREGATION of any kind, path-sorted,
+│                                    idempotent, so re-running it after a measurement
+│                                    block is the sanctioned way to extend the rollup
+│                                    and a hand-edit is not. It exists because the
+│                                    rollup was the one committed artefact with no
+│                                    reproducible builder, which is the condition that
+│                                    let a silent outlier exclusion survive in
+│                                    results/takeover-claims.md until `60499b2` caught
+│                                    it. Verified against the hand-built file before
+│                                    replacing it: 55 pure additions, zero changed
+│                                    rows, zero dropped, so the committed history's
+│                                    numbers are untouched
+└─ check_cross_arm_agreement.py      THE DRIFT CHECK — do the two BINARIES still compute
+                                     the same numbers? `blaze-bench` and `blaze-baseline`
+                                     compile against different Burn checkouts and share
+                                     their training code only BY SOURCE via `#[path]`
+                                     includes, so nothing at compile time can catch them
+                                     drifting apart — and a drift does not present as an
+                                     error, it presents as a FUSION RESULT. The signal is
+                                     that the same fusion plan stops producing the same
+                                     loss, so the two comparisons are read differently:
+                                     stock_full vs blaze_adaptive is the SAME plan on
+                                     DIFFERENT binaries and must agree EXACTLY, which is
+                                     the whole check; stock_none vs stock_full is a
+                                     DIFFERENT plan deliberately and may differ at f32
+                                     accumulation-order magnitude and no further.
+                                     Measured 2026-08-25: 2.4e-7 on the transformer,
+                                     6.4e-5 on the residual net — the larger because
+                                     batch norm's variance is a sum of squares, the most
+                                     order-sensitive reduction in the tree, and its
+                                     running statistics carry each step's difference
+                                     forward through nine layers, amplifying rather than
+                                     damping. Takes a trace dir and one or more archs;
+                                     exits non-zero if any fails
 ```
 
 Every script `cd`s to the repository root before doing anything, so all are safe to invoke by any path.
@@ -439,7 +478,7 @@ Every entry here is **recorded rather than done, because these files are code an
 
 - **DONE, 2026-08-25 (`12311d9`, `cc5d22f`) — the full branch 4 protocol has been run, and it ran ad hoc rather than through a committed script.** The night block (`results/night-block-2026-08-25/`) covers the 27-run protocol, three training-regime class screens (mlp@2049, attn@257, attn@384 against stock pairs), both cap sweeps, and rounds 2 through 4 of the attn257 fee-cap investigation. `results/night-block-2026-08-25/orchestrator.log` records every phase in the same `arch=… arm=… repeat=… fee_s=… median_ms=… band_pct=…` line shape `run-real-workloads.sh --full` prints — but the commit that landed the results carries no script, and this folder's map lists none that could have produced a multi-phase run spanning the protocol, three class screens and a cap-raised re-run in one session. **The orchestration is ad hoc, driven by hand or by a script that was never committed**, and that is a gap in this folder's own inventory claim rather than a finished item: a reader who wants to reproduce the night block cannot do it from what is checked in. Recorded rather than built, because writing that script is code.
 
-- **A cheaper separator should probably run first**, per `f42a38f`'s own closing question: a forced-plan run under autodiff, applying the forward-only winning cut set directly. That asks "is the headroom gone?" without involving the search at all, and no script in this folder does it — `measure-fusion-worth.sh` is the closest shape, being a forced-plan alternation, but it drives forward-only `BLAZE_BRANCH=forced`. **Partially answered by the night block instead**: rounds 3 and 4 (`cc5d22f`) found the planner locating intermediate partitions on both attn@257 and attn@258 once the fee caps were raised, and the no-fusion class came up empty across all six forward no-fusion members under training — which is evidence toward "headroom was there, discovery just needed longer" rather than "headroom is gone". The forced-plan separator itself is still unbuilt.
+- **A cheaper separator should probably run first**, per `f42a38f`'s own closing question: a forced-plan run under autodiff, applying the forward-only winning cut set directly. That asks "is the headroom gone?" without involving the search at all, and no script in this folder does it — `measure-fusion-worth.sh` is the closest shape, being a forced-plan alternation, but it drives forward-only `BLAZE_BRANCH=forced`. **Partially answered by the night block instead**: rounds 3 and 4 (`cc5d22f`) found the planner locating intermediate partitions on both attn@257 and attn@258 once the fee caps were raised, and all six forward no-fusion members defected to full-class or intermediate-class under training — which is evidence toward "headroom was there, discovery just needed longer" rather than "headroom is gone". **Rounds 5-7 (`8826258`, `290c968`, `996b422`) then completed the class map and corrected the reading this sentence used to carry.** It said the no-fusion class "came up empty" under training; it is not empty — `lstm_char`, Burn's own LSTM under a real training step, measures no fusion 22% faster than full fusion and the planner found and verified that choice live across 134 boundaries. The class moved rather than emptied: the six forward winners all defect, and training produces its own no-fusion winner on a recurrent family the forward screens never flagged. **The forced-plan separator itself is still unbuilt**, and the completed class map does not substitute for it — "the planner is blind" versus "the headroom is genuinely absent" is still the question it would answer.
 
 - `measure-crossover.sh` is missing the `[ -x "$bin" ] || exit 1` guard that both sibling drivers carry (`compare-patch-overhead.sh:31-33`, `compare-adaptive-against-stock.sh:42-44`). It declares `STOCK` and `BLAZE` at lines 36–37 and launches straight into the run loop. With a binary absent it produces a near-empty raw file and a fit over too few points, which reads as a weak result rather than as a missing input. The fix is the four lines its siblings already have, dropped in after line 37.
 

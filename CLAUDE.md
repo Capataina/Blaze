@@ -76,21 +76,39 @@ the 4/4/4 sweep        ███████░░░  RUN 2026-08-24 (forward).
                                    six members; no-fusion and intermediate hold one
                                    architecture each. Both reduce-then-broadcast leads
                                    are spent. See Next actions item 4
-the training-regime    ████████░░  RUN 2026-08-25. The 27-run protocol plus the class
-class hunt                         screens and rounds 2-4. THE NO-FUSION CLASS IS EMPTY
-                                   under a backward pass: six of six forward no-fusion
-                                   members are full-class or intermediate-class. The
-                                   planner found intermediates beating BOTH endpoints on
-                                   attn@257 and attn@258, verified with the plans proven
-                                   distinct — the first time the gate has reached a
-                                   VERIFIED outcome under autodiff. It had already
-                                   FIRED earlier the same night, on cnn r1 at 00:15,
-                                   and returned INCONCLUSIVE: bit-identical, but both
-                                   probes dispatched identically, so the plans were
-                                   never observed to differ. Fired and verified are not
-                                   the same event and results/CLAUDE.md keeps them
-                                   apart. Evidence in results/; class map in
-                                   blaze-bench's own file
+the training-regime    ██████████  COMPLETE 2026-08-25. The 27-run protocol, the class
+class hunt                         screens, and rounds 2 through 7b. THE CLASS MAP IS
+                                   COMPLETE AT ONE ARCHITECTURE PER CLASS, which is the
+                                   owner's contingency rule, satisfied on the last
+                                   candidate of the last round:
+                                     intermediate  moe (STRONGEST, 13.2% past the best
+                                                   setting a stock user can choose) ·
+                                                   attn@257 · attn@258
+                                     no fusion     lstm_char — the class's ONLY witness
+                                                   under a backward pass
+                                     full          mlp family · attn@260/384/516 · cnn ·
+                                                   contrastive · gpt_mini endpoints
+                                     ties          gemm · resnet_mini
+                                   THE EARLIER "NO-FUSION CLASS IS EMPTY" HEADLINE IS
+                                   SUPERSEDED IN PART, and the finding has two halves
+                                   that must travel together. Half one still holds: all
+                                   six forward-only no-fusion members defect under
+                                   training. Half two falsifies the emptiness: training
+                                   produces its OWN no-fusion winner, on a recurrent
+                                   family the forward screens never flagged — lstm_char
+                                   measures no fusion 22% faster than full on the stock
+                                   screens, and the planner found and verified that
+                                   choice live across 134 boundaries, twice. The class
+                                   MOVED rather than emptied.
+                                   The equivalence gate has now reached VERIFIED under
+                                   autodiff on attn@257, attn@258, moe and lstm_char,
+                                   with the plans proven distinct in each. It returned
+                                   INCONCLUSIVE twice — cnn r1, and gpt_mini, where
+                                   dropout means a plan chosen on the training graph
+                                   need not alter the inference graph the probe runs.
+                                   Fired and verified are not the same event and
+                                   results/CLAUDE.md keeps them apart. Evidence in
+                                   results/; class map in blaze-bench's own file
 the GUI simulator      ████████░░  BUILT AND RUNNING — shell and rail, the ignition
                                    flame ported cell-for-cell from the design lab, the
                                    landing page with its fusion-concept animations and
@@ -185,6 +203,21 @@ Blaze/
 │  │                                  on a truncated download), then --smoke for
 │  │                                  9 configurations or --full for the 27-run
 │  │                                  settle-then-window protocol
+│  ├─ rebuild-results-rollup.py       THE ROLLUP GENERATOR — scans every trace under
+│  │                                  results/ and emits one row per summary into
+│  │                                  all-runs-rollup.csv. No aggregation, idempotent.
+│  │                                  Re-run it rather than hand-editing the rollup:
+│  │                                  the file was the one committed artefact with no
+│  │                                  reproducible builder, and that is the condition
+│  │                                  that let a silent outlier exclusion survive
+│  ├─ check_cross_arm_agreement.py    THE DRIFT CHECK — the two binaries share their
+│  │                                  training code only BY SOURCE, so nothing at
+│  │                                  compile time catches them drifting apart, and a
+│  │                                  drift presents as a FUSION RESULT rather than as
+│  │                                  an error. stock_full vs blaze_adaptive is the
+│  │                                  same plan on different binaries and must agree
+│  │                                  EXACTLY; stock_none may differ only at f32
+│  │                                  accumulation-order magnitude
 │  └─ sweep-ops-per-kernel.sh         THE SECOND AXIS — sweeps
 │                                     BLAZE_MAX_OPS_PER_KERNEL across processes,
 │                                     alternated for thermals. Needed because the
@@ -199,11 +232,17 @@ Blaze/
 ├─ research/      Dated external-evidence packets (literature surveys, candidate
 │                 lists) — see research/CLAUDE.md. First packet: the 4/4/4
 │                 fusion-policy candidates, 2026-08-24
-├─ results/       RAW MEASUREMENT EVIDENCE, one dated directory per measurement
-│                 block — full-resolution JSON Lines traces plus the orchestrator
-│                 logs that produced them. This is the evidence the analysis in
-│                 the commit bodies and the folder memories CITES; it is never
-│                 the analysis itself — see results/CLAUDE.md
+├─ results/       MEASUREMENT EVIDENCE, one dated directory per measurement block —
+│                 full-resolution JSON Lines traces plus the orchestrator logs that
+│                 produced them. This is what the analysis in the commit bodies and
+│                 the folder memories CITES. Since 2026-08-25 it also carries two
+│                 DERIVED artefacts, so "never the analysis itself" no longer holds
+│                 flatly: all-runs-rollup.csv (a mechanical transcription, one row
+│                 per trace summary, no aggregation, regenerated by
+│                 scripts/rebuild-results-rollup.py) and takeover-claims.md (the
+│                 headline arithmetic, and the fact sheet the write-up and the
+│                 website pages quote). Traces outrank both — see results/CLAUDE.md
+│                 for the three-tier ranking and the quotability rules
 ├─ crates/        Blaze's own code — see crates/CLAUDE.md
 │  ├─ blaze-core/     The planner. ZERO dependencies — see its own CLAUDE.md
 │  ├─ blaze-burn/     The adapter, and the only crate that knows both sides
@@ -256,7 +295,7 @@ Every row below was re-confirmed against `vendor/burn-stock` at the pinned SHA, 
 | **An alternative legal plan beats Burn's pick by 21.5%** at batch 1024 × width 512 on the 5-op MLP | reproduced twice (−21.31%, −21.51%) against a 1.3% band; not an autotune artefact |
 | **An INTERMEDIATE partition wins** — result 2026-08-23, promoted to this table 2026-08-24. Was the project's central open question | Attention, `batch 8 × seq 256 × dim 256`, bench: the intermediate at 41.326 ms beats Burn's pick (43.149 ms, −4.22%) **and** the unfused endpoint (44.673 ms, −7.49%), so it is the global optimum rather than one endpoint in disguise. Every winning mask contains cut b4 and no losing mask does, which localises the effect to one **cut id** — note that this is weaker than it read until 2026-08-24, because a cut id was then shown to be a stream position and therefore a *class* of merge decisions rather than one, and attention's position 4 is heterogeneous across segments (`Matmul` 3×, `Add` 3×, `Reshape` 2×, `MaxDim` 1×), so which operation carries the win is **unattributed**; 7–17× signal-to-noise; reproduced (−3.98% ±1.19% discovery, −3.82% ±0.56% confirmation). Bit-identical logits to Burn's pick. Commit `070744d`; the record's gate entry carries the full table |
 | **Plans CAN be switched inside one process** — promoted 2026-08-24, reversing the 2026-08-23 measurement | Fixed by a plan generation counter, not a cache clear: `patches/burn.patch` lines 224–263 (the control) and 690–741 (the parallel `generations: Vec<u64>` and the stale-generation filter in `find`). Measured across four alternating phases, 43.233 / 41.642 / 43.209 / 41.632 ms, −3.66% in-process against −3.82% cross-process, with accepted merges rising 21 → 51 to prove re-exploration. Commit `d606c7d`. `find` short-circuits at generation zero, so an unbumping process behaves exactly as stock |
-| **The winner the RUNTIME path selects is numerically equivalent — on attention, at one shape** — promoted 2026-08-24, closing task 27. Read the scope line before quoting this | **What the gate does:** the live planner checks its chosen plan against the framework's before keeping it — predictions compared exactly, summary statistics at 1e-4 relative (the same `SelectionBudget` value the bench uses), non-finite treated as broken, rejection permanent rather than a warning. It is caller-driven because the planner lives in a sync hook with no access to the model: the application hands in a probe and `verify_settled_choice` drives it twice, once under each plan. **The distinctness half, which is the part that makes the verdict mean anything:** a dispatch tally is taken around each probe, so an unequal count is *positive evidence* the two probes executed different plans — without it an agreeing comparison would be indistinguishable from comparing a plan against itself, which is the failure this project has already hit three times. **Measured**, Apple M5, Burn `0.22.0-pre.2` @ `2c06be35` + patch, attention `b8 s256 d256 d4`: three live runs, four settles, **every verdict bit-identical with the plans observed to execute differently**. A 900-step run settled at 506; a 6,000-step run settled at 691, had drift reopen selection at 5691 (exactly the 5,000-step horizon), re-settled at 5996 and was re-verified automatically. **Scope, stated because it bounds the claim:** one architecture, one shape, the *winner* only rather than every candidate, and the rejection branch has never fired on hardware because no real plan measured here diverges — it is proven at unit level only. 18 unit tests in `blaze-burn`. **Extended under autodiff on 2026-08-25** (`cc5d22f`), which had until then been the standing gap: on a real training step with a backward pass, `attention@257` settled on the intermediate `[0 1][2 3][rest]` in all three repeats and `attention@258` settled at step 7077, every verdict bit-identical with the plans proven distinct. That widens the regime the row covers from forward-only to training; it does **not** widen the rest of the scope, which is unchanged — attention shapes only, winner only, rejection branch still never fired |
+| **The winner the RUNTIME path selects is numerically equivalent — on attention, at one shape** — promoted 2026-08-24, closing task 27. Read the scope line before quoting this | **What the gate does:** the live planner checks its chosen plan against the framework's before keeping it — predictions compared exactly, summary statistics at 1e-4 relative (the same `SelectionBudget` value the bench uses), non-finite treated as broken, rejection permanent rather than a warning. It is caller-driven because the planner lives in a sync hook with no access to the model: the application hands in a probe and `verify_settled_choice` drives it twice, once under each plan. **The distinctness half, which is the part that makes the verdict mean anything:** a dispatch tally is taken around each probe, so an unequal count is *positive evidence* the two probes executed different plans — without it an agreeing comparison would be indistinguishable from comparing a plan against itself, which is the failure this project has already hit three times. **Measured**, Apple M5, Burn `0.22.0-pre.2` @ `2c06be35` + patch, attention `b8 s256 d256 d4`: three live runs, four settles, **every verdict bit-identical with the plans observed to execute differently**. A 900-step run settled at 506; a 6,000-step run settled at 691, had drift reopen selection at 5691 (exactly the 5,000-step horizon), re-settled at 5996 and was re-verified automatically. **Scope, stated because it bounds the claim:** one architecture, one shape, the *winner* only rather than every candidate, and the rejection branch has never fired on hardware because no real plan measured here diverges — it is proven at unit level only. 18 unit tests in `blaze-burn`. **Extended under autodiff on 2026-08-25** (`cc5d22f`), which had until then been the standing gap: on a real training step with a backward pass, `attention@257` settled on the intermediate `[0 1][2 3][rest]` in all three repeats and `attention@258` settled at step 7077, every verdict bit-identical with the plans proven distinct. That widens the regime the row covers from forward-only to training. **Rounds 6 and 7 (2026-08-25) then widened the architecture scope too**: the gate reached VERIFIED on `moe` (bit-identical, both repeats) and on `lstm_char` (within rounding at 9.51e-10 / 1.16e-10 relative — the accumulation-order signature of running unfused, both repeats), with the plans observed to execute differently in each. So "attention shapes only" no longer bounds this row. What is still unchanged: **winner only** rather than every candidate, and the **rejection branch has still never fired on hardware**. One further limit measured rather than inferred — on `gpt_mini` the gate returned INCONCLUSIVE, because dropout means a plan chosen on the training graph need not alter the inference graph the probe runs, so the two probes dispatched identically and the agreement establishes nothing |
 | **The backward pass DOES emit into the same fusion stream** — promoted 2026-08-24 from the unverified table, where it had been the project's oldest inferred claim | Measured by counting the merge boundaries the planner's own discovery window finds, forward-only against a real training step (forward, cross-entropy, backward, Adam) on the same three architectures. The counts do not merely rise, they rise by an order of magnitude, and the CNN's rises **from zero** — a graph with no merge decision at all forward-only offers sixteen once the backward pass is in it. `scripts/run-real-workloads.sh --smoke`, traces in the smoke output. Two caveats travel with it: this establishes that the backward pass *fuses* and offers merge decisions, not that any of them is worth taking, and the counts below are one run each rather than a repeated measurement.<br><br>`cnn 0 → 16 · mlp 5 → 51 · attention 5–8 → 99` |
 | **The patch is free when it is not used** — RE-PRICED 2026-08-24 against the patch currently in the tree, superseding the `9ab838d` figure that predated `a524711` and `5f62693` | Adaptive off, the same plan forced in both builds, attention `b8 s256 d256 d4`, driven by `scripts/compare-patch-overhead.sh`. Overhead −0.13% / −0.01% at 10 rounds and −0.14% / +0.01% at 22 rounds — two independent runs agreeing to within **0.02 percentage points**, which is the uncertainty that applies to a difference and is far tighter than either run's own band. **|overhead| ≤ 0.14%**, an order of magnitude under the smallest effect the project claims. Commit `7bd0a18`. Two caveats travel with it: the ±0.3% band did **not** move when rounds were more than doubled, so it is a machine resolution floor rather than a sampling artefact; and the run was taken with a GPU-rendering application present that could not be stopped. Validity check, which the script does not perform — within *each* binary the forced `none` plan sat 3.4% above forced `full`, matching attention's known +3.53% gap, so the configuration genuinely bound |
 
@@ -800,7 +839,9 @@ What genuinely remains, in dependency order:
    falsifications: crates/blaze-bench/CLAUDE.md
    EVERY CELL ABOVE IS A PROPERTY OF THE FORWARD GRAPH, not of the
    architecture. The 2026-08-25 training-regime screen (item 6) found the
-   no-fusion class EMPTY under a backward pass, so this matrix and the
+   forward-only no-fusion class RELOCATED rather than emptied under a backward
+   pass — all six of its members defect, and a recurrent architecture the
+   forward screens never flagged takes their place. So this matrix and the
    training-regime class map are two different measurements of two different
    graphs and are deliberately kept apart. Reconciling them into one table
    would delete the sign flip, which is the finding.
@@ -859,23 +900,35 @@ What genuinely remains, in dependency order:
    stock-full 36.32. attention@258 (round 4) settled at step 7077 on an
    intermediate at 26.04 against full 26.57 and none 27.31, also verified.
    Scope, because this project's rule is that a promoted row states what ran:
-   attention shapes only, the WINNER only rather than every candidate, three
-   repeats on 257 and one on 258. The REJECTION branch has still never fired on
-   hardware, because no plan measured here diverges — that remains unexercised
-   rather than passed. Item 2 above is likewise untouched by this.
-   ✓ THE SCREEN RAN; THE SEPARATOR IS STILL UNRUN (6b31823).
-   Under the owner's contingency rule the three workloads must be re-screened
-   in the TRAINING regime until one-per-class holds. THE SCREEN RAN, AND THE
-   NO-FUSION CLASS CAME UP EMPTY. Six of six forward-only no-fusion members —
+   as of rounds 6-7 this is no longer attention-only — the gate reached
+   VERIFIED on moe and lstm_char too, and returned INCONCLUSIVE on gpt_mini.
+   Still the WINNER only rather than every candidate. The REJECTION branch has
+   still never fired on hardware, because no plan measured here diverges — that
+   remains unexercised rather than passed. Item 2 above is likewise untouched.
+   ✓ THE SCREEN RAN, AND THE CONTINGENCY RULE IS NOW SATISFIED (6b31823, then
+   rounds 5-7). Under that rule the workloads are re-screened in the TRAINING
+   regime until one-per-class holds, and one-per-class now holds.
+   EVERY FORWARD-ONLY NO-FUSION MEMBER DEFECTED. Six of six —
    mlp@1025, mlp@1026, mlp@2049, attn@257, attn@258, attn@384 — are now either
    full-class or intermediate-class under training. attn@258 is the sharpest
    single cell: a forward NO-FUSION cell that measures full BEATING none under
    training (26.57 vs 27.31), with an intermediate then beating both. mlp@1026
-   defects to full like its width siblings. So the contingency rule has NOT yet
-   been satisfied — one-per-class does not hold in the training regime, because
-   nothing occupies no-fusion there. Finding a training-regime no-fusion cell,
-   or establishing that the class is genuinely empty under a backward pass, is
-   the open question this screen produced. crates/blaze-bench/CLAUDE.md owns
+   defects to full like its width siblings.
+   ✓ THE CONTINGENCY RULE IS NOW SATISFIED, and the "no-fusion class came up
+   empty" reading this paragraph used to carry is FALSIFIED. Rounds 5-7
+   (8826258, 290c968, 996b422) took the hunt through five more shape variants,
+   three new architectures, and four production models, and lstm_char — Burn's
+   own two-layer LSTM with dropout and AdamW — occupies the no-fusion class:
+   no fusion 22% faster than full on the stock screens (274.7/273.3 against
+   352.9/351.8 ms/step, far outside 2.7-8.7% bands), with the planner finding
+   that same answer live across 134 boundaries in both repeats, settling at
+   2057/2047 and verified within rounding with the plans proven distinct.
+   THE TWO HALVES MUST TRAVEL TOGETHER: the forward winners all defect, AND
+   training produces its own no-fusion winner on a family the forward screens
+   never flagged. Stating only the first is what produced the emptiness error.
+   A count that is easy to get wrong: round 5's five shapes (mlp@513/1537/3073,
+   attn@260/516) have NO forward-only counterpart, so they extend the full
+   class rather than defecting from anything — the defection count is six. crates/blaze-bench/CLAUDE.md owns
    the training-regime class map; it is kept SEPARATE from the forward-only
    matrix on purpose, because the sign flip between the two regimes is the
    finding rather than a discrepancy to reconcile. `--width` and `--dim`

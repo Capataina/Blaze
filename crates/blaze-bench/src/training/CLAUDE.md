@@ -157,7 +157,7 @@ Every one of them decided *"kept the framework's plan — nothing beat it past t
 
 The mechanism is visible in the boundary counts above rather than mysterious. Greedy round 1 now races roughly a hundred single cuts instead of five, each of them moving a step that is about three times larger, so each candidate's effect on the *total* is a fraction of what it was — and the 3σ settle gate correctly refuses all of them. Whether that is dilution, a combination the greedy rounds cannot see, or a genuine absence of headroom on the full step is **open**, and it is recorded as the next real question rather than answered here.
 
-**Superseded 2026-08-25 (round 3/4, `cc5d22f`): the gate now fires under autodiff, and on both remaining candidates.** This paragraph is kept as the record of the state through 2026-08-24 — see the new section below for what actually happened. As of round 3, attention@257 (raised fee caps) settles on an intermediate partition (`[0 1][2 3][rest]`) in all three repeats, verified bit-identical with the plans proven distinct. As of round 4, attention@258 — measured here as a forward no-fusion cell — settles on an intermediate beating both stock endpoints, also verified. Six of six forward no-fusion members are now either full-class or intermediate-class under training; **the no-fusion class comes up empty under autodiff on every candidate tried**, including the two that were forward-only's cleanest no-fusion cells.
+**Superseded 2026-08-25 (round 3/4, `cc5d22f`): the gate now fires under autodiff, and on both remaining candidates.** This paragraph is kept as the record of the state through 2026-08-24 — see the new section below for what actually happened. As of round 3, attention@257 (raised fee caps) settles on an intermediate partition (`[0 1][2 3][rest]`) in all three repeats, verified bit-identical with the plans proven distinct. As of round 4, attention@258 — measured here as a forward no-fusion cell — settles on an intermediate beating both stock endpoints, also verified. Six of six forward no-fusion members are now either full-class or intermediate-class under training. **The sentence that followed here — "the no-fusion class comes up empty under autodiff on every candidate tried" — was true of every candidate tried up to round 4 and was FALSIFIED in round 7 by `lstm_char`.** See *The training-regime class map is complete* below; the defection half of the finding survives intact, the emptiness half does not.
 
 The `cnn` fee spanning 3.9–10.6 s across two runs of the same configuration is not instability in the measurement — greedy rounds are seeded by whichever single cut wins its round, and where several are worth roughly nothing, round order is decided by noise. It is why the protocol takes three repeats.
 
@@ -173,15 +173,88 @@ The "planner keeps Burn's own plan on all three" verdict above was taken with Ph
 
 **The headline this batch establishes: six of six forward no-fusion members are now either full-class or intermediate-class under training.** Every architecture that looked like a clean no-fusion win on the forward-only instrument — attention@257, attention@258, mlp@2049, mlp@1025/1026's siblings — has, once measured with a backward pass and (where needed) a long enough fee window to let the planner finish exploring, landed on full fusion or an interior optimum instead. No forward-only no-fusion verdict has survived contact with autodiff.
 
+**That headline is half of the finding, and rounds 5-7 supplied the other half.** Read alone it invites the conclusion that a backward pass abolishes the no-fusion class, and `lstm_char` disproves that directly. The complete two-part statement is below in *The training-regime class map is complete*; it is worth stating in both places because the defection result and the emptiness result look like one claim and are not.
+
 **The equivalence gate is no longer unexercised.** The 2026-08-24 state — *"a planner that keeps the reference plan has nothing to verify… the gate is exercised on the forward-only path only"* — is superseded. Both attention@257 (round 3) and attention@258 (round 4) settled on non-reference plans and both were verified bit-identical to the reference output, closing the gap named in *Gaps and planned work* item 3 below. `probe()` has now executed for real inside a measured protocol run, not only inside the 2026-08-24 smoke-mode double-call.
 
 **Raw evidence.** 27 protocol runs, the class screens (`mlp@2049`, `attn@257`, `attn@384` as stock pairs), both ops-per-kernel cap sweeps, and round 2 are committed under `results/night-block-2026-08-25/` in `12311d9`; rounds 3 and 4's traces and logs are in the same directory, committed in `cc5d22f`. Every trace carries its header (architecture, dataset, shape, seed, Burn revision, run shape) and its summary (fee, settle step, window statistics, first/last-100 drift fields, equivalence verdict where exercised).
 
 ---
 
+## Measured — 2026-08-25, rounds 5-7: the training-regime class map is complete
+
+**One architecture per class now exists in the training regime, which is the contingency rule the owner set, satisfied on the last candidate of the last round.** Rounds 5, 6 and 7 (`8826258`, `290c968`, `996b422`) took the hunt through five more shape variants, three architectures this repository had never trained, and four production models with real trainer features.
+
+```
+class            member(s)                                      how it was settled
+────────────────────────────────────────────────────────────────────────────────────
+intermediate     attention@257, attention@258, MOE              planner found it live
+  ── strongest:  moe, 13.2% past the best setting a stock user can choose
+no fusion        LSTM_CHAR                                      stock screens, 22% apart
+  ── the class's only witness under a backward pass
+full             mlp family (all widths tried) · attention@260  screens, one-sided
+                 /384/516 · cnn · contrastive · gpt_mini
+                 endpoints
+unresolved tie   gemm · resnet_mini                             inside their own bands
+```
+
+### The two-part finding, because half of it was the standing claim and is now wrong
+
+The earlier sections of this file say the no-fusion class "comes up empty under autodiff". That was an honest reading of every candidate tried through round 4, and round 7 falsified it. The finding that replaces it has two halves that must travel together:
+
+1. **Every forward-only no-fusion winner defects under training.** Six of six — `mlp@1025`, `mlp@1026`, `mlp@2049`, `attention@257`, `attention@258`, `attention@384` — land full-class or intermediate-class once a backward pass is in the graph. This half is unchanged and still holds.
+2. **Training produces its own no-fusion winner, on a family the forward screens never flagged.** `lstm_char` — Burn's own `Lstm`, two layers, dropout between them, AdamW — measures no fusion **22% faster** than full fusion on the stock screens alone (274.75 / 273.34 against 352.86 / 351.83 ms/step, far outside 2.7-8.7% bands).
+
+So the class is not empty; it *moved*. The regime change does not abolish no-fusion, it relocates it from wide feed-forward graphs at unaligned widths to a recurrent one — and no forward-only screen would have found it, because nothing in the forward repertoire resembles a timestep loop.
+
+**A count that is easy to get wrong, stated exactly.** Round 5's five shapes — `mlp@513`, `mlp@1537`, `mlp@3073`, `attention@260`, `attention@516` — have **no forward-only counterpart at all**. They screened full-class under training, which *extends* the full class; it does not add to the defection count, because there was no forward-only no-fusion verdict for them to defect from. The defection count is six, and it is six of the six shapes named in point 1.
+
+### lstm_char, the witness, found live and verified
+
+The screens settle the class on stock Burn alone. The planner then found the same answer the expensive way, twice:
+
+```
+repeat  settle   boundaries   window            equivalence
+──────────────────────────────────────────────────────────────────────────────
+r1       2057       134       NOT QUOTABLE      VERIFIED within rounding, 9.51e-10 rel
+                              (thermal          — plans observed to execute differently
+                              staircase)
+r2       2047       134       283.43 ms         VERIFIED within rounding, 1.16e-10 rel
+  (7b, post-cooldown)         at 2.12% band     — plans observed to execute differently
+```
+
+**134 boundaries is the largest plan space anything in this project has offered**, which is worth holding against the no-fusion hypothesis rather than assuming the two agree: "many merge decisions available" and "fusion pays here" are different claims, and here the largest space resolves to taking none of them.
+
+The `within rounding` verdicts rather than `bit-identical` are expected and are not a weaker result: running unfused changes accumulation order, and 9.51e-10 relative is that signature. The r1 window is a cooling curve and is not quotable — `results/CLAUDE.md` owns the staircase signature and the asymmetry behind it.
+
+**The mechanism is recorded as a hypothesis and nothing here tests it.** A recurrent stack is 128 sequential timesteps of small kernels whose fused forms carry state dependencies fusion cannot amortise, so welding buys register pressure rather than saved traffic. The measurement does not need the mechanism to stand.
+
+### moe is the strongest intermediate result the project holds
+
+Both round-7 repeats chose the same intermediate `[0][1][rest]` and settled at **the same step, 7957, twice** — reproducibility this protocol exists to buy — verified bit-identical with the plans proven distinct, windows 122.63 / 123.19 ms at 2.24% / 2.08% bands with `fee_is_lower_bound` false.
+
+**Quote 13.2%, not 11.6%.** Both figures are in the commit record and they differ by their denominator: `290c968` compared against a single best screen (139.0 ms), while `996b422` and `results/takeover-claims.md` use the median of both `stock_full` repeats (141.52 ms), which is the method the claims file states and the method its sibling arms use. 13.2% past the best setting a stock user can choose, 50.7% past the worst. The round-6 capped run's mixed window (124.4 ms) under-sold the settled rate by about 1% and is superseded.
+
+The result that will carry the write-up: **Blaze is ahead of the best stock setting before it finishes selecting.** The fee period's mixed rate already beats stock full's settled rate, so at the moment of settling stock full has spent 1126 s against Blaze's 1035 — a 91 s lead with the entire fee charged, and no crossover to wait for.
+
+### The two honest nulls, and one prediction this file made that came true
+
+**`gpt_mini`'s equivalence verdict is INCONCLUSIVE, and this file predicted the mechanism before it fired.** The planner chose an intermediate (`[first 21 ops][rest]`, settle 6727, fee 732 s) whose within-run advantage over the framework plan in the same thermal state is about 1% — 94.09 against 95.10, real but modest. Both probes dispatched identically, so the plans were never observed to differ and the agreement establishes nothing. The narrower-equivalence-claim section below already said why: on a non-autodiff device, dropout takes a different code path, so the probe verifies the **inference** graph, and train-only structure means a plan chosen on the training graph need not alter the inference graph's dispatch. That was written as a stated cost and is now a measured outcome.
+
+Its cross-run rate comparison is a trap rather than a result: 94 ms against the screens' 82 is thermal apples-to-oranges, and the run's own pre-selection framework-plan rate read 95.1 — the level shift, not the plan.
+
+**`autoencoder` is a weak cell rather than a classified one.** It leans full (2.84 against 3.66 ms) but its 32-35% bands on a 2.8 ms step are measurement granularity. Its hypothesis — that a graph whose gradient begins at a plain elementwise difference rather than a softmax Jacobian might behave differently — is **not answered**, because the instrument cannot resolve anything at that step size. Re-running it at a larger batch is the way to actually ask the question.
+
+`resnet_mini` is a near-tie (184.5 against 187.1, 1.5% apart at 1.1-2.2% bands) — the cnn pattern on a real conv net with batch norm and momentum. `gemm` is the round's quiet finding and is kept as an argument rather than discarded as a null: on a workload where the setting genuinely does not matter, the whole cost of not knowing is one bounded fee, while stock's A/B run to learn the same fact costs more than Blaze's discovery that the answer is "either".
+
+**Raw evidence** for all three rounds is under `results/night-block-2026-08-25/` as `r5-*`, `r6-*` and `r7-*`; `results/CLAUDE.md` reads the block off trace by trace and owns the quotability rules.
+
+---
+
 ## The two forced-plan controls both reach the training path, verified structurally
 
-Added 2026-08-24 under the owner's contingency rule: when a workload lands outside its predicted class under training, it is re-screened and the hunt continues until one-per-class holds **in the training regime**. Screening needs the shape axes and needs a way to ask whether the planner is blind or the headroom is genuinely absent.
+
+Added 2026-08-24 under the owner's contingency rule: when a workload lands outside its predicted class under training, it is re-screened and the hunt continues until one-per-class holds **in the training regime**. **That rule was satisfied on 2026-08-25 by `lstm_char` in round 7** — see the class map above — so the controls below are no longer load-bearing for the hunt itself. They remain the separator between "the planner is blind" and "the headroom is genuinely absent", which is a question the completed class map does not answer. Screening needs the shape axes and needs a way to ask whether the planner is blind or the headroom is genuinely absent.
 
 **Both controls were verified functionally rather than by timing**, because the observable is structural and a structural observable does not need a quiet machine. `recorded_execution_counts()` returns fused kernels executed and operations that ran unfused, over a whole run. A control that binds moves those counts; one that never reached the path cannot.
 
@@ -281,7 +354,7 @@ The per-step column is **one sample, not a median.** At 20 steps the loop writes
 
 Loss falls on all three and is identical across all three arms, which is the standing check that the shared-by-source arrangement is running one program twice. The probe is deterministic on all nine, over 10,240 values on the two batch-1024 graphs and 2,560 on the mixture.
 
-**The mixture wants fusion badly under training.** Its no-fusion arm is 78% slower than full fusion — 222.85 against 125.46 ms — which is the largest fusion-worth gap any training workload here has shown. That ratio is one step-10 sample over another and inherits the n=1 caveat above; it is a lead, not a measurement. That is a fact about `stock_none`, not a verdict on the planner, and it says the interesting question on this graph is whether an *interior* partition beats full fusion rather than whether no-fusion does.
+**The mixture wants fusion badly under training.** Its no-fusion arm is 78% slower than full fusion — 222.85 against 125.46 ms — which is the largest fusion-worth gap any training workload here has shown. That ratio is one step-10 sample over another and inherits the n=1 caveat above; it is a lead, not a measurement. That is a fact about `stock_none`, not a verdict on the planner, and it says the interesting question on this graph is whether an *interior* partition beats full fusion rather than whether no-fusion does. **That question was asked and answered in rounds 6 and 7: it does, by 13.2%, and it is the strongest intermediate result the project holds** — see the class map above.
 
 **Boundary counts under autodiff, and the one that has a forward number to compare against:**
 
@@ -309,12 +382,16 @@ Added 2026-08-25 on the owner's direction: **the architectures so far are not ho
 |---|---|---|---|
 | `gpt_mini` | 4 blocks, dim 256, seq 256, batch 8, 8 heads | pre-norm `LN → MHA → res → LN → MLP(4×) → res`, token+positional embeddings, dropout 0.1, label smoothing 0.1, AdamW with weight decay, **cosine LR with warmup** | the intermediate lives here — its bare-attention core carried one at dims 257/258 |
 | `resnet_mini` | 9 convolutions, stem 32, stages 32-64-128, batch 64 | conv-bn-relu with skip connections, 1×1 projections only where the shape changes, global average pooling, label smoothing, **SGD with momentum on a step-decayed rate** | full-fusion class; Blaze ties at a small fee |
-| `lstm_char` | 2 layers, hidden 256, seq 128, batch 16 | Burn's real `Lstm`, dropout between layers, AdamW | **the strongest remaining structural hope for a no-fusion winner** |
+| `lstm_char` | 2 layers, hidden 256, seq 128, batch 16 | Burn's real `Lstm`, dropout between layers, AdamW | **CONFIRMED 2026-08-25 — the no-fusion winner, 22% past full on the screens, planner-found and verified twice** |
 | `autoencoder` | 784-512-128-32-128-512-784, batch 256 | MSE reconstruction, AdamW | genuinely open — see below |
 
 **`lstm_char` is the one to watch, and the reason is structural rather than hopeful.** Every other workload in this tree is a wide feed-forward graph whose operations are available to the fuser all at once. A recurrence is the opposite: the timestep loop is a long dependency chain of small kernels, each waiting on the last, so there is little parallel surface to weld and a fuser that bundles aggressively may simply be lengthening the critical path. Nothing else in the repertoire resembles it — it is a new execution shape rather than a variant of an existing one.
 
+**The hypothesis held, and it is the only one in this table that did.** Round 7 measured no fusion 22% ahead of full fusion on the stock screens, and the planner independently settled on no fusion across 134 discovered boundaries in both repeats. The structural reasoning above is therefore the *predicted* mechanism rather than a post-hoc story — worth noting because this project has more falsified predictions than confirmed ones, and a prediction registered before the measurement is the stronger evidence.
+
 **`autoencoder` is the only workload whose gradient does not begin at a softmax.** Every graph this project has measured, in either regime, ends in a softmax cross-entropy, so the backward graph has had exactly one shape throughout. This one has no classifier head and no softmax anywhere: its target *is* its input, and the gradient entering the network is a plain elementwise difference rather than a softmax Jacobian. What that does to the backward pass's fusion decisions is not something any existing result predicts, which is why its hypothesis is "open" rather than a guess dressed as one.
+
+**It is still open after round 7, and for a reason that is about the instrument rather than the graph.** The workload ran, and it leans full fusion (2.84 against 3.66 ms/step) — but its window bands came back at **32-35% on a 2.8 ms step**, which is measurement granularity rather than workload variance. Nothing can be read off it, so the softmax-free backward graph remains unmeasured. Asking the question properly needs a larger batch to lift the step off the timer's floor; the workload itself is not at fault.
 
 ### Smoked 2026-08-25 — 12 of 12, and all four train
 
@@ -376,6 +453,8 @@ The probe must be a deterministic function of fixed state. Dropout, batch normal
 Those four are the complete inventory of `is_autodiff` branches in `burn-nn`. The probe runs `model.valid()` against inputs built on the **plain** device, so all four take their inference branch and the probe is deterministic for free. That is why dropout is left at a real 0.1 rather than zeroed: zeroing it would remove a trainer feature this round exists to exercise, and it buys nothing the device gating does not already give.
 
 **The cost is a narrower equivalence claim, and it is stated rather than hidden.** On a non-autodiff device these layers take a *different code path*, so the probe verifies the **inference** graph rather than the training graph. On `gpt_mini` and `resnet_mini` the gate therefore says the chosen plan computes the framework's answers on the inference graph. Nothing verifies the training graph's arithmetic, and no probe built on `valid()` can.
+
+**This stopped being a stated cost and became a measured one in round 7.** `gpt_mini`'s planner chose an intermediate and the gate returned **INCONCLUSIVE**: bit-identical, but both probes dispatched identically, so the two plans were never observed to differ. That is precisely the failure this paragraph predicted — stream positions chosen on the training graph need not alter the inference graph the probe runs, and dropout is the structure that decouples them. An INCONCLUSIVE verdict is not a pass and is recorded as its own outcome; `results/CLAUDE.md` owns the three-way reading of the field.
 
 ### Three framework traps this round walked into, all found by reading the source first
 
