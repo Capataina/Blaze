@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "blaze-bench"
-version = "0.2.2"
+version = "1.0.0"
 dependencies = [
  "blaze-burn",
  "blaze-core",
@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "blaze-burn"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "blaze-core",
  "burn-fusion",
@@ -470,11 +470,11 @@ dependencies = [
 
 [[package]]
 name = "blaze-core"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "blaze-gui"
-version = "0.2.4"
+version = "1.0.0"
 dependencies = [
  "eframe",
  "egui",

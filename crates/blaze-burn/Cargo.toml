@@ -1,6 +1,6 @@
 [package]
 name = "blaze-burn"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 
 # The adapter. It is the ONLY crate that knows both sides: blaze-core's
