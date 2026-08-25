@@ -1,0 +1,6 @@
+TRAIN arch=attention arm=opscap_100000 repeat=1 steps=1401 fee_s=1.5646 window_steps=1383 window_s=45.0124 median_ms=32.5438 band_pct=0.5920 smoke=false
+TRAIN arch=attention arm=opscap_4 repeat=1 steps=1417 fee_s=1.4358 window_steps=1399 window_s=45.0019 median_ms=32.1173 band_pct=0.6328 smoke=false
+TRAIN arch=attention arm=opscap_100000 repeat=1 steps=1402 fee_s=1.4159 window_steps=1384 window_s=45.0151 median_ms=32.5280 band_pct=0.8989 smoke=false
+TRAIN arch=attention arm=opscap_4 repeat=1 steps=1421 fee_s=1.2901 window_steps=1403 window_s=45.0046 median_ms=31.9365 band_pct=1.1938 smoke=false
+TRAIN arch=attention arm=opscap_100000 repeat=1 steps=1409 fee_s=1.4948 window_steps=1391 window_s=45.0233 median_ms=32.2855 band_pct=0.8731 smoke=false
+TRAIN arch=attention arm=opscap_4 repeat=1 steps=1423 fee_s=1.3443 window_steps=1405 window_s=45.0224 median_ms=31.9782 band_pct=0.8785 smoke=false

@@ -1,0 +1,12 @@
+TRAIN arch=mlp arm=stock_full-r1 repeat=1 steps=100 fee_s=10.9816 window_steps=83 window_s=45.1434 median_ms=543.9260 band_pct=0.4181 smoke=false
+TRAIN arch=attention arm=stock_full-r1 repeat=1 steps=1260 fee_s=3.5834 window_steps=1242 window_s=45.0360 median_ms=36.1954 band_pct=0.7903 smoke=false
+TRAIN arch=attention arm=stock_full-r1 repeat=1 steps=1780 fee_s=2.2792 window_steps=1762 window_s=45.0011 median_ms=25.5310 band_pct=0.9603 smoke=false
+TRAIN arch=mlp arm=stock_none-r1 repeat=1 steps=79 fee_s=14.0477 window_steps=62 window_s=45.5484 median_ms=734.3983 band_pct=0.3328 smoke=false
+TRAIN arch=attention arm=stock_none-r1 repeat=1 steps=1313 fee_s=2.5248 window_steps=1296 window_s=45.0268 median_ms=34.6917 band_pct=0.7406 smoke=false
+TRAIN arch=attention arm=stock_none-r1 repeat=1 steps=1677 fee_s=1.6977 window_steps=1660 window_s=45.0062 median_ms=27.0367 band_pct=1.0453 smoke=false
+TRAIN arch=mlp arm=stock_none-r2 repeat=2 steps=79 fee_s=13.8561 window_steps=62 window_s=45.5104 median_ms=733.9168 band_pct=0.3053 smoke=false
+TRAIN arch=attention arm=stock_none-r2 repeat=2 steps=1311 fee_s=2.7153 window_steps=1294 window_s=45.0188 median_ms=34.7632 band_pct=0.6768 smoke=false
+TRAIN arch=attention arm=stock_none-r2 repeat=2 steps=1677 fee_s=1.7107 window_steps=1660 window_s=45.0229 median_ms=27.0877 band_pct=0.7903 smoke=false
+TRAIN arch=mlp arm=stock_full-r2 repeat=2 steps=100 fee_s=10.8614 window_steps=83 window_s=45.1790 median_ms=544.2981 band_pct=0.2456 smoke=false
+TRAIN arch=attention arm=stock_full-r2 repeat=2 steps=1257 fee_s=3.4138 window_steps=1239 window_s=45.0289 median_ms=36.3096 band_pct=0.5432 smoke=false
+TRAIN arch=attention arm=stock_full-r2 repeat=2 steps=1779 fee_s=2.2640 window_steps=1761 window_s=45.0095 median_ms=25.4970 band_pct=0.9088 smoke=false

@@ -1,0 +1,87 @@
+[00:15:16] PHASE A - the 27-run protocol
+datasets
+  ok       train/train-images-idx3-ubyte (47040016 bytes)
+  ok       train/train-labels-idx1-ubyte (60008 bytes)
+  ok       test/t10k-images-idx3-ubyte (7840016 bytes)
+  ok       test/t10k-labels-idx1-ubyte (10008 bytes)
+  ok       data/tinyshakespeare.txt (1115394 bytes)
+
+building both arms
+  ok
+
+FULL PROTOCOL — 3 architectures x 3 arms x 3 repeats, 60s window
+  arm order alternates between repeats; never one arm's repeats back to back
+
+--- cnn ---
+  stock_full       cnn        r1 arch=cnn arm=stock_full repeat=1 steps=4598 fee_s=0.8350 window_steps=4580 window_s=60.0105 median_ms=12.8483 band_pct=9.0740 smoke=false
+  stock_none       cnn        r1 arch=cnn arm=stock_none repeat=1 steps=4388 fee_s=0.9155 window_steps=4371 window_s=60.0129 median_ms=13.4355 band_pct=9.9435 smoke=false
+  blaze_adaptive   cnn        r1 arch=cnn arm=blaze_adaptive repeat=1 steps=6121 fee_s=21.9104 window_steps=4648 window_s=60.0039 median_ms=12.7250 band_pct=4.9499 smoke=false
+  blaze_adaptive   cnn        r2 arch=cnn arm=blaze_adaptive repeat=2 steps=5385 fee_s=9.7435 window_steps=4737 window_s=60.0037 median_ms=12.5316 band_pct=4.1221 smoke=false
+  stock_none       cnn        r2 arch=cnn arm=stock_none repeat=2 steps=4655 fee_s=0.8737 window_steps=4638 window_s=60.0037 median_ms=12.8602 band_pct=3.2453 smoke=false
+  stock_full       cnn        r2 arch=cnn arm=stock_full repeat=2 steps=4855 fee_s=0.8483 window_steps=4837 window_s=60.0020 median_ms=12.3352 band_pct=3.1532 smoke=false
+  stock_full       cnn        r3 arch=cnn arm=stock_full repeat=3 steps=4874 fee_s=0.8650 window_steps=4856 window_s=60.0006 median_ms=12.2650 band_pct=3.8657 smoke=false
+  stock_none       cnn        r3 arch=cnn arm=stock_none repeat=3 steps=4681 fee_s=0.8870 window_steps=4664 window_s=60.0022 median_ms=12.7810 band_pct=3.5600 smoke=false
+  blaze_adaptive   cnn        r3 arch=cnn arm=blaze_adaptive repeat=3 steps=5545 fee_s=10.3292 window_steps=4837 window_s=60.0046 median_ms=12.3062 band_pct=3.2968 smoke=false
+--- mlp ---
+  stock_full       mlp        r1 arch=mlp arm=stock_full repeat=1 steps=582 fee_s=3.8572 window_steps=564 window_s=60.1023 median_ms=105.7273 band_pct=3.2107 smoke=false
+  stock_none       mlp        r1 arch=mlp arm=stock_none repeat=1 steps=406 fee_s=4.3440 window_steps=389 window_s=60.0705 median_ms=153.4959 band_pct=3.3216 smoke=false
+  blaze_adaptive   mlp        r1 arch=mlp arm=blaze_adaptive repeat=1 steps=2501 fee_s=213.3013 window_steps=568 window_s=60.0178 median_ms=105.7097 band_pct=0.6631 smoke=false
+  blaze_adaptive   mlp        r2 arch=mlp arm=blaze_adaptive repeat=2 steps=2498 fee_s=215.5759 window_steps=565 window_s=60.0198 median_ms=106.1664 band_pct=0.7879 smoke=false
+  stock_none       mlp        r2 arch=mlp arm=stock_none repeat=2 steps=411 fee_s=4.3846 window_steps=394 window_s=60.0225 median_ms=152.2096 band_pct=0.7262 smoke=false
+  stock_full       mlp        r2 arch=mlp arm=stock_full repeat=2 steps=584 fee_s=3.9928 window_steps=566 window_s=60.0530 median_ms=106.1405 band_pct=0.7251 smoke=false
+  stock_full       mlp        r3 arch=mlp arm=stock_full repeat=3 steps=584 fee_s=3.9381 window_steps=566 window_s=60.0547 median_ms=106.1545 band_pct=0.6596 smoke=false
+  stock_none       mlp        r3 arch=mlp arm=stock_none repeat=3 steps=411 fee_s=4.2409 window_steps=394 window_s=60.0389 median_ms=152.2138 band_pct=0.7368 smoke=false
+  blaze_adaptive   mlp        r3 arch=mlp arm=blaze_adaptive repeat=3 steps=2718 fee_s=240.0850 window_steps=552 window_s=60.0352 median_ms=106.4272 band_pct=12.1973 smoke=false
+--- attention ---
+  stock_full       attention  r1 arch=attention arm=stock_full repeat=1 steps=1862 fee_s=1.6966 window_steps=1844 window_s=60.0150 median_ms=32.5392 band_pct=0.5692 smoke=false
+  stock_none       attention  r1 arch=attention arm=stock_none repeat=1 steps=1772 fee_s=1.1687 window_steps=1755 window_s=60.0195 median_ms=34.1761 band_pct=0.5676 smoke=false
+  blaze_adaptive   attention  r1 arch=attention arm=blaze_adaptive repeat=1 steps=5454 fee_s=172.0121 window_steps=1841 window_s=60.0214 median_ms=32.5479 band_pct=0.6428 smoke=false
+  blaze_adaptive   attention  r2 arch=attention arm=blaze_adaptive repeat=2 steps=5394 fee_s=169.0465 window_steps=1841 window_s=60.0222 median_ms=32.5019 band_pct=0.7569 smoke=false
+  stock_none       attention  r2 arch=attention arm=stock_none repeat=2 steps=1783 fee_s=1.1921 window_steps=1766 window_s=60.0016 median_ms=33.9242 band_pct=0.7272 smoke=false
+  stock_full       attention  r2 arch=attention arm=stock_full repeat=2 steps=1871 fee_s=1.6857 window_steps=1853 window_s=60.0259 median_ms=32.2944 band_pct=0.9704 smoke=false
+  stock_full       attention  r3 arch=attention arm=stock_full repeat=3 steps=1873 fee_s=1.6027 window_steps=1855 window_s=60.0126 median_ms=32.2887 band_pct=0.6470 smoke=false
+  stock_none       attention  r3 arch=attention arm=stock_none repeat=3 steps=1782 fee_s=1.1019 window_steps=1765 window_s=60.0005 median_ms=33.9555 band_pct=0.6711 smoke=false
+  blaze_adaptive   attention  r3 arch=attention arm=blaze_adaptive repeat=3 steps=5463 fee_s=170.7383 window_steps=1850 window_s=60.0217 median_ms=32.3281 band_pct=0.6821 smoke=false
+
+  traces in results/real-workloads-2026-08-25
+
+  arch       arm                settled ms/step     fee s   repeats
+  --------------------------------------------------------------
+  cnn        stock_full                 12.3352     0.848   3
+  cnn        stock_none                 12.8602     0.887   3
+  cnn        blaze_adaptive             12.5316    10.329   3
+
+  mlp        stock_full                106.1405     3.938   3
+  mlp        stock_none                152.2138     4.344   3
+  mlp        blaze_adaptive            106.1664   215.576   3
+
+  attention  stock_full                 32.2944     1.686   3
+  attention  stock_none                 33.9555     1.169   3
+  attention  blaze_adaptive             32.5019   170.738   3
+
+  total(N) = fee + settled_rate x N. The crossover against each stock arm
+  is downstream arithmetic on these two columns; the per-step samples in
+  the traces carry the uncertainty envelope.
+[01:03:24] phase A exit 0
+[01:03:24] PHASE B - class screens (stock pairs under training)
+[01:04:20]   mlp2049 stock_full-r1 r1: arch=mlp arm=stock_full-r1 repeat=1 steps=100 fee_s=10.9816 window_steps=83 window_s=45.1434 median_ms=543.9260 band_pct=0.4181 smoke=false
+[01:05:09]   attn257 stock_full-r1 r1: arch=attention arm=stock_full-r1 repeat=1 steps=1260 fee_s=3.5834 window_steps=1242 window_s=45.0360 median_ms=36.1954 band_pct=0.7903 smoke=false
+[01:05:56]   attn384 stock_full-r1 r1: arch=attention arm=stock_full-r1 repeat=1 steps=1780 fee_s=2.2792 window_steps=1762 window_s=45.0011 median_ms=25.5310 band_pct=0.9603 smoke=false
+[01:06:56]   mlp2049 stock_none-r1 r1: arch=mlp arm=stock_none-r1 repeat=1 steps=79 fee_s=14.0477 window_steps=62 window_s=45.5484 median_ms=734.3983 band_pct=0.3328 smoke=false
+[01:07:44]   attn257 stock_none-r1 r1: arch=attention arm=stock_none-r1 repeat=1 steps=1313 fee_s=2.5248 window_steps=1296 window_s=45.0268 median_ms=34.6917 band_pct=0.7406 smoke=false
+[01:08:30]   attn384 stock_none-r1 r1: arch=attention arm=stock_none-r1 repeat=1 steps=1677 fee_s=1.6977 window_steps=1660 window_s=45.0062 median_ms=27.0367 band_pct=1.0453 smoke=false
+[01:09:30]   mlp2049 stock_none-r2 r2: arch=mlp arm=stock_none-r2 repeat=2 steps=79 fee_s=13.8561 window_steps=62 window_s=45.5104 median_ms=733.9168 band_pct=0.3053 smoke=false
+[01:10:17]   attn257 stock_none-r2 r2: arch=attention arm=stock_none-r2 repeat=2 steps=1311 fee_s=2.7153 window_steps=1294 window_s=45.0188 median_ms=34.7632 band_pct=0.6768 smoke=false
+[01:11:04]   attn384 stock_none-r2 r2: arch=attention arm=stock_none-r2 repeat=2 steps=1677 fee_s=1.7107 window_steps=1660 window_s=45.0229 median_ms=27.0877 band_pct=0.7903 smoke=false
+[01:12:00]   mlp2049 stock_full-r2 r2: arch=mlp arm=stock_full-r2 repeat=2 steps=100 fee_s=10.8614 window_steps=83 window_s=45.1790 median_ms=544.2981 band_pct=0.2456 smoke=false
+[01:12:49]   attn257 stock_full-r2 r2: arch=attention arm=stock_full-r2 repeat=2 steps=1257 fee_s=3.4138 window_steps=1239 window_s=45.0289 median_ms=36.3096 band_pct=0.5432 smoke=false
+[01:13:36]   attn384 stock_full-r2 r2: arch=attention arm=stock_full-r2 repeat=2 steps=1779 fee_s=2.2640 window_steps=1761 window_s=45.0095 median_ms=25.4970 band_pct=0.9088 smoke=false
+[01:13:36] PHASE C - ops-per-kernel sweep, attention, planner off
+[01:14:23]   cap 100000: arch=attention arm=opscap_100000 repeat=1 steps=1404 fee_s=1.5424 window_steps=1386 window_s=45.0149 median_ms=32.5025 band_pct=0.5723 smoke=false
+[01:15:11]   cap 4: arch=attention arm=opscap_4 repeat=1 steps=1419 fee_s=2.7436 window_steps=1401 window_s=45.0157 median_ms=32.0699 band_pct=0.6336 smoke=false
+[01:15:57]   cap 8: arch=attention arm=opscap_8 repeat=1 steps=1399 fee_s=1.2070 window_steps=1381 window_s=45.0123 median_ms=32.5845 band_pct=0.5067 smoke=false
+[01:16:43]   cap 16: arch=attention arm=opscap_16 repeat=1 steps=1403 fee_s=1.2686 window_steps=1385 window_s=45.0262 median_ms=32.4794 band_pct=0.4479 smoke=false
+[01:17:30]   cap 32: arch=attention arm=opscap_32 repeat=1 steps=1404 fee_s=1.4535 window_steps=1386 window_s=45.0135 median_ms=32.4959 band_pct=0.5869 smoke=false
+[01:18:16]   cap 100000: arch=attention arm=opscap_100000 repeat=1 steps=1405 fee_s=1.4573 window_steps=1387 window_s=45.0073 median_ms=32.3890 band_pct=0.5803 smoke=false
+[01:18:16] burn.toml restored byte-for-byte
+[01:18:16] NIGHT BLOCK COMPLETE - phase A exit 0; screens + sweep in results/night-block-2026-08-25

@@ -1,0 +1,4 @@
+TRAIN arch=mlp arm=opscap_100000 repeat=1 steps=444 fee_s=3.6583 window_steps=426 window_s=45.0272 median_ms=105.7446 band_pct=0.8289 smoke=false
+TRAIN arch=mlp arm=opscap_4 repeat=1 steps=372 fee_s=4.3633 window_steps=354 window_s=45.0952 median_ms=127.2793 band_pct=0.8577 smoke=false
+TRAIN arch=mlp arm=opscap_8 repeat=1 steps=409 fee_s=3.8446 window_steps=391 window_s=45.0214 median_ms=115.0339 band_pct=0.7509 smoke=false
+TRAIN arch=mlp arm=opscap_100000 repeat=1 steps=443 fee_s=3.7140 window_steps=425 window_s=45.0277 median_ms=105.8096 band_pct=0.9558 smoke=false
