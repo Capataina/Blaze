@@ -48,8 +48,10 @@ training/
 │                                     tiny-Shakespeare from `data/`, and the
 │                                     `DeterministicSampler` that makes both arms
 │                                     draw the same examples. 8 unit tests
-├─ define_real_training_models.rs     the three `#[derive(Module)]` models and the
-│                                     causal mask. 2 unit tests
+├─ define_real_training_models.rs     the six `#[derive(Module)]` models and the
+│                                     causal mask. The three no-fusion-hunt
+│                                     bodies are TRANSCRIBED from `networks/`,
+│                                     not reinvented. 2 unit tests
 ├─ build_trainable_workloads.rs       one training step per architecture, the
 │                                     verification probe, and the shapes that hold
 │                                     each workload inside its measured cell
@@ -72,8 +74,19 @@ Each mirrors a cell this project has already classified forward-only, so the fus
 | `cnn` | MNIST, batch 64, 32 channels, depth **2** | full fusion — zero merge boundaries |
 | `mlp` | MNIST flattened, batch 256, width **1025**, depth 8, expansion 4 | no fusion — −19% |
 | `attention` | tiny-Shakespeare, batch 8, seq 256, dim 256, 4 blocks, 65-char vocab | intermediate — −4.22% |
+| `contrastive` | MNIST, batch **1024**, width 1024, embed 768, depth 6 | none — −3.14% at 1.9× |
+| `gemm` | MNIST, batch 1024, width **512**, depth 2 | **unclassifiable** — envelope inside its own band |
+| `moe` | MNIST, batch 256, width 1024, **E4**, expansion 4, depth 4 | intermediate — −11.35% at 4.8× |
 
-Three of those numbers will look like typos to a later reader and none of them is.
+The last three were added on 2026-08-25 under the owner's contingency rule: all three of the founding set kept Burn's own plan under training, so the hunt continues with **genuinely different architectures** rather than further shape variants of the two that failed.
+
+Six of those numbers will look like typos to a later reader and none of them is.
+
+**Every shape in that table is the cell its graph was MEASURED at forward-only, and none of them is a tuning knob.** Comparability with those classifications is the entire reason the last three workloads exist. Changing `CONTRASTIVE_EMBED`, `GEMM_WIDTH`, `MOE_EXPERTS` or any of their siblings moves the workload off the cell whose verdict it is being compared against, and nothing anywhere would report that it had happened — the same failure `RESIDUAL_WIDTH = 1025` already carries, one row up.
+
+**All three new workloads are MNIST classifiers, and for the mixture that is a fidelity decision rather than convenience.** Every one of their bodies is `[batch, width] -> [batch, width]`, so an MNIST classifier wraps it in exactly two matmuls — an input embedding and a linear head — around a body of tens of GFLOPs. The mixture was offered a character language model as an alternative and does not take it: its body is two-dimensional, so a sequence model would have to fold `[batch, seq, width]` down to `[batch * seq, width]`, and the folded batch is what the measured cell fixes at 256. A char-LM at seq 256 would run the body at batch **2048** and stop being the cell that was measured.
+
+**`contrastive`'s batch is load-bearing beyond cost.** Its similarity matrix is `[batch, batch]`, so batch is the only quadratic term in the shape, and its reduction is over **dim 1 of a square matrix** — the batch axis — so every sample's weights are a distribution over the whole batch rather than over a sequence. That is the property the family exists to pose, and it is why batch 1024 is transcribed rather than reduced to something cheaper.
 
 **Width 1025 is the alignment finding, not "an odd width".** The residual MLP refuses fusion at 1025 and wants it at 1024, and the falsification run of 2026-08-24 established the axis is alignment rather than oddness — 1032 is non-power-of-two, aligned, and behaves like 1024. Rounding this width moves the model out of the no-fusion category into the full-fusion one, and nothing anywhere would report that it had happened.
 
@@ -236,6 +249,44 @@ Each would otherwise produce a run whose trace describes something that did not 
                                              that absence is what makes it a
                                              baseline rather than a treatment
 ```
+
+---
+
+## The no-fusion hunt's three, smoked 2026-08-25
+
+9 of 9 configurations, 20 steps each, ~43 s total, on a machine that had just finished a measurement round. **Indicative only** — nothing is warmed, the Blaze arm is still `Sampling` at step 20, and no timed window was run.
+
+```
+                 step 0     median(step>=10)   loss over 10 steps
+  contrastive
+    stock_full   5828.6 ms        52.31 ms     2.3158 -> 1.5421
+    stock_none   1211.3           56.18        identical
+    blaze         1560.3          52.41        identical
+  gemm
+    stock_full   4276.2            5.98        2.3069 -> 2.0985
+    stock_none   1270.5            6.25        identical
+    blaze         864.5            6.22        identical
+  moe
+    stock_full   3934.5          125.46        2.3932 -> 0.5150
+    stock_none   2345.8          222.85        identical
+    blaze        1854.4          124.98        identical
+```
+
+Loss falls on all three and is identical across all three arms, which is the standing check that the shared-by-source arrangement is running one program twice. The probe is deterministic on all nine, over 10,240 values on the two batch-1024 graphs and 2,560 on the mixture.
+
+**The mixture wants fusion badly under training.** Its no-fusion arm is 78% slower than full fusion — 222.85 against 125.46 ms — which is the largest fusion-worth gap any training workload here has shown. That is a fact about `stock_none`, not a verdict on the planner, and it says the interesting question on this graph is whether an *interior* partition beats full fusion rather than whether no-fusion does.
+
+**Boundary counts under autodiff, and the one that has a forward number to compare against:**
+
+```
+  contrastive    88     forward count not recorded
+  gemm           33     forward count not recorded
+  moe            75     forward {2, 4, 9} = 3, invariant across E=2/4/8
+```
+
+The mixture's 3 → 75 is a **25× expansion**, the largest ratio measured so far and well past attention's 5–8 → 99 and the MLP's 5 → 51. Its forward cut set is attributed — all three cuts sit on a `NumericFloat::Add` seam — and none of that attribution transfers, because 75 boundaries are not the same three decisions seen more often. If the planner finds an intermediate here it is a third witness for the interior-optimum claim; if it does not, the honest reading is that the forward cut set did not survive into the training graph rather than that the effect was never real.
+
+`gemm`'s 33 is worth flagging for the opposite reason: this is the graph chosen for having the *least* for fusers to weld, and it still discovers 33 merge decisions once a backward pass is in it. Whatever "matmul-dominated" means forward-only, it does not mean a small plan space under training.
 
 ---
 

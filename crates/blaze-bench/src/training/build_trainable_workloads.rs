@@ -51,8 +51,9 @@
 //! changed an answer it never touched.
 
 use super::define_real_training_models::{
-    CharacterLanguageModel, MNIST_PIXELS, MnistConvolutionalClassifier, MnistResidualClassifier,
-    build_causal_mask, build_position_ids, max_useful_pooling_depth,
+    CharacterLanguageModel, MNIST_PIXELS, MnistContrastiveClassifier,
+    MnistConvolutionalClassifier, MnistGemmTowerClassifier, MnistMoeClassifier,
+    MnistResidualClassifier, build_causal_mask, build_position_ids, max_useful_pooling_depth,
 };
 use super::load_real_datasets::{
     self, DeterministicSampler, ImageCorpus, MNIST_IMAGES_HELD, TextCorpus,
@@ -139,6 +140,28 @@ pub trait MnistLogits: AutodiffModule {
 }
 
 impl MnistLogits for MnistResidualClassifier {
+    fn logits(&self, pixels: Tensor<2>) -> Tensor<2> {
+        self.forward(pixels)
+    }
+}
+
+// The no-fusion hunt's three. Each body is already `[batch, width] ->
+// [batch, width]` with its own embedding and head, so the adapter is the
+// identity — which is the point: they reach the identical training step, and
+// the only thing that differs between all five MNIST arms is the graph.
+impl MnistLogits for MnistContrastiveClassifier {
+    fn logits(&self, pixels: Tensor<2>) -> Tensor<2> {
+        self.forward(pixels)
+    }
+}
+
+impl MnistLogits for MnistGemmTowerClassifier {
+    fn logits(&self, pixels: Tensor<2>) -> Tensor<2> {
+        self.forward(pixels)
+    }
+}
+
+impl MnistLogits for MnistMoeClassifier {
     fn logits(&self, pixels: Tensor<2>) -> Tensor<2> {
         self.forward(pixels)
     }
@@ -359,6 +382,14 @@ pub fn batch_size(architecture: TrainingArchitecture) -> usize {
         TrainingArchitecture::Cnn => 64,
         TrainingArchitecture::Mlp => 256,
         TrainingArchitecture::Attention => 8,
+        // The measured forward-only cells, unchanged. `contrastive` is the one
+        // where batch is load-bearing beyond cost: its similarity matrix is
+        // [batch, batch], so batch is the only quadratic term in the shape and
+        // moving it changes what fraction of the runtime the softmax reduction
+        // accounts for — which is the property the family exists to pose.
+        TrainingArchitecture::Contrastive => 1024,
+        TrainingArchitecture::Gemm => 1024,
+        TrainingArchitecture::Moe => 256,
     }
 }
 
@@ -374,6 +405,32 @@ pub const RESIDUAL_DEPTH: usize = 8;
 pub const RESIDUAL_EXPANSION: usize = 4;
 /// Feature maps per convolutional block.
 pub const CONVOLUTIONAL_CHANNELS: usize = 32;
+
+// ---------------------------------------------------- the no-fusion hunt
+//
+// Every constant below is the shape its graph was MEASURED at forward-only.
+// Comparability with those classifications is the whole reason these three
+// workloads exist, so a value here is not a tuning knob — changing one moves
+// the workload off the cell whose verdict it is being compared against, and
+// nothing anywhere would report that it had happened.
+
+/// `contrastive` at `b1024 w1024 emb768 d6` — forward NONE, −3.14% at 1.9×.
+pub const CONTRASTIVE_WIDTH: usize = 1024;
+pub const CONTRASTIVE_EMBED: usize = 768;
+pub const CONTRASTIVE_DEPTH: usize = 6;
+
+/// `gemm` at `b1024 w512 d2` — forward UNCLASSIFIABLE, its +9.62% fusion
+/// envelope sitting inside its own ±10.25% band. `d2` is also the shape that
+/// produced this project's reproduced 21.5% unfused win on the original
+/// five-operation chain.
+pub const GEMM_WIDTH: usize = 512;
+pub const GEMM_DEPTH: usize = 2;
+
+/// `moe` at `b256 w1024 E4 e4 d4` — forward INTERMEDIATE, −11.35% at 4.8×.
+pub const MOE_WIDTH: usize = 1024;
+pub const MOE_EXPERTS: usize = 4;
+pub const MOE_EXPANSION: usize = 4;
+pub const MOE_DEPTH: usize = 4;
 
 /// Separates the probe batch's index stream from the training one.
 ///
@@ -407,7 +464,11 @@ pub fn build(
     let batch = batch_size(arguments.architecture);
 
     match arguments.architecture {
-        TrainingArchitecture::Cnn | TrainingArchitecture::Mlp => {
+        TrainingArchitecture::Cnn
+        | TrainingArchitecture::Mlp
+        | TrainingArchitecture::Contrastive
+        | TrainingArchitecture::Gemm
+        | TrainingArchitecture::Moe => {
             let corpus = load_real_datasets::load_mnist_training_images(MNIST_IMAGES_HELD);
             if corpus.count == 0 {
                 return Err("MNIST loaded zero images".into());
@@ -427,6 +488,94 @@ pub fn build(
 
             let optimiser = AdamConfig::new().init();
             let sampler = DeterministicSampler::new(arguments.seed);
+
+            // One macro-free helper rather than five copies of the struct
+            // literal. Every MNIST-shaped body reaches the SAME training step —
+            // gather, forward, cross-entropy, backward, Adam — which is what
+            // makes these three new architectures comparable with the two that
+            // came before rather than five separately-written programs.
+            macro_rules! mnist_workload {
+                ($model:expr, $label:expr, $shape:expr) => {
+                    Ok(Box::new(MnistWorkload {
+                        model: Some($model),
+                        optimiser,
+                        corpus,
+                        sampler,
+                        batch,
+                        device: training_device,
+                        probe_pixels,
+                        label: $label,
+                        shape: $shape,
+                    } ) as Box<dyn TrainableWorkload>)
+                };
+            }
+
+            if arguments.architecture == TrainingArchitecture::Contrastive {
+                let model = MnistContrastiveClassifier::new(
+                    CONTRASTIVE_WIDTH,
+                    CONTRASTIVE_EMBED,
+                    CONTRASTIVE_DEPTH,
+                    &training_device,
+                );
+                return mnist_workload!(
+                    model,
+                    format!(
+                        "contrastive on MNIST · [{batch}x{MNIST_PIXELS}] -> trunk{CONTRASTIVE_WIDTH} \
+                         -> (proj->{CONTRASTIVE_EMBED}, p@pT [{batch}x{batch}], softmax dim1, @p, \
+                         proj->{CONTRASTIVE_WIDTH}, +res) x{CONTRASTIVE_DEPTH} -> 10"
+                    ),
+                    vec![
+                        ("batch".into(), batch.to_string()),
+                        ("width".into(), CONTRASTIVE_WIDTH.to_string()),
+                        ("embed".into(), CONTRASTIVE_EMBED.to_string()),
+                        ("depth".into(), CONTRASTIVE_DEPTH.to_string()),
+                    ]
+                );
+            }
+            if arguments.architecture == TrainingArchitecture::Gemm {
+                let model =
+                    MnistGemmTowerClassifier::new(GEMM_WIDTH, GEMM_DEPTH, &training_device);
+                return mnist_workload!(
+                    model,
+                    format!(
+                        "gemm tower on MNIST · [{batch}x{MNIST_PIXELS}] -> \
+                         (matmul{GEMM_WIDTH}->relu) x{GEMM_DEPTH} -> matmul -> 10"
+                    ),
+                    vec![
+                        ("batch".into(), batch.to_string()),
+                        ("width".into(), GEMM_WIDTH.to_string()),
+                        ("depth".into(), GEMM_DEPTH.to_string()),
+                    ]
+                );
+            }
+            if arguments.architecture == TrainingArchitecture::Moe {
+                // The one swept axis on these three. `None` keeps 4, the
+                // measured cell; the bench's E=2/4/8 all classify intermediate
+                // with the winning cut set invariant across them.
+                let experts = arguments.experts.unwrap_or(MOE_EXPERTS);
+                let model = MnistMoeClassifier::new(
+                    MOE_WIDTH,
+                    experts,
+                    MOE_EXPANSION,
+                    MOE_DEPTH,
+                    &training_device,
+                );
+                return mnist_workload!(
+                    model,
+                    format!(
+                        "moe on MNIST · [{batch}x{MNIST_PIXELS}] -> (gate->softmax[{experts}] -> \
+                         {experts} x(Linear x{MOE_EXPANSION} -> Gelu -> Linear) -> weighted sum \
+                         + res) x{MOE_DEPTH} @ {MOE_WIDTH}w -> 10"
+                    ),
+                    vec![
+                        ("batch".into(), batch.to_string()),
+                        ("width".into(), MOE_WIDTH.to_string()),
+                        ("experts".into(), experts.to_string()),
+                        ("expansion".into(), MOE_EXPANSION.to_string()),
+                        ("depth".into(), MOE_DEPTH.to_string()),
+                    ]
+                );
+            }
 
             if arguments.architecture == TrainingArchitecture::Cnn {
                 let depth = max_useful_pooling_depth(28);

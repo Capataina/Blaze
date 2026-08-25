@@ -12,6 +12,18 @@
 #   attention LM on           intermediate category — the only interior optimum
 #     tiny-Shakespeare
 #
+# and, since 2026-08-25, three more for the no-fusion hunt — all three of the
+# above kept Burn's own plan under training, so the owner's contingency rule
+# fires and the hunt continues until one-per-class holds IN THE TRAINING REGIME:
+#
+#   contrastive on MNIST      forward NONE at 1.9x — the one no-fusion
+#                             CLASSIFICATION row never trained
+#   gemm tower on MNIST       forward UNCLASSIFIABLE; a pure matmul chain gives
+#                             the elementwise fusers the least to weld
+#   moe on MNIST              forward INTERMEDIATE at -11.35%, the largest
+#                             interior margin held — a third witness if it
+#                             repeats under training
+#
 # # The run shape, and why it is not a fixed step count
 #
 # Blaze's cost is two terms with opposite characters:
@@ -43,6 +55,18 @@ WINDOW_SECONDS=60
 MODE=smoke
 SMOKE_STEPS=30
 REPEATS=3
+
+# The workloads, in the order they were built.
+#
+# The first three are the founding set, one per forward-only fusion class. The
+# last three were added for the no-fusion hunt, after all three of the first set
+# kept Burn's own plan under training — each reproduces a graph the bench
+# already measured forward-only, AT THE SHAPE it was measured at, because
+# comparability with those classifications is the whole reason they exist.
+#
+# Overridable so a screen can drive one workload without editing this file:
+#   ARCHITECTURES="moe" scripts/run-real-workloads.sh --smoke
+ARCHITECTURES="${ARCHITECTURES:-cnn mlp attention contrastive gemm moe}"
 
 usage () {
   cat <<'USAGE'
@@ -226,31 +250,34 @@ fi
 mkdir -p "$OUT"; : > "$OUT/raw.txt"; : > "$OUT/stderr.log"
 
 if [ "$MODE" = smoke ]; then
-  echo "SMOKE — all 9 configurations, $SMOKE_STEPS steps each"
+  echo "SMOKE — $ARCHITECTURES x 3 arms, $SMOKE_STEPS steps each"
   echo "  These per-step figures are INDICATIVE ONLY. The first several steps of"
   echo "  any run pay kernel compilation and autotune, no arm is warmed, and no"
   echo "  arm has settled. They exist to size the real runs, not to be quoted."
   echo
   failures=0
-  for arch in cnn mlp attention; do
+  total=0
+  for arch in $ARCHITECTURES; do
     for arm in stock_full stock_none blaze_adaptive; do
+      total=$((total+1))
       run_one "$arm" "$arch" 1 --smoke --steps "$SMOKE_STEPS" || failures=$((failures+1))
     done
   done
   echo
   echo "  traces in $OUT"
   if [ "$failures" -gt 0 ]; then
-    echo "  $failures of 9 configurations FAILED"
+    echo "  $failures of $total configurations FAILED"
     exit 1
   fi
-  echo "  9 of 9 configurations completed"
+  echo "  $total of $total configurations completed"
   exit 0
 fi
 
-echo "FULL PROTOCOL — 3 architectures x 3 arms x $REPEATS repeats, ${WINDOW_SECONDS}s window"
+set -- $ARCHITECTURES
+echo "FULL PROTOCOL — $# architectures x 3 arms x $REPEATS repeats, ${WINDOW_SECONDS}s window"
 echo "  arm order alternates between repeats; never one arm's repeats back to back"
 echo
-for arch in cnn mlp attention; do
+for arch in $ARCHITECTURES; do
   echo "--- $arch ---"
   for repeat in $(seq 1 "$REPEATS"); do
     # Rotate the order. Odd repeats run full/none/blaze, even repeats reverse

@@ -37,15 +37,35 @@ use std::path::PathBuf;
 /// thing a later edit is most likely to break.
 ///
 /// ```text
-///   cnn        MNIST 28x28          full-fusion category
-///   mlp        MNIST flattened      no-fusion category (width 1025)
-///   attention  tiny-Shakespeare     intermediate category
+///   cnn          MNIST 28x28        full-fusion category
+///   mlp          MNIST flattened    no-fusion category (width 1025)
+///   attention    tiny-Shakespeare   intermediate category
+/// ```
+///
+/// # The no-fusion hunt, added 2026-08-25
+///
+/// All three of the above kept Burn's own plan under training, so the owner's
+/// contingency rule fires: replace and keep hunting until one-per-class holds
+/// **in the training regime**. These three are genuinely different
+/// architectures rather than further shape variants, each reproducing a graph
+/// the bench already measured forward-only, at the shape it was measured at:
+///
+/// ```text
+///   contrastive  MNIST classifier   forward NONE at 1.9x — the one no-fusion
+///                                   CLASSIFICATION row never trained
+///   gemm         MNIST classifier   forward UNCLASSIFIABLE — a pure matmul
+///                                   chain, so the least for fusers to weld
+///   moe          MNIST classifier   forward INTERMEDIATE at -11.35%, the
+///                                   largest interior margin held
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrainingArchitecture {
     Cnn,
     Mlp,
     Attention,
+    Contrastive,
+    Gemm,
+    Moe,
 }
 
 impl TrainingArchitecture {
@@ -54,6 +74,9 @@ impl TrainingArchitecture {
             "cnn" | "conv" | "convolutional" => Some(Self::Cnn),
             "mlp" | "mlp1025" | "residual" => Some(Self::Mlp),
             "attention" | "attn" | "lm" => Some(Self::Attention),
+            "contrastive" | "contr" | "similarity" => Some(Self::Contrastive),
+            "gemm" | "tower" | "gemm_epilogue" => Some(Self::Gemm),
+            "moe" | "mixture" | "moe_gate" => Some(Self::Moe),
             _ => None,
         }
     }
@@ -63,18 +86,38 @@ impl TrainingArchitecture {
             Self::Cnn => "cnn",
             Self::Mlp => "mlp",
             Self::Attention => "attention",
+            Self::Contrastive => "contrastive",
+            Self::Gemm => "gemm",
+            Self::Moe => "moe",
         }
     }
 
-    pub fn all() -> [Self; 3] {
-        [Self::Cnn, Self::Mlp, Self::Attention]
+    pub fn all() -> [Self; 6] {
+        [
+            Self::Cnn,
+            Self::Mlp,
+            Self::Attention,
+            Self::Contrastive,
+            Self::Gemm,
+            Self::Moe,
+        ]
     }
 
     /// The dataset this architecture trains on, for the trace and the report.
     pub fn dataset(self) -> &'static str {
+        // Exhaustive on purpose, with no catch-all arm. A `_ => "mnist"`
+        // would compile forever and silently mislabel the next architecture
+        // that trains on something else; this way the compiler asks.
         match self {
-            Self::Cnn | Self::Mlp => "mnist",
             Self::Attention => "tiny-shakespeare",
+            // Every other body is `[batch, width] -> [batch, width]`, so an
+            // MNIST classifier wraps it in exactly two matmuls — an input
+            // embedding and a linear head — around a body of tens of GFLOPs.
+            Self::Cnn
+            | Self::Mlp
+            | Self::Contrastive
+            | Self::Gemm
+            | Self::Moe => "mnist",
         }
     }
 }
@@ -123,6 +166,14 @@ pub struct TrainingArguments {
     /// which is why this axis is not the alignment axis and has to be swept
     /// separately from the MLP's.
     pub model_dim: Option<usize>,
+    /// Expert count for the mixture-of-experts. `None` keeps the measured 4.
+    ///
+    /// The one axis the bench swept on these three: E=2, 4 and 8 all classify
+    /// intermediate, at −6.87%, −9.69% and −11.43%, with the winning cut set
+    /// invariant across them. Cheap to expose because the mixture is dense —
+    /// every expert sees every sample — so cost scales linearly in E and
+    /// nothing else about the topology moves.
+    pub experts: Option<usize>,
     /// A forced merge-veto mask, applied at startup with the planner off.
     ///
     /// **Reaches stream positions 0–63 only, and that is a hard limit in the
@@ -186,6 +237,7 @@ where
     let mut data_dir: Option<PathBuf> = None;
     let mut hidden_width: Option<usize> = None;
     let mut model_dim: Option<usize> = None;
+    let mut experts: Option<usize> = None;
     let mut veto_mask: Option<u64> = None;
     let mut veto_boundaries: Option<Vec<u64>> = None;
 
@@ -262,6 +314,7 @@ where
             "--data-dir" => data_dir = Some(PathBuf::from(value(&mut i)?)),
             "--width" => hidden_width = Some(positive(&value(&mut i)?, "--width")?),
             "--dim" => model_dim = Some(positive(&value(&mut i)?, "--dim")?),
+            "--experts" => experts = Some(positive(&value(&mut i)?, "--experts")?),
             "--veto-boundaries" => {
                 let raw = value(&mut i)?;
                 let mut list = Vec::new();
@@ -351,6 +404,12 @@ where
             sibling(TrainingArchitecture::Mlp, "--width")
         ));
     }
+    if experts.is_some() && architecture != TrainingArchitecture::Moe {
+        return Err(format!(
+            "--experts is the mixture-of-experts' branch count and {} has no experts",
+            architecture.name()
+        ));
+    }
 
     // Both forced controls at once is refused rather than OR-ed. The patch
     // does OR them, so it would run — but the resulting partition is the union
@@ -398,6 +457,7 @@ where
         data_dir: data_dir.unwrap_or_else(|| PathBuf::from("data")),
         hidden_width,
         model_dim,
+        experts,
         veto_mask,
         veto_boundaries,
     }))
@@ -406,7 +466,7 @@ where
 /// The flag surface, as a string, so `--help` and an error can share it.
 pub fn usage() -> String {
     "\
-usage: <binary> --train <cnn|mlp|attention> [options]
+usage: <binary> --train <cnn|mlp|attention|contrastive|gemm|moe> [options]
 
   --steps N              run exactly N steps (what --smoke uses)
   --window-seconds S     settle, then measure for S seconds. Mutually
@@ -426,6 +486,9 @@ shape, for the class screen — defaults are the measured cells and are never
 moved by omitting these:
   --width N              the residual MLP's hidden width (default 1025)
   --dim N                the attention model's dimension (default 256)
+  --experts N            the mixture-of-experts' branch count (default 4).
+                         The bench swept E=2/4/8; all three classify
+                         intermediate and the winning cut set is invariant
 
 forced plans, patched binary only, planner off. Pass one, not both:
   --veto-boundaries L    comma-separated stream positions to refuse merges at.
@@ -660,6 +723,58 @@ mod tests {
         ]))
         .unwrap_err();
         assert!(error.contains("Pass one"), "{error}");
+    }
+
+    #[test]
+    fn the_no_fusion_hunt_architectures_parse_and_carry_their_datasets() {
+        for (name, expected) in [
+            ("contrastive", TrainingArchitecture::Contrastive),
+            ("contr", TrainingArchitecture::Contrastive),
+            ("gemm", TrainingArchitecture::Gemm),
+            ("tower", TrainingArchitecture::Gemm),
+            ("moe", TrainingArchitecture::Moe),
+            ("mixture", TrainingArchitecture::Moe),
+        ] {
+            assert_eq!(TrainingArchitecture::parse(name), Some(expected), "{name}");
+            // All three wrap a two-dimensional body as an MNIST classifier.
+            // The mixture was offered a char-LM and does not take it: folding
+            // [batch, seq, width] down to [batch * seq, width] would run the
+            // body at batch 2048 and stop being the measured cell.
+            assert_eq!(expected.dataset(), "mnist", "{name}");
+        }
+    }
+
+    #[test]
+    fn expert_count_belongs_to_the_mixture_and_nothing_else() {
+        assert_eq!(
+            parse(args(&["--train", "moe", "--experts", "8"]))
+                .unwrap()
+                .unwrap()
+                .experts,
+            Some(8)
+        );
+        // Omitting it keeps the measured cell, E=4.
+        assert_eq!(
+            parse(args(&["--train", "moe"])).unwrap().unwrap().experts,
+            None
+        );
+        for other in ["cnn", "mlp", "attention", "contrastive", "gemm"] {
+            let error = parse(args(&["--train", other, "--experts", "8"])).unwrap_err();
+            assert!(error.contains("--experts"), "{other}: {error}");
+            assert!(error.contains(other), "{other}: {error}");
+        }
+        assert!(parse(args(&["--train", "moe", "--experts", "0"])).is_err());
+    }
+
+    #[test]
+    fn the_shape_flags_stay_pinned_to_their_own_architectures() {
+        // The three new bodies are fixed at their measured cells, so neither
+        // --width nor --dim applies to them. Silently ignoring one would give a
+        // trace naming a shape that was never built.
+        for arch in ["contrastive", "gemm", "moe"] {
+            assert!(parse(args(&["--train", arch, "--width", "512"])).is_err(), "{arch}");
+            assert!(parse(args(&["--train", arch, "--dim", "512"])).is_err(), "{arch}");
+        }
     }
 
     #[test]
