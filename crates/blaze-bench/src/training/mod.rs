@@ -118,10 +118,16 @@ pub fn run_training_job(
         );
     }
     if let Some(loss) = outcome.final_loss {
+        // The accuracy is suppressed on a reconstruction objective, exactly as
+        // the trace suppresses it. The trace was filtered and this line was
+        // not, so the autoencoder printed `accuracy 0.0%` — which is precisely
+        // what a broken classifier prints, and it is the surface an operator
+        // actually reads while the run is happening.
         println!(
             "  final      loss {loss:.4}{}",
             outcome
                 .final_accuracy
+                .filter(|_| !arguments.architecture.is_reconstruction())
                 .map(|a| format!(" · accuracy {:.1}%", a * 100.0))
                 .unwrap_or_default()
         );

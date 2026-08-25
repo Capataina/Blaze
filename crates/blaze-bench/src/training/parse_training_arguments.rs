@@ -29,12 +29,12 @@
 
 use std::path::PathBuf;
 
-/// The three real training workloads.
+/// The ten real training workloads.
 ///
-/// Each is the trainable counterpart of a cell this project has already
-/// measured forward-only, so the fusion categories stay comparable. The
-/// mapping is stated here because it is the thing a reader most needs and the
-/// thing a later edit is most likely to break.
+/// The founding three are each the trainable counterpart of a cell this project
+/// has already measured forward-only, so the fusion categories stay comparable.
+/// The mapping is stated here because it is the thing a reader most needs and
+/// the thing a later edit is most likely to break.
 ///
 /// ```text
 ///   cnn          MNIST 28x28        full-fusion category
@@ -435,9 +435,13 @@ where
         if architecture == wanted {
             format!(" — did you mean {flag}?")
         } else {
+            // Written for the CNN, and wrong for everything else it now
+            // reaches: a transformer has no channel count. The honest general
+            // statement is that this architecture's shape is fixed, which is
+            // true of every one that refuses both flags.
             format!(
-                " — {} is shaped by its channel count and depth, neither of which is \
-                 exposed as a flag",
+                " — {}'s shape is fixed at the cell it was measured at, and none of \
+                 its dimensions is exposed as a flag",
                 architecture.name()
             )
         }
@@ -923,9 +927,20 @@ mod tests {
     #[test]
     fn the_hint_does_not_send_a_cnn_user_to_a_flag_cnn_also_refuses() {
         // Following "did you mean --dim?" on cnn earns a second exit 2.
+        // Asserts the PROPERTY — no misdirection to a flag this architecture
+        // also refuses — rather than the wording. Pinning the phrasing is what
+        // made this test fail when the phrasing was corrected: the old text
+        // told a transformer user about its "channel count", which a
+        // transformer does not have.
         let error = parse(args(&["--train", "cnn", "--width", "2049"])).unwrap_err();
         assert!(!error.contains("did you mean"), "{error}");
-        assert!(error.contains("channel count"), "{error}");
+        assert!(error.contains("cnn"), "{error}");
+
+        // And the same for an architecture the hint reaches only since the
+        // production round, where the old wording was actively wrong.
+        let error = parse(args(&["--train", "gpt_mini", "--width", "2049"])).unwrap_err();
+        assert!(!error.contains("did you mean"), "{error}");
+        assert!(!error.contains("channel"), "{error}");
 
         // …but on the architecture that does have the sibling, the hint stays.
         let error = parse(args(&["--train", "attention", "--width", "2049"])).unwrap_err();

@@ -1,8 +1,10 @@
 //! The real models — the only graphs in this project that carry a backward pass.
 //!
-//! Six of them as of 2026-08-25: three founding workloads, one per forward-only
-//! fusion class, and three more built for the no-fusion hunt after all three of
-//! the first set kept Burn's own plan under training.
+//! Ten of them as of 2026-08-25: three founding workloads, one per forward-only
+//! fusion class; three built for the no-fusion hunt after all three of the first
+//! set kept Burn's own plan under training; and four for the production round,
+//! which are real architectures with real trainer features rather than fusion
+//! topologies wearing a loss.
 //!
 //! Everything under `networks/` is a **fusion topology**: a forward graph chosen
 //! for the shape of the fusion problem it poses, with random weights, no loss,
@@ -61,14 +63,46 @@
 //! these two blocks are free to diverge, because one is a timing topology and
 //! the other is a thing that learns.
 //!
-//! # What every model here must be, and why
+//! # What every model here must be, and why the rule changed
 //!
-//! **Deterministic given fixed weights and a fixed input.** No dropout, no
-//! stochastic layer, nothing sampled at forward time. The equivalence gate runs
-//! the model twice and attributes any difference to the fusion plan; a
-//! stochastic forward path would make it accuse the planner of changing an
-//! answer it never touched. There is no dropout anywhere in this file, and
-//! there must not be.
+//! **Deterministic under the probe, given fixed weights and a fixed input.**
+//! The equivalence gate runs the model twice and attributes any difference to
+//! the fusion plan; a stochastic forward path would make it accuse the planner
+//! of changing an answer it never touched.
+//!
+//! This file used to say "no dropout, no stochastic layer, nothing sampled at
+//! forward time… there is no dropout anywhere in this file, and there must not
+//! be." **That was true until the production round and is now false** — three of
+//! the four models added on 2026-08-25 carry dropout, and one carries batch
+//! normalisation, which is stateful rather than stochastic and breaks
+//! determinism a different way. Leaving the old sentence standing would have
+//! taught the next author that this file's invariants do not bind.
+//!
+//! The rule that replaces it is narrower and is a fact about the framework
+//! rather than about our discipline: **stochastic and stateful layers in this
+//! Burn revision branch on `input.device().is_autodiff()`,** and the probe runs
+//! `model.valid()` against inputs built on the plain device, so every one of
+//! them takes its inference branch. A sweep of `burn-nn` for `is_autodiff`
+//! returns exactly four sites and there is no fifth:
+//!
+//! ```text
+//!   Dropout        returns its input unchanged on a non-autodiff device
+//!   RRelu          fixed midpoint slope, identical to LeakyReLU
+//!   GaussianNoise  returns its input unchanged
+//!   BatchNorm      NOT stochastic, but STATEFUL — on an autodiff device it
+//!                  updates its running buffers, so two consecutive calls on
+//!                  one differ
+//! ```
+//!
+//! So what a model here must not do is introduce randomness or state that is
+//! **not** device-gated — a hand-rolled sampling step, an explicit RNG, a
+//! counter mutated in `forward`. Adding a stock `burn-nn` layer is safe;
+//! inventing one is not, and it is the sort of thing that fails as a false
+//! accusation against the planner rather than as an error.
+//!
+//! The cost is that the probe verifies the **inference** graph rather than the
+//! training graph on any model carrying one of those four. That is stated in
+//! `CLAUDE.md` and is a real narrowing of the equivalence claim.
 
 use burn::nn::{
     BatchNorm, BatchNormConfig, Dropout, DropoutConfig, Embedding, EmbeddingConfig, Gelu, LayerNorm,
@@ -746,6 +780,23 @@ impl MnistMoeClassifier {
 /// and the block adds two LayerNorms, a 4x MLP, a causal mask fill and dropout
 /// nodes per block. Read a result here as being about a transformer block whose
 /// core is the measured cell — never as a re-measurement of that cell.
+/// # Burn ships a `TransformerEncoder`, and it was declined
+///
+/// `TransformerEncoderConfig::new(d_model, d_ff, n_heads, n_layers)` carries
+/// `norm_first`, defaults its feed-forward activation to GELU, and takes the
+/// same `mask_attn` — so with `norm_first = true` it is the same shape as the
+/// block below, and using it would have been less code.
+///
+/// It was declined because this is a **fusion** study. The graph the engine
+/// sees is the measured object, so it has to be one this file states rather
+/// than one a framework module composes: the placement of dropout, whether the
+/// residual takes the normalised or un-normalised input, and how many nodes sit
+/// between the softmax and the projection are all things a measurement here
+/// depends on and a library is free to change under a version bump.
+///
+/// Revival condition: if this project ever wants a result about *Burn's own*
+/// transformer rather than about a transformer, the encoder is the right thing
+/// to measure and this block is the wrong one.
 #[derive(Module, Debug)]
 pub struct TransformerBlock {
     norm_attention: LayerNorm,
