@@ -66,6 +66,11 @@ pub fn forecast_horizon(model: &RaceModel, step: f64) -> f64 {
     (step * 1.25).max(crossover * 1.2).max(600.0)
 }
 
+/// The plot's horizontal insets, public so a caller mapping pointer x back to a
+/// step (the lane's click-to-seek) uses the same numbers the chart drew with.
+pub const PLOT_INSET_LEFT: f32 = 46.0;
+pub const PLOT_INSET_RIGHT: f32 = 12.0;
+
 pub fn draw(
     painter: &Painter,
     area: Rect,
@@ -75,8 +80,8 @@ pub fn draw(
 ) {
     // Room on the left for second labels and below for step labels.
     let plot = Rect::from_min_max(
-        Pos2::new(area.left() + 46.0, area.top() + 8.0),
-        Pos2::new(area.right() - 12.0, area.bottom() - 20.0),
+        Pos2::new(area.left() + PLOT_INSET_LEFT, area.top() + 8.0),
+        Pos2::new(area.right() - PLOT_INSET_RIGHT, area.bottom() - 20.0),
     );
     if plot.width() < 40.0 || plot.height() < 30.0 {
         return;

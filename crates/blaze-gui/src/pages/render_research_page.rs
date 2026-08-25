@@ -119,7 +119,12 @@ const HEADLINE_STEPS: f64 = 1200.0;
 /// Draws the page. Returns the page a call-to-action asked to navigate to, if one was
 /// pressed: the shell owns routing, and a page that could set `self.page` directly
 /// would need a mutable borrow of the whole app while it is being drawn.
-pub fn render(ui: &mut Ui, rates: &MeasuredRates, reduced_motion: bool) -> Option<&'static str> {
+pub fn render(
+    ui: &mut Ui,
+    rates: &MeasuredRates,
+    matrix: &crate::model::load_classification_matrix::ClassificationMatrix,
+    reduced_motion: bool,
+) -> Option<&'static str> {
     // Frozen under reduced motion rather than skipped. A skipped draw leaves a gap
     // where the diagrams should be; a frozen clock leaves a whole, legal picture that
     // simply does not move, which is what the setting actually asks for.
@@ -157,7 +162,7 @@ pub fn render(ui: &mut Ui, rates: &MeasuredRates, reduced_motion: bool) -> Optio
                     ui.add_space(40.0);
                     draw_method_strip(ui, width, time);
                     ui.add_space(46.0);
-                    draw_result_cards(ui, rates, width);
+                    draw_result_cards(ui, rates, matrix, width);
                     ui.add_space(56.0);
                     draw_headline_comparison(ui, rates, width);
                     ui.add_space(56.0);
@@ -409,9 +414,15 @@ struct CardEntry {
 /// architectures come from the rates file; intermediates the app does not race (the
 /// mixture of experts, the QK block) come from the classification snapshot, quoting
 /// their strongest clean bench cell - measured margins, never invented runtime rates.
-fn card_entries(rates: &MeasuredRates) -> Vec<CardEntry> {
-    use crate::model::load_classification_matrix::{ClassificationMatrix, Verdict};
-    let matrix = ClassificationMatrix::load_embedded();
+fn card_entries(
+    rates: &MeasuredRates,
+    matrix: &crate::model::load_classification_matrix::ClassificationMatrix,
+) -> Vec<CardEntry> {
+    use crate::model::load_classification_matrix::Verdict;
+    // The matrix arrives as a parameter rather than being re-parsed here: this
+    // function used to call load_embedded() itself, and it sits on the draw path of
+    // a page that requests 16ms repaints — a 947-line JSON parse per frame, at
+    // 60fps, on the app's launch page, while the shell already held a parsed copy.
     let raced: Vec<&str> = rates.architectures.iter().map(|a| a.key.as_str()).collect();
 
     let mut intermediates: Vec<CardEntry> = Vec::new();
@@ -487,8 +498,13 @@ fn card_entries(rates: &MeasuredRates) -> Vec<CardEntry> {
     out
 }
 
-fn draw_result_cards(ui: &mut Ui, rates: &MeasuredRates, content: f32) {
-    let entries = card_entries(rates);
+fn draw_result_cards(
+    ui: &mut Ui,
+    rates: &MeasuredRates,
+    matrix: &crate::model::load_classification_matrix::ClassificationMatrix,
+    content: f32,
+) {
+    let entries = card_entries(rates, matrix);
     let count = entries.len().max(1);
     let width = (content - CARD_GUTTER * (count as f32 - 1.0)) / count as f32;
     let cards_row = ui.id().with("result-cards-row");
@@ -1139,11 +1155,14 @@ pub fn win_lose_cases(rates: &MeasuredRates) -> (Vec<VerdictCase>, Vec<VerdictCa
         },
         VerdictCase {
             vignette: Vignette::Unreachable,
-            badge: if intermediate == 1 {
-                "1 of 4 winners is unreachable".to_string()
-            } else {
-                format!("{intermediate} of {} winners are unreachable", models.len())
-            },
+            // Fully derived, both halves. The count of 4 used to be a literal inside
+            // the singular branch, quietly scheduled to become false the moment a
+            // fifth architecture entered the data file.
+            badge: format!(
+                "{intermediate} of {} winners {} unreachable",
+                models.len(),
+                if intermediate == 1 { "is" } else { "are" }
+            ),
             detail: "The fastest plan is an intermediate partition, which no setting of the framework expresses at any price. A user who guesses perfectly still does not get it.".to_string(),
         },
         VerdictCase {

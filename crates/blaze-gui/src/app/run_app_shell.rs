@@ -80,7 +80,10 @@ const NAV: [NavEntry; 6] = [
         page: Page::GuessedRight,
         icon: ICON_GUESSED_RIGHT,
         label: "You guessed right",
-        description: "Blaze loses, honestly",
+        // Outcome-agnostic on purpose: the page now opens on the workload where
+        // Blaze overtakes even the correct guess, so the old "Blaze loses,
+        // honestly" promised a loss the default view contradicts.
+        description: "the fee, in full view",
     },
     NavEntry {
         page: Page::GuessedWrong,
@@ -236,6 +239,93 @@ impl BlazeApp {
         self.ignition.skip_immediately();
     }
 
+    /// The keyboard, in one pass for the whole app. Space pauses whichever race the
+    /// current page owns, R restarts it, `[` and `]` step its speed through the
+    /// shared transport options, 1–6 jump to the six rail destinations, and Escape
+    /// skips the ignition overlay — the universal reflexes for a demo that gets
+    /// driven while presenting. Every key is *consumed*, so nothing egui might later
+    /// bind underneath can double-fire, and pointer-only operation is untouched:
+    /// these are accelerators, never the only route.
+    fn handle_keys(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+        let mut pressed = |key: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+
+        if pressed(Key::Escape) && !self.ignition.finished() {
+            self.ignition.skip_immediately();
+        }
+        for (key, page) in [
+            (Key::Num1, "research"),
+            (Key::Num2, "lane"),
+            (Key::Num3, "guessed-right"),
+            (Key::Num4, "guessed-wrong"),
+            (Key::Num5, "matrix"),
+            (Key::Num6, "designer"),
+        ] {
+            if pressed(key) {
+                self.show_page(page);
+            }
+        }
+
+        let space = pressed(Key::Space);
+        let restart = pressed(Key::R);
+        let slower = pressed(Key::OpenBracket);
+        let faster = pressed(Key::CloseBracket);
+        if !(space || restart || slower || faster) {
+            return;
+        }
+        // Steps through the SAME options the transport component draws, so the
+        // keyboard can never reach a speed the pointer cannot.
+        fn step_speed(speed: &mut f64, faster: bool) {
+            let values: Vec<f64> = crate::components::draw_transport::SPEEDS
+                .iter()
+                .map(|(v, _)| *v)
+                .collect();
+            let at = values
+                .iter()
+                .position(|v| (*v - *speed).abs() < 1e-9)
+                .unwrap_or(0);
+            let next = if faster {
+                (at + 1).min(values.len() - 1)
+            } else {
+                at.saturating_sub(1)
+            };
+            *speed = values[next];
+        }
+        let race: Option<&mut LaneCockpitState> = match self.page {
+            Page::HeadlineLane => Some(&mut self.lane),
+            Page::GuessedRight => Some(&mut self.guessed_right.race),
+            Page::GuessedWrong => Some(&mut self.guessed_wrong.race),
+            _ => None,
+        };
+        if let Some(race) = race {
+            if space {
+                race.playing = !race.playing;
+            }
+            if restart {
+                race.restart();
+            }
+            if slower {
+                step_speed(&mut race.speed, false);
+            }
+            if faster {
+                step_speed(&mut race.speed, true);
+            }
+        } else if matches!(self.page, Page::Designer) {
+            if space {
+                self.designer.playing = !self.designer.playing;
+            }
+            if restart {
+                self.designer.restart();
+            }
+            if slower {
+                step_speed(&mut self.designer.speed, false);
+            }
+            if faster {
+                step_speed(&mut self.designer.speed, true);
+            }
+        }
+    }
+
     /// The whole frame, separated from the `eframe::App` impl so it can be driven by
     /// `Context::run_ui` with no window, no GPU and no screenshot. Every layout defect
     /// this crate has had was a geometry mistake, and geometry is checkable.
@@ -243,6 +333,7 @@ impl BlazeApp {
         let ctx = ui.ctx().clone();
         let dt = ctx.input(|i| i.stable_dt).min(0.25);
         let screen = ui.max_rect();
+        self.handle_keys(&ctx);
 
         self.atmosphere.advance(dt);
         // Reduced motion holds the mark on a static frame. Not advancing is the whole
@@ -323,11 +414,19 @@ impl BlazeApp {
                 ui.multiply_opacity(fade);
                 match self.page {
                 Page::Research => {
-                    navigate = render_research_page::render(ui, &self.rates, self.reduced_motion)
+                    navigate = render_research_page::render(
+                        ui,
+                        &self.rates,
+                        &self.matrix,
+                        self.reduced_motion,
+                    )
                 }
-                Page::HeadlineLane => {
-                    render_lane_cockpit::render(ui, &mut self.lane, self.reduced_motion)
-                }
+                Page::HeadlineLane => render_lane_cockpit::render(
+                    ui,
+                    &mut self.lane,
+                    &self.rates,
+                    self.reduced_motion,
+                ),
                 Page::GuessedRight => render_guessed_right_page::render(
                     ui,
                     &mut self.guessed_right,

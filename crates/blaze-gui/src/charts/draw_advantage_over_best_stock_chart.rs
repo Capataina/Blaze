@@ -134,18 +134,24 @@ pub fn draw(
             .collect()
     };
 
+    // Lines clip to the plot. The y-domain samples the noisy curve at 49 points,
+    // and the crate's own record flags that an excursion past it "becomes
+    // reachable the moment another architecture" reaches this lane — which the
+    // workload picker has now done. Same defence as the gap chart: an excursion
+    // degrades to a trimmed line, never to paint across the pane.
+    let line_painter = painter.with_clip_rect(plot.expand2(Vec2::new(1.0, 2.0)));
     // Forecast first, so the live line draws over it.
     let ahead = sample(step, horizon, 80, false);
-    dashed_polyline(painter, &ahead, Stroke::new(1.3, BLAZE.gamma_multiply(0.5)), 5.0, 5.0);
+    dashed_polyline(&line_painter, &ahead, Stroke::new(1.3, BLAZE.gamma_multiply(0.5)), 5.0, 5.0);
 
     // One sample per pixel column, for the anti-aliasing reason recorded on the
     // cumulative chart's live lines.
     let resolution = (plot.width().ceil() as usize).clamp(64, 4096);
     let live = sample(0.0, step.min(horizon), resolution, true);
     if live.len() >= 2 {
-        painter.add(egui::Shape::line(live.clone(), Stroke::new(2.0, BLAZE)));
+        line_painter.add(egui::Shape::line(live.clone(), Stroke::new(2.0, BLAZE)));
         if let Some(head) = live.last() {
-            painter.circle_filled(*head, 3.0, BLAZE);
+            line_painter.circle_filled(*head, 3.0, BLAZE);
         }
     }
 

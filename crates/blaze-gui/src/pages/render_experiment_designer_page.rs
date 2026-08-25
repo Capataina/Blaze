@@ -326,6 +326,46 @@ fn parameter_row(ui: &mut Ui, width: f32, spec: &ParameterSpec, value: &mut f64)
             .color(DIM),
         );
     });
+    // A drag surface for coarse travel. The steppers alone needed up to 1100
+    // clicks to cross the mlp width range — on the one page whose premise is
+    // that the reader explores freely. Fine adjustment stays on - and +; the
+    // measured points are drawn as ticks so the measured cells stay visually
+    // privileged, and dragging off one is already honestly labelled by the
+    // ESTIMATE badge, so nothing about the honesty contract moves.
+    {
+        ui.add_space(4.0);
+        let (response, painter) =
+            ui.allocate_painter(Vec2::new(width.min(340.0), 16.0), egui::Sense::click_and_drag());
+        let rect = response.rect;
+        let track = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.center().y - 2.0),
+            Vec2::new(rect.width(), 4.0),
+        );
+        painter.rect_filled(track, egui::CornerRadius::same(2), crate::theme::design_tokens::PANEL2);
+        for point in spec.measured_points {
+            let t = ((point - spec.min) / (spec.max - spec.min).max(1e-9)) as f32;
+            let x = track.left() + track.width() * t.clamp(0.0, 1.0);
+            painter.line_segment(
+                [egui::pos2(x, track.top() - 3.0), egui::pos2(x, track.bottom() + 3.0)],
+                egui::Stroke::new(1.0, crate::theme::design_tokens::HAIRLINE_BRIGHT),
+            );
+        }
+        let t = ((*value - spec.min) / (spec.max - spec.min).max(1e-9)) as f32;
+        let knob_x = track.left() + track.width() * t.clamp(0.0, 1.0);
+        painter.circle_filled(egui::pos2(knob_x, track.center().y), 5.0, BLAZE);
+        if response.dragged() || response.clicked() {
+            if let Some(pointer) = response.interact_pointer_pos() {
+                let raw = spec.min
+                    + ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64
+                        * (spec.max - spec.min);
+                let stepped = ((raw / spec.step).round() * spec.step).clamp(spec.min, spec.max);
+                if (stepped - *value).abs() > f64::EPSILON {
+                    *value = stepped;
+                    changed = true;
+                }
+            }
+        }
+    }
     if spec.measured_points.len() > 1 {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {

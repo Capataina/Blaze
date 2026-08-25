@@ -97,6 +97,23 @@ impl LaneCockpitState {
         }
     }
 
+    /// Jumps the run to `step`. Time is a coordinate here, not a resource: every
+    /// chart, clock and verdict is a closed-form function of the step, so seeking
+    /// is one assignment — the one stateful consumer is the log ring buffers, which
+    /// only move forward, so a backwards seek resets them exactly as restart does
+    /// and lets the resync path refill from the new position.
+    pub fn seek(&mut self, step: f64) {
+        let target = step.max(0.0);
+        if target < self.step {
+            self.logged_to = 0;
+            for log in &mut self.logs {
+                log.clear();
+            }
+        }
+        self.step = target;
+        self.drain_log_windows();
+    }
+
     /// Advances the simulated clock by real elapsed seconds.
     ///
     /// The mapping is deliberate: at 1x, one second of wall clock buys one second of
@@ -283,9 +300,23 @@ const LOG_PANE_PADDING: f32 = 22.0 + FRAME_STROKE;
 /// Top and bottom inner margin of a card plus its stroke.
 const CARD_VERTICAL_PADDING: f32 = 28.0 + FRAME_STROKE;
 
-pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
+pub fn render(
+    ui: &mut Ui,
+    state: &mut LaneCockpitState,
+    rates: &crate::model::load_measured_rates::MeasuredRates,
+    reduced_motion: bool,
+) {
     let dt = ui.input(|i| i.stable_dt).min(0.25) as f64;
     state.advance(dt);
+    // Switching workloads eases the whole cockpit in, exactly as the guessed lanes
+    // do — the app-wide no-snap rule, keyed on the architecture.
+    let fade = crate::components::fade_content_on_change::changed_fade(
+        ui,
+        "lane-cockpit-workload",
+        &state.model.architecture().key,
+        reduced_motion,
+    );
+    ui.multiply_opacity(fade);
     if state.playing {
         // Reduced motion stills the decoration, never the content. Skipping the
         // repaint entirely here froze the race itself: the clocks stopped and the
@@ -345,7 +376,9 @@ pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
                 ui.vertical(|ui| {
                     ui.set_width(content_width);
                     draw_provenance_strip(ui, state);
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
+                    draw_workload_picker(ui, state, rates);
+                    ui.add_space(8.0);
                     draw_arm_columns(ui, state, content_width, log_height, reduced_motion);
                     ui.add_space(10.0);
                     let header_and_columns = ui.min_rect().height();
@@ -358,7 +391,7 @@ pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
                     draw_charts_and_controls(ui, state, content_width, remaining);
                 });
             });
-            draw_lane_explanation(ui, state, content_width);
+            draw_lane_explanation(ui, state, content_width, reduced_motion);
         });
     crate::components::draw_scroll_edge_fades::fade_scroll_edges(ui, &scroll_out, crate::components::draw_scroll_edge_fades::PAGE_FADE);
 }
@@ -369,7 +402,7 @@ pub fn render(ui: &mut Ui, state: &mut LaneCockpitState, reduced_motion: bool) {
 /// paragraphs - the owner's standing rule: less prose, more infographics, the words
 /// are for the paper. One lead sentence, then a row of equal-height cards each
 /// carrying one claim as a drawing with a one-line caption. Every figure derived.
-fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32) {
+fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32, reduced_motion: bool) {
     use crate::components::draw_operation_row::{OperationRowStyle, RowAlign, draw_operation_row};
     use crate::theme::design_tokens::{
         FLAME_2, PANEL2, TEXT, body, display_medium, with_opacity,
@@ -389,7 +422,10 @@ fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32) {
     let model = &state.model;
     let arch = model.architecture();
     let fee = model.selection_fee_seconds_vs(model.best_stock_arm());
-    let time = ui.input(|i| i.time);
+    // Frozen under reduced motion — this clock drives the breathing cut marker in
+    // the pictogram cards, which was the one animation in the app that kept moving
+    // for a viewer who had asked the system for stillness.
+    let time = if reduced_motion { 0.0 } else { ui.input(|i| i.time) };
     let content = width.min(1060.0);
     let margin = ((width - content) * 0.5).max(0.0);
 
@@ -507,11 +543,41 @@ fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32) {
                 ui.add_space(6.0);
             };
             let identical_body = |ui: &mut Ui, w: f32| {
-                block_row(ui, w, &winning, 0.0, None);
-                ui.add_space(2.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new("=").font(mono(11.0)).color(FLAME_1));
-                });
+                ui.add_space(4.0);
+                // The equivalence claim DRAWN rather than asserted — all three
+                // reviewers' top finding. Three strokes of one loss curve, widest
+                // first, each next colour nested inside the last: the three arms
+                // cannot be told apart because they are the same function. Loss is
+                // a function of the step alone, whichever plan runs it, and this is
+                // the one picture where "you cannot see three lines" IS the point.
+                let (response, painter) =
+                    ui.allocate_painter(EVec2::new(w, 30.0), Sense::hover());
+                let rect = response.rect.shrink2(EVec2::new(2.0, 3.0));
+                let span = state.step.max(120.0);
+                let samples = 48usize;
+                let losses: Vec<f64> = (0..=samples)
+                    .map(|i| model.loss_at((span * i as f64 / samples as f64) as u64))
+                    .collect();
+                let (lo, hi) = losses
+                    .iter()
+                    .fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+                let points: Vec<Pos2> = (0..=samples)
+                    .map(|i| {
+                        let x = rect.left() + rect.width() * i as f32 / samples as f32;
+                        let t = ((losses[i] - lo) / (hi - lo).max(1e-9)) as f32;
+                        Pos2::new(x, rect.bottom() - t * rect.height())
+                    })
+                    .collect();
+                for (stroke_w, colour) in [
+                    (4.6, crate::theme::design_tokens::STOCK_A),
+                    (2.6, crate::theme::design_tokens::STOCK_B),
+                    (1.2, FLAME_2),
+                ] {
+                    painter.add(egui::Shape::line(
+                        points.clone(),
+                        egui::Stroke::new(stroke_w, colour),
+                    ));
+                }
                 ui.add_space(2.0);
             };
             let cards: [(&str, CardBody, String); 4] = [
@@ -529,7 +595,8 @@ fn draw_lane_explanation(ui: &mut Ui, state: &LaneCockpitState, width: f32) {
                 (
                     "BIT-IDENTICAL OUTPUT",
                     &identical_body,
-                    "fusion changes time, never mathematics".to_string(),
+                    "three arms, one loss curve. fusion changes time, never mathematics"
+                        .to_string(),
                 ),
             ];
             // **Row-mates share height, and the height is now measured.** This row was
@@ -1243,7 +1310,7 @@ fn draw_charts_and_controls(
         // dimensions come from numbers computed above rather than from whatever space
         // a surrounding layout happens to report.
         let (main_response, main_painter) =
-            ui.allocate_painter(Vec2::new(inner, heights.main), Sense::hover());
+            ui.allocate_painter(Vec2::new(inner, heights.main), Sense::click_and_drag());
         draw_cumulative_race_chart::draw(
             &main_painter,
             main_response.rect,
@@ -1251,6 +1318,26 @@ fn draw_charts_and_controls(
             state.step,
             main_response.hover_pos(),
         );
+        // Click or drag anywhere on the race chart seeks the run to that step. The
+        // model is closed-form, so time is a coordinate rather than a resource, and
+        // the only control this page used to offer — Restart, then waiting — threw
+        // away the simulator's one power a real trainer could never have. The plot
+        // insets are the chart's own constants, so the pointer maps to exactly the
+        // step the chart drew at that x.
+        if main_response.clicked() || main_response.dragged() {
+            if let Some(pointer) = main_response.interact_pointer_pos() {
+                let plot_left =
+                    main_response.rect.left() + draw_cumulative_race_chart::PLOT_INSET_LEFT;
+                let plot_right =
+                    main_response.rect.right() - draw_cumulative_race_chart::PLOT_INSET_RIGHT;
+                if plot_right > plot_left {
+                    let t = ((pointer.x - plot_left) / (plot_right - plot_left))
+                        .clamp(0.0, 1.0) as f64;
+                    let horizon = forecast_horizon(&state.model, state.step);
+                    state.seek(t * horizon);
+                }
+            }
+        }
 
         let horizon = forecast_horizon(&state.model, state.step);
 
@@ -1297,10 +1384,57 @@ fn legend_swatch(ui: &mut Ui, colour: Color32, name: &str) {
     ui.label(egui::RichText::new(name).font(mono(10.5)).color(MUTED));
 }
 
+/// The workload picker the flagship page never had. Every other race surface let
+/// the viewer change architecture; the page whose whole argument is "the spread
+/// across architectures" was the one fixed to a single workload, with the other
+/// three reachable only through a CLI flag. Rebuilding the state on a pick is what
+/// the guessed lanes already do, and the page-level changed_fade keyed on the
+/// architecture gives the transition for free.
+fn draw_workload_picker(
+    ui: &mut Ui,
+    state: &mut LaneCockpitState,
+    rates: &crate::model::load_measured_rates::MeasuredRates,
+) {
+    let current = state.model.architecture().key.clone();
+    let selected = rates
+        .architectures
+        .iter()
+        .position(|a| a.key == current)
+        .unwrap_or(0);
+    let options: Vec<(f64, &str)> = rates
+        .architectures
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (i as f64, a.label.as_str()))
+        .collect();
+    ui.horizontal(|ui| {
+        crate::components::draw_letter_spaced_label::draw_letter_spaced_label(
+            ui,
+            "WORKLOAD",
+            mono(9.5),
+            DIM,
+            crate::components::draw_letter_spaced_label::em_spacing(9.5, 0.14),
+        );
+        ui.add_space(8.0);
+        if let Some(picked) = crate::components::draw_speed_selector::draw_speed_selector(
+            ui,
+            &options,
+            selected as f64,
+        ) {
+            let arch = rates.architectures[picked as usize].clone();
+            *state = LaneCockpitState::new(
+                crate::model::simulate_race_from_measured_rates::RaceModel::new(arch),
+                rates.provenance.measured.clone(),
+            );
+        }
+    });
+}
+
 fn draw_controls(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f32) {
     // Read before the closures, because the left side takes `state` mutably.
     let (readout, readout_colour) = forecast_readout(&state.model, state.step);
     let readout_width = text_width(ui, &readout, mono(11.5));
+    let crossover = state.model.crossover_step_vs_best_stock();
     let row_height = transport_height(ui);
     place_row(
         ui,
@@ -1317,6 +1451,19 @@ fn draw_controls(ui: &mut Ui, state: &mut LaneCockpitState, content_width: f32) 
             // viewer was on.
             if draw_transport(ui, &mut state.playing, &mut state.speed) {
                 state.restart();
+            }
+            // Only offered where a crossover genuinely exists — three of the four
+            // architectures never repay the fee against the best stock arm, and a
+            // jump button to a moment that never happens would be the app lying.
+            // It lands shortly BEFORE the crossing, so the viewer watches the
+            // overtake happen rather than arriving after the fact.
+            if let Some(crossover_step) = crossover {
+                ui.add_space(8.0);
+                if draw_button::draw_button(ui, "Jump to crossover", ButtonKind::Compact)
+                    .clicked()
+                {
+                    state.seek(crossover_step * 0.92);
+                }
             }
         },
         |ui: &mut Ui| {
