@@ -133,4 +133,4 @@ Nothing else in the folder is pending. The `blaze-core` / `blaze-burn` split tha
 
 ## Place in the whole
 
-This folder is the intellectual core the README's 75–85% Blaze / 15–25% Burn split refers to. It draws on `vendor/` for the framework under test and on `patches/burn.patch` for the hooks it plugs into; `scripts/` reconstructs both checkouts and drives the comparison runs. The root `CLAUDE.md` is canonical for project state, the decision record and every measured result; the `README.md` is canonical for the design.
+This folder is the intellectual core of the 75–85% Blaze / 15–25% Burn split the original design document set (`git show aac9743:README.md`): the planner and its instruments live here, and Burn-side changes stay as small integration hooks. It draws on `vendor/` for the framework under test and on `patches/burn.patch` for the hooks it plugs into; `scripts/` reconstructs both checkouts and drives the comparison runs. The root `CLAUDE.md` is canonical for findings, the decision ledger and every measured result; the `README.md` is canonical for what the project is.

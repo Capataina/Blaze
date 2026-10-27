@@ -4,18 +4,16 @@
 
 A standalone research repository testing whether GPU fusion plans should be **measured on the target device** rather than chosen by a static cost model, built against Burn/CubeCL in Rust on Apple Silicon.
 
-`README.md` is the canonical design document — the problem, the science, the measurement protocol, the full system design. **This file does not repeat it.** This file carries current state, the decision record, what is verified versus assumed, the traps, and what happens next.
+`README.md` is the public face: what Blaze is, the class map, how to use it, how it works, its limits and prior art, written for any reader and kept true for months. On 2026-10-27 it replaced the long design document that used to sit there (the problem, the science, the full measurement protocol, the v1/v2/v3 system design); that document is still readable as `git show aac9743:README.md`, and the decision record below means it wherever it says "the README" before that date. **This file does not repeat the public README.** It carries the findings, the decision ledger, the laws, the verified-versus-assumed ledger, the traps and the risks.
 
-> [!important] Git is initialised, and the decision record has handed over
-> Version control now exists, with `aab4554` (2026-08-23) as the first commit. The exit condition the earlier version of this callout named has fired, so the arrangement has changed. (No commit count is given here on purpose: this callout carried one, it was stale within a day, and the invariant below is what the reader actually needs — `git log --oneline` is the count.)
+> [!important] Git is initialised, and the decision record is a ledger again
+> Version control exists, with `aab4554` (2026-08-23) as the first commit. The decision record below began as pre-git history, and from 2026-08-23 to 2026-10-27 it was closed, with new reasoning going only into commit bodies — the six planner defects, the vendor split, the generation counter, the N=1200 table. On 2026-10-27, when the project's tracker was retired, the record reopened as the Decisions ledger: **a decision gets a short entry here (question, what was chosen, what it beat, what would revive it) and its full episode in the body of the commit that carried it out.** Read `git log --format=full` for the episodes.
 >
-> **The decision record below is history, preserved rather than extended.** It carries the reasoning from before git existed and from the sessions that seeded it, and it stays because the commit log cannot reach back past its own first commit. **New reasoning goes in commit bodies**, which is where every decision made after `aab4554` already lives — the six planner defects, the vendor split, the generation counter, the N=1200 table. Read `git log --format=full` for anything dated after this file's newest record entry.
->
-> The rest of this file — current state, the ledger, the traps, next actions — is maintained forward as normal, and the map plus the ledger are the two things that rot fastest.
+> The rest of this file — findings, the ledger, the laws, the traps, the risks — is maintained forward as normal, and the map plus the ledger are the two things that rot fastest.
 
 ---
 
-## Current state — 2026-08-25
+## Where the project stands: concluded at 1.0.0, the write-up published
 
 **BLAZE IS 1.0.0, AND THE PROJECT IS CONCLUDED AS A RESEARCH SYSTEM.** Every crate moved to `1.0.0` in one batch on 2026-08-25 (`6f1cffa`, both lockfiles regenerated), the owner crossing the one version gate this workspace reserves for explicit confirmation, in his own words, at the close of the measurement campaign. **Read that commit body rather than any paraphrase** — it is the canonical statement of what the version does and does not assert. The short form, because a reader of this file needs the shape before the detail:
 
@@ -33,13 +31,16 @@ what 1.0 ASSERTS        every question the project opened has a measured
 
 what it does NOT        one machine, one framework revision, forward-only
                         claims still scoped forward-only, the selection-time
-                        confirm gate still open (Next actions item 2), and
+                        confirm gate still open (see the closed queue's
+                        findings below), and
                         the equivalence rejection branch still never fired on
                         hardware because no measured plan diverges. Recorded
                         boundaries of the claim, not defects in it
 ```
 
-**The deliverable is unchanged and is still outstanding**: the public face of this work is the research write-up on the owner's personal website, which is why `blaze-gui` froze at 1.0.0 as a reference implementation rather than becoming the thing people are pointed at. The write-up row below is the one row still at zero.
+**The deliverable is published**: the public face of this work is the research write-up at https://capataina.dev/blaze/, which is why `blaze-gui` froze at 1.0.0 as a reference implementation rather than becoming the thing people are pointed at. Open work is the repository's GitHub issues (Planned work, below); where the project stands is those issues and the git log, never a status block in this file. The per-system progress bars this section carried until 2026-10-27 are retired for that reason.
+
+**Under real training the class map is complete at one architecture per class** (2026-08-25): intermediate is witnessed by `moe` (13.2% past the best setting a stock user can choose), `attn@257` and `attn@258`; no fusion by `lstm_char`, the class's only witness under a backward pass; full fusion by the mlp family, the remaining attention shapes, `cnn` and `contrastive`. All six forward-only no-fusion members defect under training, and training produces its own no-fusion winner on a recurrent family the forward screens never flagged, so the class moved rather than emptied. The equivalence gate reached verified under autodiff on `attn@257`, `attn@258`, `moe` and `lstm_char`, and returned inconclusive on `cnn` r1 and `gpt_mini` (dropout means a plan chosen on the training graph need not alter the inference graph the probe runs). `crates/blaze-bench/CLAUDE.md` owns the class map, and `results/CLAUDE.md` keeps "fired" and "verified" apart.
 
 **THE V1 GATE IS PASSED, AND THE LIVE PATH NOW WINS ON IT.** Two separate results, a day apart, and the second is the one that makes a product claim:
 
@@ -52,7 +53,7 @@ Both tables live in the decision record and are not duplicated here; the record 
 
 Four architectures × two control axes. Every cell measured with the same protocol on Apple M5, Burn `0.22.0-pre.2` @ `2c06be35`.
 
-**This is the founding argument, not the current membership.** The 4/4/4 sweep of 2026-08-24 measured four more architectures and three more shapes; `crates/blaze-bench/CLAUDE.md` owns that classification table and its provenance. Nothing below was revised by it — the sweep extended the set rather than correcting it, and the two rows it could not fill are named in Next actions.
+**This is the founding argument, not the current membership.** The 4/4/4 sweep of 2026-08-24 measured four more architectures and three more shapes; `crates/blaze-bench/CLAUDE.md` owns that classification table and its provenance. Nothing below was revised by it — the sweep extended the set rather than correcting it, and the gap it could not fill is named under the closed queue's findings below.
 
 ```
 architecture      fusion worth   merge axis              ops-per-kernel axis
@@ -79,93 +80,6 @@ That matrix is the **bench's** verdict — the controlled instrument, one proces
 
 The premise correction from the first sessions still stands and is the project's motivation: **Burn does not rank fusion partitions with a shape-blind score. It does not rank partitions at all** — it greedily maximises fusion, then picks which fuser implements each resulting block. See the decision record.
 
-```
-research and design    ██████████  done
-source re-verified     ██████████  done, against pinned SHA
-blaze-bench            ██████████  built, EIGHT workloads, exhaustive plan spaces
-gate experiment (v1)   ██████████  PASSED — intermediate optimum on attention
-the system (v2)        █████████░  blaze-core + blaze-burn + blaze-baseline built and
-                                   running; the live path selects, settles, wins, and
-                                   since 2026-08-24 PROVES ITS WINNER EQUIVALENT before
-                                   keeping it (task 27), with the two plans observed to
-                                   differ rather than assumed to. Three things keep this
-                                   off full: the gate verifies the WINNER where the bench
-                                   verifies every candidate, its rejection branch has
-                                   never fired on hardware, and selection still times
-                                   candidates without first confirming they differ —
-                                   the confirm gate blaze-core enforces for the bench.
-                                   Plus the parked mlp anomaly. The 4/4/4 sweep ran and
-                                   the GUI is built — both moved to their own rows
-the 4/4/4 sweep        ███████░░░  RUN 2026-08-24 (forward). Full fusion is over-full at
-                                   six members; no-fusion and intermediate hold one
-                                   architecture each. Both reduce-then-broadcast leads
-                                   are spent. See Next actions item 4
-the training-regime    ██████████  COMPLETE 2026-08-25. The 27-run protocol, the class
-class hunt                         screens, and rounds 2 through 7b. THE CLASS MAP IS
-                                   COMPLETE AT ONE ARCHITECTURE PER CLASS, which is the
-                                   owner's contingency rule, satisfied on the last
-                                   candidate of the last round:
-                                     intermediate  moe (STRONGEST, 13.2% past the best
-                                                   setting a stock user can choose) ·
-                                                   attn@257 · attn@258
-                                     no fusion     lstm_char — the class's ONLY witness
-                                                   under a backward pass
-                                     full          mlp family · attn@260/384/516 · cnn ·
-                                                   contrastive · gpt_mini endpoints
-                                     ties          gemm · resnet_mini
-                                   THE EARLIER "NO-FUSION CLASS IS EMPTY" HEADLINE IS
-                                   SUPERSEDED IN PART, and the finding has two halves
-                                   that must travel together. Half one still holds: all
-                                   six forward-only no-fusion members defect under
-                                   training. Half two falsifies the emptiness: training
-                                   produces its OWN no-fusion winner, on a recurrent
-                                   family the forward screens never flagged — lstm_char
-                                   measures no fusion 22% faster than full on the stock
-                                   screens, and the planner found and verified that
-                                   choice live across 134 boundaries, twice. The class
-                                   MOVED rather than emptied.
-                                   The equivalence gate has now reached VERIFIED under
-                                   autodiff on attn@257, attn@258, moe and lstm_char,
-                                   with the plans proven distinct in each. It returned
-                                   INCONCLUSIVE twice — cnn r1, and gpt_mini, where
-                                   dropout means a plan chosen on the training graph
-                                   need not alter the inference graph the probe runs.
-                                   Fired and verified are not the same event and
-                                   results/CLAUDE.md keeps them apart. Evidence in
-                                   results/; class map in blaze-bench's own file
-the GUI simulator      ████████░░  BUILT AND RUNNING — shell and rail, the ignition
-                                   flame ported cell-for-cell from the design lab, the
-                                   landing page with its fusion-concept animations and
-                                   diverging bars, the headline lane with lines that
-                                   wobble inside their measured bands, a shared component
-                                   layer carrying the mock's own vocabulary, the mock's
-                                   own three typefaces bundled as assets (which closed
-                                   the crate's largest recorded fidelity gap: headings
-                                   the design sets bold had been rendering light), and
-                                   three windowless instruments — a headless pilot, a
-                                   layout report and an offscreen PNG capture. Zero Burn
-                                   dependencies.
-                                   FROZEN AT 1.0.0 (6f1cffa, 2026-08-25) as a reference
-                                   implementation — the owner's call that day is that
-                                   the public face of this work is the write-up on his
-                                   personal website, NOT this app. It reached that
-                                   freeze through a three-phase feedback campaign that
-                                   closed at 0.3.0: ALL SIX PAGES ARE NOW BUILT (the
-                                   four stubs are gone), the lane has a workload picker
-                                   rather than being fixed to attention, the app answers
-                                   the keyboard, time became a seekable coordinate, and
-                                   the equivalence claim is drawn rather than glyphed.
-                                   343 tests, exit 0, re-measured at 42c3218. The bar
-                                   stays at ████████░░ rather than full because the
-                                   freeze is a decision about scope, not a verdict on
-                                   the result: whether it LOOKS right is a human
-                                   judgement the owner has still not made, and no
-                                   instrument in the crate can make it. Page-by-page
-                                   state: crates/blaze-gui/CLAUDE.md
-the write-up           ░░░░░░░░░░  not started — and it is the actual deliverable
-cross-device (v3)      ░░░░░░░░░░  gated on v2
-```
-
 **The guard shipped on 2026-08-24, and the live claim is now "faster and correct".** The runtime path no longer selects on speed alone: once it settles on a plan of its own choosing, an equivalence check compares that plan's output against the framework's before the choice is kept, and a plan that changes the answer is abandoned permanently rather than warned about. Measured on the live path — attention, 900 steps, settled at step 506 on the intermediate, verdict **bit-identical**. The check is caller-driven, because the planner lives in a sync hook and has no access to the model: the application supplies a probe. An application that supplies none still gets selection and is *told* its choice is unverified, which is the one honest gap left and is reported rather than assumed away.
 
 ### The pinned revisions — every number must cite these
@@ -184,13 +98,14 @@ Burn's workspace version at this revision is `0.22.0-pre.2`, edition 2024. The c
 
 ```
 Blaze/
-├─ README.md      Canonical design document: what Blaze is, the verified limitation in
-│                 Burn's source, why runtime plan measurement may be affordable when
-│                 schedule tuning is not, the v1/v2/v3 gate, the full measurement
-│                 protocol, system design, repository plan, scope boundaries, prior art
-├─ CLAUDE.md      This file — state, decision record, verified/assumed ledger, traps,
-│                 next actions. Its decision record is pre-git history, preserved;
-│                 reasoning after aab4554 lives in commit bodies
+├─ README.md      The public face: what Blaze is, the class map, quick start, how it
+│                 works, guarantees and limits, prior art. The earlier long design
+│                 document it replaced on 2026-10-27 is `git show aac9743:README.md`
+├─ CLAUDE.md      This file — findings, decision ledger, laws, glossary, risks,
+│                 verified/assumed ledger, traps. Each decision's full episode lives
+│                 in the body of the commit that carried it out
+├─ justfile       `just test` (the workspace suite), `test-verbose`, `test-all`,
+│                 `verify` (tests, clippy -D warnings, fmt --check), `build`
 ├─ Cargo.toml     Workspace root. members = crates/*, with TWO exclusions, for two
 │                 different reasons. vendor/ — else cargo pulls Burn's ~30 crates in as
 │                 first-party members. crates/blaze-baseline — it resolves `burn` from
@@ -296,7 +211,7 @@ Blaze/
    └─ burn-blaze/    Same pin, plus patches/burn.patch. The TREATMENT
 ```
 
-Directories from the README's planned layout are still created **when they hold something**. `results/` now holds something and appears in the tree above, as of 2026-08-25; `experiments/` still does not exist, because nothing has produced content for it.
+Directories from the old README's planned layout were created only **when they held something**, and the planned ones that never did (`experiments/`, `visualisations/`, `paper/`) left the README with it on 2026-10-27. `results/` now holds something and appears in the tree above, as of 2026-08-25; `experiments/` still does not exist, because nothing has produced content for it.
 
 ---
 
@@ -339,13 +254,13 @@ Every row below was re-confirmed against `vendor/burn-stock` at the pinned SHA, 
 | That the runtime path's winner is equivalent **when no probe is supplied** | The gate is caller-driven: an application that supplies no probe still gets adaptive selection and is told the choice is unverified. That is honest reporting rather than a verified state, so it stays here. The bench always supplies one |
 | Burn's maintainers have not already tried plan-level measurement | Searched: `git log -S find_best_optimization_index`, message greps, and a TODO sweep of the whole fusion decision path. **Found nothing either way.** Burn's commit bodies are squashed one-liners with no reasoning, so absence here is weak evidence. The Discord question was **killed by decision** — see the decision record |
 | The "~8% throughput cost" figure | One user's report on CUDA. Motivating anecdote for the sibling project, not measured here |
-| Timing numbers in the README's example tables | **Mixed, as of a re-read on 2026-08-24, and the README is not this file's to edit.** It now carries at least one real measured figure in prose (`README.md:180`, the 4.22% intermediate win), while at least one illustrative placeholder survives and is labelled as such (`README.md:615`, "tuning cost 220 ms — illustrative"). Treat an unlabelled README table figure as unverified until traced to this file, a commit body, or `crates/blaze-bench/CLAUDE.md`, which are the three provenance-carrying homes |
+| Timing numbers in the README | **The figures the 2026-10-27 README quotes** (13.2% on moe, 19.6% and the 3.4% loss on lstm_char, 4.9% on attention@257, the 691/5,691/5,996 drift run) **were checked against the repository by the drafting pass's two independent checkers, not re-traced to `results/` row by row when the README landed.** The older design document at `aac9743` mixed real figures with labelled illustrative placeholders (its line 615, "tuning cost 220 ms — illustrative"). Treat any README figure as unverified until traced to this file, a commit body, `results/` or `crates/blaze-bench/CLAUDE.md`, the provenance-carrying homes |
 
 ---
 
 ## Decision record
 
-Chronological, because several of these reversed earlier positions. This is the git history until git exists.
+Chronological, because several of these reversed earlier positions. The early entries are long because they were the git history until git existed; entries from 2026-10-27 onward, and the ones back-filled that day from the retired tracker (the last seven before Rejected), are short ledger entries whose episodes live in commit bodies.
 
 ### 2026-08-23 — the project was validated before being accepted
 
@@ -738,6 +653,34 @@ Open questions he explicitly left open: exact tab count (more lanes may earn a p
 - **The landing page is long, skimmable, animation-first**: one continuous prose arc (abstract → story → conclusion, no hard sections), carried by infographics so the gist lands by looking, not reading.
 - Ignition/warm-up survives as the brand moment, shortened — with no real training behind the lanes, its thermal function is gone and it no longer gates anything.
 
+### 2026-08-23 — Burn is pinned to its development tip, at one revision
+
+Chosen: the development tip at `2c06be35`. Rejected: both released versions. Because: the premise was verified by reading the development branch, and the fusion engine had just been reshaped, so an older tag guaranteed a mismatch between the research and the code. Accepted cost, named up front: the patch rots and every measurement is scoped to its revision. Revives: never.
+
+### 2026-08-24 — two vendored Burn checkouts, pristine and patched, never one
+
+Chosen: two, both rebuilt by `scripts/setup-burn.sh`. Rejected: one checkout, the original arrangement, whose pristine copy was patched by accident and contaminated the only baseline. Because: comparing patched against unpatched needs two binaries by construction, and Cargo's refusal to record one package at one version from two paths is correct. The property that failed: **a control that shares a build with the thing it controls is not a control.** Revives: never.
+
+### 2026-08-24 — no deeper fork into Burn's fusion internals to manufacture more wins
+
+Chosen: the patch stays small and the search space stays Burn's. Rejected: a deeper fork. Because: the premise was wrong (Burn is not resisting adaptive planning, it never built it), a probe of the proposed direction found the space flat, and a larger fork rots faster and blows open the candidate space, destroying the bounded fee. The two properties any expansion must keep: the one-line opt-in and the bounded fee. Revives if: evidence that interior optima hide systematically behind a boundary the current patch cannot express.
+
+### 2026-08-25 — the thesis is reframed to two narrow claims after real training
+
+Chosen: two narrow claims, intermediate partitions no Burn setting can express, and the planner finding both extremes unaided. Rejected: the insurance thesis, which quoted a distribution of outcomes across the three classes. Because: the project's own data killed it; nearly every forward-only "no fusion wins" case changed class under a backward pass. A framing that quotes a distribution is hostage to it. The fallback condition set at the time (one genuine no-fusion win under production training) was met on the last candidate of the last round, `lstm_char`. Revives: never; the replacement is better founded.
+
+### 2026-08-25 — the explorer is not ported to another GUI toolkit
+
+Chosen: no port; the effort was abandoned and the deliverable redefined as the written argument on the website. Rejected: porting, which would have cost as much as the previous feedback rounds while reopening every solved problem. The record of this was wrong for six days: the reason first written down ("it was only a demonstration, so it did not need to be perfect") was a rationalisation built afterwards. What actually happened, confirmed from three sources including contemporaneous transcripts, is that the layout kept breaking, the effort was given up, and the deliverable was redefined after. A reason more defensible than the real one survives because it is reasonable, and this one was later cited back against the author's accurate memory. Revives: never.
+
+### 2026-08-25 — the explorer is frozen at 1.0.0 as a reference implementation
+
+Chosen: frozen permanently. Rejected: continued investment as a co-equal deliverable. Because: the people this is for do not run software, so the public face is the written page. The fit test it produced: does this change what the project can honestly claim, or only how impressive the claim sounds? Revives: never.
+
+### 2026-08-25 — every crate crosses 1.0.0 in one change
+
+Chosen: every crate to 1.0.0 in `6f1cffa`, on the owner's explicit confirmation. Meaning: the research question is answered within its stated scope, not that the software is ready for others to depend on.
+
 ## Rejected, with revival conditions
 
 Keeping these so they are not re-argued in three months.
@@ -749,8 +692,51 @@ Keeping these so they are not re-argued in three months.
 | Building the full `crates/` tree up front | Empty folders are not progress | Content that needs a home |
 | ~~Starting with architecture rather than measurement~~ **RETIRED 2026-08-24** | The premise was unproven, so architecture-first risked months on a dead gap | Its revival condition — "gate passes" — has fired. The gate passed 2026-08-23 and v2's architecture was built immediately after, which is the decision working as designed rather than being overturned |
 | Claiming novelty of measurement-based fusion selection | FusionStitching (2020) and others got there first | Nothing — the honest claim is the *setting*, not the technique |
-| Claiming Blaze improves model accuracy | Fusion changes rounding, not mathematics; any gain is seed noise | Nothing. See the README's control-variable section |
+| Claiming Blaze improves model accuracy | Fusion changes rounding, not mathematics; any gain is seed noise | Nothing. See the control-variable section of the pre-2026-10-27 README, `git show aac9743:README.md` |
 | Upstream PR as part of this project | Acceptance risk the standalone framing exists to avoid | A maintainer explicitly inviting one, after the fact |
+
+---
+
+## Laws: what the project will not violate, and why
+
+These are the project-wide invariants. The Traps section below holds the measurement mechanics (sync before timing, interleave plans, noise band first); these are the rules those traps produced.
+
+- **A candidate is never timed until the plan is confirmed to have actually changed, by observation.** The characteristic failure here is an experiment that runs cleanly while varying nothing; it happened five times by five mechanisms (the *silent-success class*). Violation: confirmation after the measurement, or inferred from configuration differing. Selection's runtime path still relies on a statistical threshold as a stand-in, which is this law incompletely applied and is recorded as such.
+- **A control is re-run, never cited.** A later change silently made a control describe code that no longer existed, leaving published numbers on an expired measurement.
+- **A difference inside the noise band is unmeasured, not small.** Every reported margin carries its noise band; anything under about 2% is reproduced separately before it counts. Two wins evaporated on reproduction under this rule.
+- **A number is published with its method and its committed run, or not at all.**
+- **Every claim states the machine and the pinned Burn and CubeCL revisions.**
+- **A win is published beside its loss**, in the same place, never in a detail section.
+- **A derived figure is labelled as derived.** No long run was executed; every long-horizon figure is arithmetic on measured per-step rates, and scope travels attached to the figure because quotation strips qualifiers.
+- **Instrumentation never shares a region with timing.** Logging inside a timed region inflated a median by about 40% and tripled the noise band.
+- **The word "verified" is never used for what Blaze does.** To this audience it means machine-checked proof; the method is empirical differential testing.
+- **A new component arrives with working behaviour in the same change.** In a project whose output is an argument, an empty component is a false claim about what was built.
+- **An illustration never shares a resource with the measurement it illustrates.** That is why the explorer simulates from measured rates instead of replaying GPU work.
+- **`blaze-core` takes no dependencies.** The whole decision procedure must stay testable without a GPU or Burn.
+
+## Glossary: the private vocabulary the README does not carry
+
+The README's key concepts carry partition and plan, fusion class, selection fee, crossover, equivalence gate and noise band.
+
+- **Merge boundary / cut point**: a place where Burn had a genuine choice whether to join two groups; their count sizes the search space, and the backward pass multiplies it by about ten.
+- **Veto mask**: the bench instrument that forces a partition by forbidding named merge boundaries; a measurement device, not part of the shipped product.
+- **Settled rate**: per-step speed after selection; compared against stock with the fee charged separately and in full.
+- **Takeover point**: how far into a run the per-step advantage has repaid the fee.
+- **Headroom / the gate**: whether any alternative plan beats Burn's by a real margin; the v1 gate, passed on 2026-08-23.
+- **Drift / drift horizon**: the run changing under a settled choice; the shipped detector reopens selection when the settled rate drifts past a 5,000-step horizon.
+- **Contract / guard**: the validity conditions (alignment, stride, dtype, layout, device, size) attached to a cached winner; built in `blaze-core`, not wired in.
+- **Silent-success class**: the project's name for an experiment that ran cleanly and never varied what it claimed to vary.
+- **Branch 1 / 2 / 4**: the measurement arms: patch overhead, adaptive against both stock settings, and real training workloads.
+- **Argument ledger**: the numbered ledger of claims for the write-up (35 entries at close).
+
+## Risks: what can still go wrong, and the trigger for each
+
+- **The patch stops applying to current Burn.** Trigger: ordinary upstream work, especially further reshaping of the fusion engine; a matter of when. Claims stay true of `2c06be35`; the artefact stops being re-runnable.
+- **A reader finds a headline figure that does not reconcile with the archive.** Trigger: careful reading, the exact audience. This happened internally three times, each caught by an independent read rather than self-review; the measure that works is another independent read.
+- **The equivalence gate's rejection path fails when it finally matters.** Trigger: a plan that genuinely computes different numbers, never yet seen. Inducing a divergence deliberately would close this and was never done.
+- **A derived figure is quoted as observed.** Trigger: anyone summarising the write-up.
+- **The write-up is never read.** Trigger: nothing happening; no distribution has been done beyond listing it on a public profile.
+- **The explorer's decorative reference material is not licensed for public use.** Trigger: showing `blaze-gui` publicly. Fallback recorded: regenerate the effect from self-produced footage.
 
 ---
 
@@ -808,247 +794,35 @@ The remaining check is unchanged and still earns its place, because it is what c
 
 ## Operating manual
 
-- **`README.md` is canonical for design.** This file is canonical for state and decisions. When they disagree about *what the project is*, the README wins; about *where it stands*, this file wins. Fix the disagreement rather than living with it.
+- **`README.md` is canonical for what the project is, for any reader.** This file is canonical for findings, decisions and laws; the GitHub issues are canonical for open work. When the README and this file disagree about *what the project is*, the README wins; about *what was measured or decided*, this file wins. Fix the disagreement rather than living with it.
+- **`just test` before a commit, `just verify` before a checkpoint.** The suite needs `vendor/` reconstructed first (`./scripts/setup-burn.sh`), because `blaze-burn` and `blaze-bench` resolve Burn by path. There is no CI workflow: the suite needs a Metal GPU that GitHub's hosted runners are not known to provide, and a cold Burn build on a macOS runner would cost hundreds of the private plan's minutes per run.
 - **Update this file in the same change that makes it stale.** Especially the verified/unverified ledger — promoting a row from unverified to verified is the single most valuable edit anyone will make here.
-- **New reasoning goes in the commit body, not the decision record.** Git exists now, so the record is closed to new entries and preserved as pre-git history; a decision made today belongs in the message of the commit that lands it. What still gets edited here is everything else — state, the map, the ledger, the traps, next actions. The failure this prevents is one decision written in two places, drifting apart.
+- **A decision gets a ledger entry here and its episode in the commit body.** The entry is short (question, chosen, rejected, because, revives); the commit that lands it carries what was tried, measured and believed. The two say different things, so they cannot drift into two versions of one account. A decision that changes a Law edits the Law in the same change.
 - **Every number gets its provenance.** Which machine, which Burn revision, which autotune level, how many samples, and the noise band it was measured against. A figure without those is not a measurement.
 - **British English**, matching the rest of the portfolio.
 - Blaze is a **standalone research repository**, not a Burn fork and not a Burn contribution. Keep the intellectual core visibly in `crates/`, and keep Burn-side changes to integration hooks.
 
 ---
 
-## Next actions
+## Findings that closed the old next-actions queue
 
-**Both earlier lists are complete and are not repeated here.** The first session's five steps (Burn on Metal, plan readback, fused-vs-unfused, the noise band, a forced alternative plan) landed 2026-08-23; the Discord step was killed by decision. The second list — build the patched binary, prove the zero-mask invariant, sweep the veto space, record the gate — landed across `384be95` and `070744d`. The v2 build order (the cache-invalidation spike, the vendor split, blaze-core, blaze-bench as its consumer) landed across `d606c7d` through `5f62693`.
+The numbered next-actions list this file carried until 2026-10-27 is retired with the project's tracker. Its finished items (the live-path equivalence gate, the 4/4/4 sweep, the GUI simulator, the real training workloads, the write-up) are in the commit log, the training-regime detail is owned by `crates/blaze-bench/src/training/CLAUDE.md` and `results/CLAUDE.md`, and what the list established that no other file holds is kept here.
 
-What genuinely remains, in dependency order:
+**The selection path still times candidates without first observing that they differ.** The verification gate observes that its two probes dispatched differently, but selection relies on a 3σ threshold as the stand-in, the weaker instrument by which the stride veto once produced four wins at about 1.2%. `blaze-core` already owns `confirm_plan_changed` and the Burn patch already exports the tally; this is the first Law above incompletely applied.
 
-```
-1. ✓ DONE 2026-08-24 — THE EQUIVALENCE GATE ON THE LIVE PATH (task 27). The
-   adapter now proves its winner equivalent before keeping it, and rejects a
-   faster plan that changes predictions rather than warning about it. Verified
-   on the live path: attention, 900 steps, settled step 506 on the
-   intermediate, verdict bit-identical. The residual is not a gap but a
-   design property worth remembering — the gate is caller-driven, so an
-   application that supplies no probe is TOLD its choice is unverified rather
-   than having one implied
-2. THE CONFIRM GATE IS STILL MISSING FROM SELECTION — surfaced by an adversarial
-   review of the equivalence gate, 2026-08-24, and it is the same defect class
-   this project has hit three times. The VERIFICATION gate now observes that
-   its two probes dispatched differently, so its verdict is about two plans
-   rather than possibly one. SELECTION does not: it still times candidates
-   without first proving they differ, so two secretly-identical candidates can
-   be timed and the noise between them read as a difference. The 3σ threshold
-   is what currently stands in for the observation, and a threshold is the
-   weaker instrument — the stride veto produced four wins at ~1.2% exactly this
-   way. blaze-core already owns confirm_plan_changed and the Burn patch already
-   exports the tally; the work is to observe distinctness per candidate at the
-   first switch and drop duplicates before they consume sampling windows
-3. RESOLVE THE PARKED MLP ANOMALY — blaze's settled unfused rate on mlp1025
-   reads ~85 ms/step marginal against stock's max_explorations=0 path at 97.7
-   flat. A hard-disable avoiding config-path overhead is the hypothesis. Needs
-   ALTERNATING runs before it is anything at all; block-measured, it is a
-   thermal curve. Parked deliberately rather than claimed — it currently makes
-   Blaze look better than it has earned
-4. THE 4/4/4 ARCHITECTURE SWEEP — RUN 2026-08-24, and it filled ONE column.
-   Full fusion now holds six members (chain, cnn, se, gn, dws, mlp@1024).
-   No fusion holds one architecture (mlp@1025, clean at 14.1x its band);
-   the mlp@2049 row is PROVISIONAL x6 — six runs agree on -4 to -5% and only
-   one resolved it past its band, which now reads as a genuinely smaller
-   effect than 1025's rather than as an unlucky instrument. Separately, the
-   "parity" framing of that finding was FALSIFIED on 2026-08-24: the MLP
-   tracks ALIGNMENT (mlp@1032, aligned and non-power-of-two, wants fusion
-   like 1024), and attention is strongly width-sensitive by a mechanism
-   alignment does NOT explain (attention@384 is divisible by 128 and still
-   refuses fusion). crates/blaze-bench/CLAUDE.md owns the width sweep.
-   Intermediate holds one (attention). Both reduce-then-broadcast leads the
-   research packet named — squeeze-excitation and the GroupNorm tower —
-   measured FULL FUSION on both axes, so those candidates are spent rather
-   than pending, and a third graph built on the same mechanism is predicted
-   to land the same way. The remaining gap needs a graph posing ALIGNMENT
-   or A REDUCTION BETWEEN TWO MATMULS that is neither an MLP nor attention.
-   Table, provenance and the cut-point finding that explains the
-   falsifications: crates/blaze-bench/CLAUDE.md
-   EVERY CELL ABOVE IS A PROPERTY OF THE FORWARD GRAPH, not of the
-   architecture. The 2026-08-25 training-regime screen (item 6) found the
-   forward-only no-fusion class RELOCATED rather than emptied under a backward
-   pass — all six of its members defect, and a recurrent architecture the
-   forward screens never flagged takes their place. So this matrix and the
-   training-regime class map are two different measurements of two different
-   graphs and are deliberately kept apart. Reconciling them into one table
-   would delete the sign flip, which is the finding.
-5. THE GUI SIMULATOR (blaze-gui, egui) — BUILT AND RUNNING as of 2026-08-24;
-   the design entry in the decision record above is now a record of what was
-   decided rather than a plan waiting to be executed. It renders bundled measured rates and never
-   runs training, exactly as the pivot specified, and it reads the provenance
-   the N=1200 table provides. A three-phase feedback campaign (bug fixes,
-   foundations, features) took it to 0.3.0 on 2026-08-25, after which it FROZE
-   AT 1.0.0 (6f1cffa) as a reference implementation — the owner's decision that
-   the public face of this work is the write-up, not the app, so this item is
-   closed rather than pending. TWO CLAIMS THIS
-   ENTRY USED TO MAKE ARE NOW FALSE: the four styled stubs are gone — all six
-   pages are built — and the lane is no longer fixed to attention, having
-   gained a workload picker (5c08dc8). The app also answers the keyboard, and
-   time became a coordinate you can seek. 341 tests pass, exit 0, re-run
-   against cc5d22f. What remains is the genuinely honest half: no human has yet
-   judged whether the result LOOKS right — the layout instrument can prove
-   nothing collides and cannot prove anything is beautiful. The crate's own
-   CLAUDE.md owns the page-by-page state and the test count
-6. REAL TRAINING WORKLOADS (task 21) — BUILT AND SMOKED 2026-08-24, and it
-   returned a result nobody predicted. Three real models train on real data
-   with a backward pass: cnn and mlp@1025 on MNIST, an attention LM on
-   tiny-Shakespeare. All nine smoke configurations run; the loss trajectory
-   agrees across all three arms on all three architectures — identical to every
-   digit the trace records except on the CNN, where the two arms sharing a
-   fusion plan agree exactly and stock_none sits one unit in the seventh
-   significant figure away, which is the f32 accumulation-order signature of
-   running unfused. That is what proves the shared-by-source arrangement really
-   does run one program twice.
-   TWO RESULTS FROM TWO DIFFERENT RUNS, and the distinction matters because a
-   67-second selection fee cannot fit inside a nine-configuration smoke that
-   finished in 51 seconds. The BOUNDARY COUNTS are the smoke's, read off
-   discovery, which completes within a few steps. THE KEPT-PLAN VERDICT is from
-   longer single-arm runs, where the planner settles at steps 190-997 and
-   reaches 93.8% and 99.6% accuracy on the two MNIST workloads.
-   THE FINDING: on a real training step the runtime planner KEEPS BURN'S OWN
-   PLAN on all three — attention's forward-only −4.22% intermediate and the
-   MLP's −19% no-fusion win both fail to reproduce. The mechanism is visible in
-   the boundary counts (see the verified ledger): the backward pass adds an
-   order of magnitude more merge boundaries, so greedy round 1 now races ~100
-   single cuts, each moving a step that is roughly three times bigger, and the
-   3σ gate correctly refuses all of them. Whether that is dilution, a
-   combination the greedy rounds cannot see, or a genuine absence of headroom
-   on the full step is OPEN and is the next real question.
-   THAT FINDING WAS THE SMOKE-ERA VERDICT AND IT NO LONGER HOLDS AS WRITTEN.
-   The 27-run protocol and the class hunt ran on the night of 2026-08-25
-   (12311d9, cc5d22f) and returned something more mixed: on the three default
-   cells the planner does keep Burn's plan almost everywhere, but the CNN chose
-   an intermediate in ONE of its three repeats, and once the shape axes were
-   swept the planner found intermediates that BEAT BOTH ENDPOINTS on
-   attention@257 and attention@258. The class map below supersedes the
-   all-three-kept sentence; the dilution mechanism it describes is still the
-   right explanation for the DEFAULT cells.
-   ✓ THE EQUIVALENCE GATE HAS NOW FIRED UNDER AUTODIFF, closing the gap this
-   entry used to name. attention@257 (round 3) settled on the same intermediate
-   partition [0 1][2 3][rest] in all three repeats, verified bit-identical with
-   the two plans PROVEN DISTINCT, at 33.35 ms/step against stock-none 35.07 and
-   stock-full 36.32. attention@258 (round 4) settled at step 7077 on an
-   intermediate at 26.04 against full 26.57 and none 27.31, also verified.
-   Scope, because this project's rule is that a promoted row states what ran:
-   as of rounds 6-7 this is no longer attention-only — the gate reached
-   VERIFIED on moe and lstm_char too, and returned INCONCLUSIVE on gpt_mini.
-   Still the WINNER only rather than every candidate. The REJECTION branch has
-   still never fired on hardware, because no plan measured here diverges — that
-   remains unexercised rather than passed. Item 2 above is likewise untouched.
-   ✓ THE SCREEN RAN, AND THE CONTINGENCY RULE IS NOW SATISFIED (6b31823, then
-   rounds 5-7). Under that rule the workloads are re-screened in the TRAINING
-   regime until one-per-class holds, and one-per-class now holds.
-   EVERY FORWARD-ONLY NO-FUSION MEMBER DEFECTED. Six of six —
-   mlp@1025, mlp@1026, mlp@2049, attn@257, attn@258, attn@384 — are now either
-   full-class or intermediate-class under training. attn@258 is the sharpest
-   single cell: a forward NO-FUSION cell that measures full BEATING none under
-   training (26.57 vs 27.31), with an intermediate then beating both. mlp@1026
-   defects to full like its width siblings.
-   ✓ THE CONTINGENCY RULE IS NOW SATISFIED, and the "no-fusion class came up
-   empty" reading this paragraph used to carry is FALSIFIED. Rounds 5-7
-   (8826258, 290c968, 996b422) took the hunt through five more shape variants,
-   three new architectures, and four production models, and lstm_char — Burn's
-   own two-layer LSTM with dropout and AdamW — occupies the no-fusion class:
-   no fusion 22% faster than full on the stock screens (274.7/273.3 against
-   352.9/351.8 ms/step, far outside 2.7-8.7% bands), with the planner finding
-   that same answer live across 134 boundaries in both repeats, settling at
-   2057/2047 and verified within rounding with the plans proven distinct.
-   THE TWO HALVES MUST TRAVEL TOGETHER: the forward winners all defect, AND
-   training produces its own no-fusion winner on a family the forward screens
-   never flagged. Stating only the first is what produced the emptiness error.
-   A count that is easy to get wrong: round 5's five shapes (mlp@513/1537/3073,
-   attn@260/516) have NO forward-only counterpart, so they extend the full
-   class rather than defecting from anything — the defection count is six. crates/blaze-bench/CLAUDE.md owns
-   the training-regime class map; it is kept SEPARATE from the forward-only
-   matrix on purpose, because the sign flip between the two regimes is the
-   finding rather than a discrepancy to reconcile. `--width` and `--dim`
-   expose the two axes the evidence matrix already swept forward-only, so
-   mlp@2049, mlp@1024, attn@257 and attn@384 run through the SAME training
-   workload rather than a second one; defaults stay at the measured cells
-   (1025, 256) and a test asserts it. `--veto-boundaries` plus
-   BLAZE_MAX_OPS_PER_KERNEL are the planner-blind-vs-headroom-absent
-   separator, and both are VERIFIED to reach the training path structurally —
-   counts move on all three architectures with no timing involved.
-   USE --veto-boundaries, NOT --veto-mask. The mask shipped first and two
-   adversarial reviews killed it as the separator: `should_veto_merge` tests
-   `boundary < 64` before consulting the bitmask, while attention under a
-   backward pass discovers 99 boundaries running out to position 197 — 57 of
-   them unreachable by ANY mask. A mask sweep finding nothing is therefore
-   indistinguishable from a winning cut out of range, which is the exact
-   question the separator exists to answer. The patch's boundary-list control
-   has no ceiling and its own doc comment already said so, having been built
-   when the stride veto failed for the same reason. Every structural run's
-   trace now carries `merge_boundaries_maskable` so the ceiling is observed
-   rather than remembered.
-   Caveat that must travel with ANY forced plan: cut positions are STREAM
-   positions and do not map onto the forward-only ones under a backward pass,
-   so a forced plan is an exploration tool, never a replay of a forward-only
-   winner.
-   ✓ THE 27-RUN PROTOCOL RAN on 2026-08-25 (12311d9) — 3 architectures x 3 arms
-   x 3 repeats, 60 s windows, arm order alternated. Traces in
-   results/real-workloads-2026-08-25/; results/CLAUDE.md reads them off. Two
-   things in that block are worth carrying: the CNN is NOT stable across
-   repeats (intermediate once, framework's plan twice, identical configuration
-   — round order decided by noise, the effect already on record), and mlp r3
-   NEVER SETTLED, hitting the 240 s cap mid-Sampling with a 12.20% window band
-   against its siblings' 0.7%. That band is rotating candidates being measured
-   as though one plan were running, and it is the run that made the fee caps
-   env-overridable (45c2cdd, BLAZE_TRAIN_MAX_FEE_STEPS / _SECONDS, defaults
-   unchanged). A summary carrying fee_is_lower_bound: true has no quotable
-   window
-7. THE WRITE-UP — the actual deliverable. Gated on nothing but the above
-   being worth writing about, and it already is
-```
+**The mlp1025 unfused-rate anomaly is parked, not claimed.** Blaze's settled unfused rate on mlp1025 reads about 85 ms/step against stock's `max_explorations=0` path at 97.7, with a hard-disable that avoids config-path overhead as the hypothesis. Measured in blocks it is a thermal curve; it needs alternating runs before it is anything, and until then it makes Blaze look better than it has earned.
 
-**The sleeper that item 1 named is closed, and what replaced it is smaller.** The old one was real: the project had verified equivalence *on the instrument that was never going to ship* and left it unverified on the path a user runs, where a wrong-but-faster plan would have looked exactly like a win in every number in this file. That gate now exists and the live path's winner measured bit-identical. What remains is a reporting property rather than a hole — verification is caller-driven, so a probe that is never supplied yields an *unverified* choice, said in those words, and the bench always supplies one.
+**The forward-only intermediate row still has one member, and its gap is specific.** Both reduce-then-broadcast leads (squeeze-excitation, the GroupNorm tower) measured full fusion on both axes and are spent; the remaining gap needs a graph posing alignment or a reduction between two matmuls that is neither an MLP nor attention. Every cell of that matrix is a property of the forward graph, and it is kept apart from the training-regime class map on purpose, because the sign flip between the two regimes is the finding. `crates/blaze-bench/CLAUDE.md` owns the table.
+
+**Use `--veto-boundaries`, never `--veto-mask`, to force a plan under a backward pass.** `should_veto_merge` tests `boundary < 64` before consulting the bitmask, while attention under a backward pass discovers 99 boundaries out to position 197, 57 of them unreachable by any mask, so a mask sweep finding nothing is indistinguishable from a winning cut out of range. Cut positions are stream positions and do not map onto the forward-only ones under a backward pass, so a forced plan is an exploration tool, never a replay of a forward-only winner.
+
+**The live-path equivalence sleeper is closed, and what replaced it is smaller.** The old one was real: the project had verified equivalence *on the instrument that was never going to ship* and left it unverified on the path a user runs, where a wrong-but-faster plan would have looked exactly like a win in every number in this file. That gate now exists and the live path's winner measured bit-identical. What remains is a reporting property rather than a hole — verification is caller-driven, so a probe that is never supplied yields an *unverified* choice, said in those words, and the bench always supplies one.
 
 **The instrument question is settled twice over.** The bench's noise band on the residual MLP is ±0.22% within a run and ±0.5–0.7% across alternating rounds. The runtime path's separate resolution problem — it could not see attention's 4.22% — was closed on 2026-08-24 by gating on standard error rather than raw spread, and was six defects rather than an inherent limit.
 
-### Restructure plan recorded, not executed: splitting `README.md`
+## Planned work
 
-**Why it is here and not done.** The mechanical survey flags `README.md` as its second split candidate — 40.7k characters, 2.0× one reading, 18 top-level sections at evenness 0.04. **A droid is barred from touching it.** The README is the human-owned outward face of the repository and sits outside every droid's write surface, root or nested. That boundary is the sole reason this is a plan; the threshold argument is genuinely arguable in both directions and is set out below so a later human decides on the evidence rather than on the survey's number.
-
-**The counter-argument, stated first because it may well win.** The memory rule's own carve-out names a README as a document that stays whole however large it is — it is one continuous argument for one outside reader, and a reader arriving cold from a link wants one page, not a folder to navigate. Two of its sections are also load-bearing precisely because they sit next to each other: "When Blaze is the better choice — and when it is not" (7.3k, the largest) only works as positioning because the honest-losses half is immediately adjacent to the wins half. Splitting those apart would be a real regression, not a neutral reorganisation.
-
-**The shape a split would take, if taken.** The natural seam is audience, not size — the document currently serves two readers in one scroll:
-
-```
-README.md                 the outward face: what Blaze is, how to use it,
-                          when it wins and when it loses, reproduction.
-                          Sections: Contents, What Blaze is, Using Blaze,
-                          When Blaze is the better choice, Scope boundaries
-docs/ or the record       the inward argument: the verified limitation in
-                          Burn's source, what Burn actually does today, why
-                          nobody has done this, the gate, how the headroom
-                          gets measured (6.4k), design of the full system,
-                          repository layout
-```
-
-The second group is roughly 18k and duplicates ground this file and `crates/CLAUDE.md` already hold, which points at **consolidation before splitting**: check whether "What Burn actually does today" and "Why — the limitation, verified in Burn's source" restate the verified ledger above rather than citing it. If they do, the honest fix is a pointer, and the README shrinks without a split at all. That is the option worth costing first.
-
-**The reference surface a later session must sweep** — enumerated 2026-08-24, and it is small, which is what makes this cheap whenever it happens:
-
-```
-this file          the map's README line; the operating manual's "README.md is
-                   canonical for design"; the ledger row on README timing
-                   numbers (which cites README.md:180 and README.md:615 by
-                   line and would need re-measuring after any edit)
-crates/*/Cargo.toml   blaze-burn's manifest comment cites "the README's
-                   definition of done"; blaze-core's cites "the README's
-                   75–85% Blaze / 15–25% Burn split"
-crates/CLAUDE.md   and the other folder memories — grep for README before moving
-                   anything, since sibling files are maintained concurrently
-external           the README is the repository's public face and may already be
-                   linked from Linear CAP-234 and the personal site's paper
-                   section. Line-number citations into it are the fragile class
-```
-
-**What stopped it: the human-owned-file boundary.** Not the threshold, not the reference surface, and not an incomplete enumeration.
+Open work is this repository's GitHub issues, `gh issue list -R Capataina/Blaze`, and the private board, `gh project item-list 4 --owner @me --query 'repo:Capataina/Blaze is:open'`.
 
 ---
 
@@ -1160,7 +934,7 @@ The device constructor, the network and the training loop are untouched. This is
                                          the sweep itself is not run
 ```
 
-Everything still open now lives in Next actions above, which is the single queue.
+Everything still open lives in the repository's GitHub issues (Planned work, above), which is the single queue.
 
 ---
 
@@ -1168,8 +942,6 @@ Everything still open now lives in Next actions above, which is the single queue
 
 Blaze sits in the systems-plus-ML corner of the portfolio, alongside the merged Burn A-FINE contribution (PR #4894) that established familiarity with this codebase, NeuroDrive's differential testing and numerical kernels, and the tModLoader profiler's instrumentation work.
 
-It is tracked as **CAP-234** in the Linear Incubator. Its recorded status was Planning as of 2026-08-23 and has not been re-read since the gate passed — **check Linear rather than trusting this line**, because the project has moved a long way past planning and the card may not have moved with it.
+Its open work is this repository's GitHub issues and the private Personal Projects board (Planned work, above). The Linear cards it was once tracked under, CAP-234 for Blaze and CAP-235 for the upstream autotune-key work, belong to a retired tracker and are history only. The autotune-key work was the pivot target should this project's gate fail; **the gate passed, so it is no longer a fallback** — it is simply separate work that stays separate, on the reasoning in the decision record.
 
-Its sibling **CAP-235** holds the upstream autotune-key work, deliberately out of scope here. It was the pivot target should this project's gate fail; **the gate passed, so CAP-235 is no longer a fallback** — it is simply separate work that stays separate, on the reasoning in the decision record.
-
-**The deliverable is the write-up, not the repository.** A fourth impressive repo nobody reads converts to nothing. Publication is part of the definition of done, not an epilogue.
+**The deliverable is the write-up, not the repository.** A fourth impressive repo nobody reads converts to nothing. Publication is part of the definition of done, not an epilogue, and the write-up is published at https://capataina.dev/blaze/.
