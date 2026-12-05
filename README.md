@@ -159,7 +159,7 @@ Blaze/
 │  ├─ blaze-bench/      Patched-Burn CLI runner (clap subcommands) + CLI & Metal GPU E2E tests
 │  └─ blaze-baseline/   Pristine burn-stock control CLI (own Cargo.lock via [patch], prices patch overhead)
 ├─ .github/workflows/   Linux CPU CI running just verify-cpu on every push and pull request
-├─ paper/               7-page technical white paper (blaze.tex, compiled blaze.pdf) & reproducible generate_figures.py
+├─ paper/               8-page technical white paper (blaze.tex, compiled blaze.pdf) & reproducible generate_figures.py
 ├─ patches/burn.patch   Minimal tracked diff against tracel-ai/burn@2c06be35
 ├─ scripts/             setup-burn.sh, benchmark drivers, PEP 723 rollup/agreement tools & unittest suite
 ├─ results/             154 committed raw .jsonl traces, all-runs-rollup.csv, and takeover-claims.md

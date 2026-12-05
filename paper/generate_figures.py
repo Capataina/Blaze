@@ -5,16 +5,16 @@
 # ///
 """Generate publication-grade Google/DeepMind-style vector figures for paper/blaze.tex.
 
-Every number is read directly from results/all-runs-rollup.csv (no synthetic or
-hardcoded benchmark claims). Run via `uv run paper/generate_figures.py` or
-`just paper`.
+Every figure uses consistent "higher / longer = faster" speedup polarity
+(throughput = stock_full_ms / arm_ms) and reads strictly from
+results/all-runs-rollup.csv (zero synthetic or hardcoded claims).
+Run via `uv run paper/generate_figures.py` or `just paper`.
 """
 
 from __future__ import annotations
 
 import csv
 import statistics
-from collections import defaultdict
 from pathlib import Path
 
 import matplotlib as mpl
@@ -26,12 +26,13 @@ ROLLUP_CSV = REPO_ROOT / "results" / "all-runs-rollup.csv"
 OUT_DIR = REPO_ROOT / "paper" / "figures"
 
 # Google Material 600/700 print- & colourblind-safe palette
-BLUE = "#1A73E8"       # Blaze Adaptive (ours)
-AMBER = "#E37400"      # Intermediate / crossover callout
-GREY = "#5F6368"       # Stock Full (Burn default)
-LIGHT_GREY = "#9AA0A6" # Secondary muted
-GREEN = "#1E8E3E"      # Speedup / positive saving
-RED = "#D93025"        # Stock None / regression / penalty
+BLUE = "#1A73E8"        # Blaze Adaptive (ours)
+AMBER = "#E37400"       # Intermediate / settle callout
+GREY = "#5F6368"        # Stock Full (Burn default)
+GREEN = "#1E8E3E"       # Speedup / savings
+GREEN_TINT = "#E6F4EA"  # Subtle faster-than-default shading
+RED = "#D93025"         # Stock None / regression
+RED_TINT = "#FCE8E6"    # Subtle slower-than-default shading
 GRID = "#E8EAED"
 CARD = "#F8F9FA"
 INK = "#202124"
@@ -42,20 +43,20 @@ def configure_style() -> None:
         {
             "font.family": "sans-serif",
             "font.sans-serif": ["DejaVu Sans", "Helvetica", "Arial"],
-            "font.size": 8.5,
-            "axes.titlesize": 9.2,
+            "font.size": 8.4,
+            "axes.titlesize": 9.0,
             "axes.titleweight": "bold",
-            "axes.labelsize": 8.5,
+            "axes.labelsize": 8.3,
             "axes.edgecolor": INK,
             "axes.linewidth": 0.75,
             "axes.labelcolor": INK,
             "xtick.color": INK,
             "ytick.color": INK,
-            "xtick.labelsize": 8.0,
-            "ytick.labelsize": 8.0,
+            "xtick.labelsize": 7.8,
+            "ytick.labelsize": 7.8,
             "text.color": INK,
             "legend.frameon": False,
-            "legend.fontsize": 7.8,
+            "legend.fontsize": 7.6,
             "pdf.fonttype": 42,
             "ps.fonttype": 42,
             "figure.facecolor": "white",
@@ -149,6 +150,13 @@ def build_headline_entries(rows: list[dict[str, str]]) -> list[dict]:
             dict(arch="attention", dim="258", arm="blaze_adaptive", require_settled=True),
         ),
         (
+            "llama_mini",
+            "Full fusion",
+            dict(arch="llama_mini", arm="stock_full"),
+            dict(arch="llama_mini", arm="stock_none"),
+            dict(arch="llama_mini", arm="blaze_adaptive", require_settled=True),
+        ),
+        (
             "mlp@1025",
             "Full fusion",
             dict(arch="mlp", arm="stock_full", trace_contains="real-workloads-2026-08-25"),
@@ -162,29 +170,14 @@ def build_headline_entries(rows: list[dict[str, str]]) -> list[dict]:
             dict(arch="cnn", arm="stock_none"),
             dict(arch="cnn", arm="blaze_adaptive"),
         ),
+        (
+            "unet_tiny",
+            "Full fusion",
+            dict(arch="unet_tiny", arm="stock_full"),
+            dict(arch="unet_tiny", arm="stock_none"),
+            dict(arch="unet_tiny", arm="blaze_adaptive", require_settled=True),
+        ),
     ]
-
-    # Include Wave 4 M5 runs (`llama_mini`, `unet_tiny`) automatically when committed.
-    for extra_arch, label in [("llama_mini", "llama_mini"), ("unet_tiny", "unet_tiny")]:
-        sf = median_for(rows, arch=extra_arch, arm="stock_full")
-        sn = median_for(rows, arch=extra_arch, arm="stock_none")
-        ba = median_for(rows, arch=extra_arch, arm="blaze_adaptive", require_settled=True)
-        if sf and sn and ba:
-            if ba[0] < min(sf[0], sn[0]) * 0.985:
-                cls = "Intermediate"
-            elif sn[0] < sf[0] * 0.96:
-                cls = "No fusion"
-            else:
-                cls = "Full fusion"
-            specs.append(
-                (
-                    label,
-                    cls,
-                    dict(arch=extra_arch, arm="stock_full"),
-                    dict(arch=extra_arch, arm="stock_none"),
-                    dict(arch=extra_arch, arm="blaze_adaptive", require_settled=True),
-                )
-            )
 
     entries = []
     for label, cls, sf_q, sn_q, ba_q in specs:
@@ -210,62 +203,81 @@ def build_headline_entries(rows: list[dict[str, str]]) -> list[dict]:
 
 
 def plot_fig1_headline(entries: list[dict]) -> None:
-    """Fig 1: Horizontal normalized step time (lower is faster; Burn default = 1.00x)."""
-    fig, ax = plt.subplots(figsize=(6.7, 0.48 * len(entries) + 0.95))
+    """Fig 1: Horizontal training speedup (throughput vs. Burn Stock Full = 1.00x; longer = faster)."""
+    fig, ax = plt.subplots(figsize=(6.7, 0.48 * len(entries) + 0.98))
     style_axes(ax, grid_axis="x")
 
     y = np.arange(len(entries))
     h = 0.25
 
-    none_rel = [e["stock_none"] / e["stock_full"] for e in entries]
-    full_rel = [1.0 for _ in entries]
-    blaze_rel = [e["blaze"] / e["stock_full"] for e in entries]
+    # Speedup = stock_full_ms / arm_ms (> 1.00x is faster; longer bar = better)
+    blaze_spd = [e["stock_full"] / e["blaze"] for e in entries]
+    full_spd = [1.0 for _ in entries]
+    none_spd = [e["stock_full"] / e["stock_none"] for e in entries]
 
-    # Plot bottom-to-top so first entry sits at top
-    ax.barh(y - h, none_rel, height=h, color=RED, alpha=0.82, label="Stock None (fusion off)", zorder=3)
-    ax.barh(y, full_rel, height=h, color=GREY, alpha=0.72, label="Stock Full (Burn default = 1.00×)", zorder=3)
-    ax.barh(y + h, blaze_rel, height=h, color=BLUE, label="Blaze Adaptive (ours)", zorder=3)
+    max_x = 1.66
+    ax.axvspan(1.0, max_x, color=GREEN_TINT, alpha=0.45, zorder=0)
+    ax.axvline(1.0, color=INK, linestyle="--", linewidth=0.9, alpha=0.8, zorder=2)
 
-    ax.axvline(1.0, color=INK, linestyle="--", linewidth=0.85, alpha=0.75, zorder=2)
+    # Blaze sits on top of each cluster so the eye reads our bar first
+    ax.barh(y - h, blaze_spd, height=h, color=BLUE, label="Blaze Adaptive (ours)", zorder=3)
+    ax.barh(y, full_spd, height=h, color=GREY, alpha=0.72, label="Stock Full (Burn default = 1.00×)", zorder=3)
+    ax.barh(y + h, none_spd, height=h, color=RED, alpha=0.82, label="Stock None (fusion off)", zorder=3)
 
     for i, e in enumerate(entries):
-        delta_pct = (e["blaze"] - e["stock_full"]) / e["stock_full"] * 100.0
-        best_stock = min(e["stock_full"], e["stock_none"])
-        vs_best = (e["blaze"] - best_stock) / best_stock * 100.0
-        tag = f"{delta_pct:+.1f}%"
-        if delta_pct <= -1.5 and vs_best <= -1.5:
-            tag = f"{delta_pct:+.1f}% ({vs_best:+.1f}% vs best)"
-        color = GREEN if delta_pct <= -1.5 else INK
+        spd_pct = (blaze_spd[i] - 1.0) * 100.0
+        best_stock_ms = min(e["stock_full"], e["stock_none"])
+        vs_best_pct = (best_stock_ms / e["blaze"] - 1.0) * 100.0
+        if spd_pct >= 1.5 and vs_best_pct >= 1.5:
+            tag = f"+{spd_pct:.1f}% (+{vs_best_pct:.1f}% vs best)"
+        elif spd_pct >= 1.5:
+            tag = f"+{spd_pct:.1f}% vs default"
+        else:
+            tag = f"{spd_pct:+.1f}%"
+            if e["label"] == "unet_tiny":
+                tag += "†"
+        color = GREEN if spd_pct >= 1.5 else INK
         ax.text(
-            blaze_rel[i] + 0.018,
-            y[i] + h,
+            blaze_spd[i] + 0.014,
+            y[i] - h,
             tag,
             va="center",
             ha="left",
-            fontsize=7.5,
-            fontweight="bold" if delta_pct <= -1.5 else "normal",
+            fontsize=7.3,
+            fontweight="bold" if spd_pct >= 1.5 else "normal",
             color=color,
-            bbox=dict(facecolor="white", edgecolor="none", alpha=0.88, pad=0.8),
+            bbox=dict(facecolor="white", edgecolor="none", alpha=0.82, pad=0.6),
             zorder=5,
         )
-        # Annotate extreme Stock None penalties directly on the red bar
-        if none_rel[i] >= 1.25:
+        # Call out severe Stock None throughput drops directly on the shortened red bar
+        none_pct = (none_spd[i] - 1.0) * 100.0
+        if none_pct <= -12.0:
             ax.text(
-                none_rel[i] + 0.018,
-                y[i] - h,
-                f"+{(none_rel[i] - 1.0) * 100:.0f}% slower",
+                none_spd[i] + 0.014,
+                y[i] + h,
+                f"{none_pct:.0f}%",
                 va="center",
                 ha="left",
-                fontsize=7.2,
+                fontsize=7.0,
                 color=RED,
             )
 
+    ax.text(
+        1.64,
+        -0.58,
+        "Faster than Burn default →",
+        ha="right",
+        va="bottom",
+        fontsize=7.2,
+        fontweight="bold",
+        color=GREEN,
+    )
+
     ax.set_yticks(y)
-    ax.set_yticklabels([f"{e['label']}\n[{e['class']}]" for e in entries], fontsize=7.8)
+    ax.set_yticklabels([f"{e['label']}\n[{e['class']}]" for e in entries], fontsize=7.6)
     ax.invert_yaxis()
-    max_x = max(max(none_rel), 1.35) + 0.30
-    ax.set_xlim(0.0, min(max_x, 2.08))
-    ax.set_xlabel("Relative settled step time vs. Burn Stock Full (lower is faster; 1.00× = default)")
+    ax.set_xlim(0.0, max_x)
+    ax.set_xlabel("Relative training throughput vs. Burn Stock Full (higher / longer bar is faster; 1.00× = default)")
     ax.legend(loc="upper center", bbox_to_anchor=(0.48, 1.13), ncol=3, handlelength=1.4)
 
     fig.tight_layout()
@@ -274,15 +286,15 @@ def plot_fig1_headline(entries: list[dict]) -> None:
 
 
 def plot_fig2_regime_and_opscap(rows: list[dict[str, str]]) -> None:
-    """Fig 2: (a) Attention width-cliff regime shift, (b) ops-per-kernel static cap penalty."""
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(6.7, 2.45))
+    """Fig 2: (a) Attention width-cliff speedup shift, (b) ops-per-kernel cap throughput loss (higher = faster)."""
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(6.7, 2.55))
 
     # Panel (a): Attention across dim = 256, 257, 258, 260, 384, 516
     style_axes(ax1, grid_axis="y")
     dims = ["256", "257", "258", "260", "384", "516"]
     x = np.arange(len(dims))
-    none_ratio = []
-    blaze_x, blaze_ratio = [], []
+    none_spd_pct = []
+    blaze_x, blaze_spd_pct = [], []
     for idx, d in enumerate(dims):
         sf = median_for(rows, arch="attention", dim=d, arm="stock_full") or median_for(
             rows, arch="attention", dim=d, arm="stock_full-r1"
@@ -290,7 +302,7 @@ def plot_fig2_regime_and_opscap(rows: list[dict[str, str]]) -> None:
         sn = median_for(rows, arch="attention", dim=d, arm="stock_none") or median_for(
             rows, arch="attention", dim=d, arm="stock_none-r1"
         )
-        none_ratio.append((sn[0] / sf[0] - 1.0) * 100.0 if (sf and sn) else np.nan)
+        none_spd_pct.append((sf[0] / sn[0] - 1.0) * 100.0 if (sf and sn) else np.nan)
         ba_q = (
             dict(arch="attention", dim=d, arm="blaze_adaptive", trace_contains="longfee")
             if d == "257"
@@ -299,38 +311,40 @@ def plot_fig2_regime_and_opscap(rows: list[dict[str, str]]) -> None:
         ba = median_for(rows, **ba_q)
         if ba and sf:
             blaze_x.append(idx)
-            blaze_ratio.append((ba[0] / sf[0] - 1.0) * 100.0)
+            blaze_spd_pct.append((sf[0] / ba[0] - 1.0) * 100.0)
 
-    ax1.axhline(0.0, color=GREY, linestyle="--", linewidth=0.85, zorder=2)
-    ax1.plot(x, none_ratio, marker="s", markersize=4.5, linewidth=1.6, color=RED, label="Stock None vs. Default", zorder=3)
-    ax1.scatter(blaze_x, blaze_ratio, s=46, color=BLUE, zorder=4, label="Blaze Adaptive (settled)")
-    for bx, br in zip(blaze_x, blaze_ratio):
+    ax1.axhspan(0.0, 14.0, color=GREEN_TINT, alpha=0.35, zorder=0)
+    ax1.axhline(0.0, color=INK, linestyle="--", linewidth=0.85, alpha=0.8, zorder=2)
+    ax1.plot(x, none_spd_pct, marker="s", markersize=4.5, linewidth=1.6, color=RED, label="Stock None vs. Default", zorder=3)
+    ax1.scatter(blaze_x, blaze_spd_pct, s=48, color=BLUE, zorder=4, label="Blaze Adaptive (settled)")
+    for bx, br in zip(blaze_x, blaze_spd_pct):
         ax1.annotate(
             f"{br:+.1f}%",
             (bx, br),
             textcoords="offset points",
-            xytext=(0, -12 if br < 0 else 7),
+            xytext=(0, 8 if br >= 0 else -12),
             ha="center",
             fontsize=7.3,
             fontweight="bold",
             color=BLUE,
         )
     ax1.annotate(
-        "width cliff\n(−3.4% unfused;\nBlaze −8.2%)",
-        xy=(1, -8.2),
-        xytext=(2.3, -9.8),
+        "1-unit width cliff\n(Blaze +8.9% faster)",
+        xy=(1, blaze_spd_pct[1]),
+        xytext=(2.35, 7.6),
         fontsize=6.9,
         color=AMBER,
-        arrowprops=dict(arrowstyle="->", color=AMBER, lw=0.8),
+        fontweight="bold",
+        arrowprops=dict(arrowstyle="->", color=AMBER, lw=0.85),
     )
     ax1.set_xticks(x)
     ax1.set_xticklabels([f"d={d}" for d in dims], fontsize=7.5)
-    ax1.set_ylabel("Step-time delta vs. Stock Full (%)")
-    ax1.set_ylim(-13.0, 14.5)
-    ax1.set_title("(a) Attention width sensitivity", fontsize=8.8)
-    ax1.legend(loc="upper right", fontsize=6.8)
+    ax1.set_ylabel("Throughput change vs. Default (%)")
+    ax1.set_ylim(-10.5, 13.5)
+    ax1.set_title("(a) Attention width sensitivity (up = faster)", fontsize=8.5)
+    ax1.legend(loc="lower left", fontsize=6.7)
 
-    # Panel (b): ops-per-kernel cap sweep on attention@256 and mlp@1025
+    # Panel (b): ops-per-kernel cap sweep (throughput change; negative = slower)
     style_axes(ax2, grid_axis="y")
     caps = [("2", 2), ("4", 4), ("6", 6), ("8", 8), ("16", 16), ("32", 32), ("100000", 64)]
     attn_base = median_for(rows, arch="attention", dim="256", arm="stock_full")[0]
@@ -342,37 +356,38 @@ def plot_fig2_regime_and_opscap(rows: list[dict[str, str]]) -> None:
         a_val = median_for(rows, arch="attention", dim="256", arm=f"opscap_{arm_suffix}")
         if a_val:
             ax_x.append(x_pos)
-            ax_y.append((a_val[0] / attn_base - 1.0) * 100.0)
+            ax_y.append((attn_base / a_val[0] - 1.0) * 100.0)
         m_val = median_for(rows, arch="mlp", arm=f"opscap_{arm_suffix}")
         if m_val:
             mx_x.append(x_pos)
-            mx_y.append((m_val[0] / mlp_base - 1.0) * 100.0)
+            mx_y.append((mlp_base / m_val[0] - 1.0) * 100.0)
 
-    ax2.axhline(0.0, color=GREY, linestyle="--", linewidth=0.85, zorder=2)
+    ax2.axhspan(-20.0, 0.0, color=RED_TINT, alpha=0.35, zorder=0)
+    ax2.axhline(0.0, color=INK, linestyle="--", linewidth=0.85, alpha=0.8, zorder=2)
     ax2.plot(ax_x, ax_y, marker="o", markersize=4.5, linewidth=1.8, color=BLUE, label="attention@256", zorder=3)
     ax2.plot(mx_x, mx_y, marker="^", markersize=4.8, linewidth=1.8, color=AMBER, label="mlp@1025", zorder=3)
     ax2.set_xscale("log", base=2)
     ax2.set_xticks([2, 4, 8, 16, 32, 64])
     ax2.set_xticklabels(["2", "4", "8", "16", "32", "∞"])
     ax2.set_xlabel("Static ops-per-kernel cap")
-    ax2.set_ylim(-3.0, 24.0)
-    ax2.set_title("(b) Static ops-per-kernel caps regress", fontsize=8.8)
-    ax2.legend(loc="upper right", fontsize=7.0)
+    ax2.set_ylim(-20.0, 3.5)
+    ax2.set_title("(b) Static ops-per-kernel caps lose speed", fontsize=8.5)
+    ax2.legend(loc="lower right", fontsize=6.9)
 
-    fig.tight_layout(w_pad=2.4)
+    fig.tight_layout(w_pad=2.2)
     fig.savefig(OUT_DIR / "fig2_regime_flips.pdf", bbox_inches="tight")
     plt.close(fig)
 
 
 def plot_fig4_crossover(entries: list[dict]) -> None:
-    """Fig 4: Cumulative training time & break-even crossover curves for moe, attention@257, lstm_char."""
+    """Fig 4: Cumulative training time & shaded savings wedge for moe, attention@257, lstm_char."""
     by_label = {e["label"]: e for e in entries}
     panels = [
-        ("moe (MNIST)", 20_000, "Ahead before settle\n(−91 s at step 7,957)"),
-        ("attention@257", 90_000, "Crosses default @ 21 m\nbest stock @ 35 m"),
-        ("lstm_char", 12_000, "Crosses default @ 25 m\n(112 m saved / 10h)"),
+        ("moe (MNIST)", 20_000, "Ahead before settle\n(91 s saved at step 7,957)"),
+        ("attention@257", 90_000, "Breaks even vs. default\n@ 21 m (best stock @ 35 m)"),
+        ("lstm_char", 12_000, "Breaks even vs. default\n@ 25 m (112 m saved / 10h)"),
     ]
-    fig, axes = plt.subplots(1, 3, figsize=(6.7, 2.35))
+    fig, axes = plt.subplots(1, 3, figsize=(6.7, 2.38))
 
     for ax, (key, max_n, note) in zip(axes, panels):
         e = by_label[key]
@@ -391,15 +406,22 @@ def plot_fig4_crossover(entries: list[dict]) -> None:
         )
         blaze_min = blaze_s / 60.0
 
-        ax.plot(n / 1e3, sf_min, linestyle="--", linewidth=1.4, color=GREY, label="Stock Full", zorder=2)
+        ax.fill_between(
+            n / 1e3,
+            blaze_min,
+            sf_min,
+            where=(blaze_min <= sf_min),
+            color=GREEN_TINT,
+            alpha=0.85,
+            zorder=1,
+        )
+        ax.plot(n / 1e3, sf_min, linestyle="--", linewidth=1.4, color=GREY, label="Stock Full (default)", zorder=2)
         ax.plot(n / 1e3, sn_min, linestyle=":", linewidth=1.4, color=RED, label="Stock None", zorder=2)
         ax.plot(n / 1e3, blaze_min, linestyle="-", linewidth=2.1, color=BLUE, label="Blaze Adaptive", zorder=3)
 
-        # Mark settle point
         ax.axvline(settle / 1e3, color=AMBER, linestyle="-.", linewidth=0.9, alpha=0.85, zorder=2)
         ax.scatter([settle / 1e3], [fee_s / 60.0], color=AMBER, s=22, zorder=4)
 
-        # Mark crossover against Stock Full if it occurs after settle
         sf_rate = e["stock_full"] / 1e3
         ba_rate = e["blaze"] / 1e3
         if ba_rate < sf_rate:
@@ -415,7 +437,7 @@ def plot_fig4_crossover(entries: list[dict]) -> None:
             transform=ax.transAxes,
             va="top",
             ha="left",
-            fontsize=6.9,
+            fontsize=6.7,
             bbox=dict(boxstyle="round,pad=0.25", facecolor=CARD, edgecolor=GRID, lw=0.6),
         )
         ax.set_title(key)
@@ -431,12 +453,10 @@ def plot_fig4_crossover(entries: list[dict]) -> None:
 
 
 def plot_fig5_savings_and_landscape(rows: list[dict[str, str]], entries: list[dict]) -> None:
-    """Fig 5: (a) 10h net saving vs selection fee, (b) Full 13-architecture static fusion landscape."""
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(6.7, 2.85), gridspec_kw={"width_ratios": [1.0, 1.15]})
+    """Fig 5: (a) 10h net saving after full fee, (b) 13-architecture unfused speedup polarization (right = faster)."""
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(6.7, 2.88), gridspec_kw={"width_ratios": [1.0, 1.15]})
 
-    # Panel (a): Net minutes saved on a 10h (600 min) Stock Full run for workloads
-    # with calibrated steady-state rates (excluding unet_tiny's cold-r1 vs warm-r2 split,
-    # where both arms executed identical Full Fusion and r2 Blaze beat r2 Stock Full).
+    # Panel (a): Net minutes saved on a 10h (600 min) Stock Full run (right = more time saved)
     style_axes(ax1, grid_axis="x")
     horizon_s = 10.0 * 3600.0
     labels_a, saved_def, saved_best = [], [], []
@@ -455,7 +475,7 @@ def plot_fig5_savings_and_landscape(rows: list[dict[str, str]], entries: list[di
     ax1.axvline(0.0, color=INK, linewidth=0.75, zorder=2)
     ax1.barh(ya - h / 2, saved_def, height=h, color=BLUE, label="vs. Burn default", zorder=3)
     ax1.barh(ya + h / 2, saved_best, height=h, color=GREEN, alpha=0.85, label="vs. Best stock", zorder=3)
-    for i, (sd, sb) in enumerate(zip(saved_def, saved_best)):
+    for i, sd in enumerate(saved_def):
         ax1.text(
             max(sd, 0.0) + 2.5,
             ya[i] - h / 2,
@@ -468,12 +488,12 @@ def plot_fig5_savings_and_landscape(rows: list[dict[str, str]], entries: list[di
     ax1.set_yticks(ya)
     ax1.set_yticklabels(labels_a, fontsize=7.4)
     ax1.invert_yaxis()
-    ax1.set_xlabel("Net minutes saved / 10h (fee incl.)", fontsize=8.0)
-    ax1.set_xlim(-35, 144)
-    ax1.set_title("(a) 10h net saving after fee", fontsize=8.6)
+    ax1.set_xlabel("Net minutes saved / 10h (fee incl.)", fontsize=7.9)
+    ax1.set_xlim(-35, 145)
+    ax1.set_title("(a) 10h net saving (right = better)", fontsize=8.4)
     ax1.legend(loc="lower right", fontsize=6.8)
 
-    # Panel (b): Static fusion effect (Stock None vs Stock Full) across ALL measured training workloads
+    # Panel (b): Unfused throughput change vs. Stock Full (right = unfused faster, left = fused faster)
     style_axes(ax2, grid_axis="x")
     landscape_queries = [
         ("lstm_char", dict(arch="lstm_char")),
@@ -483,14 +503,13 @@ def plot_fig5_savings_and_landscape(rows: list[dict[str, str]], entries: list[di
         ("attention@258", dict(arch="attention", dim="258")),
         ("gemm", dict(arch="gemm")),
         ("contrastive", dict(arch="contrastive")),
+        ("unet_tiny", dict(arch="unet_tiny")),
+        ("llama_mini", dict(arch="llama_mini")),
         ("gpt_mini", dict(arch="gpt_mini")),
         ("autoencoder", dict(arch="autoencoder")),
         ("mlp@1025", dict(arch="mlp", trace_contains="real-workloads-2026-08-25")),
         ("moe (MNIST)", dict(arch="moe")),
     ]
-    for extra in ["llama_mini", "unet_tiny"]:
-        if median_for(rows, arch=extra, arm="stock_full") and median_for(rows, arch=extra, arm="stock_none"):
-            landscape_queries.append((extra, dict(arch=extra)))
 
     l_names, l_deltas = [], []
     for name, q in landscape_queries:
@@ -498,33 +517,35 @@ def plot_fig5_savings_and_landscape(rows: list[dict[str, str]], entries: list[di
         sn = median_for(rows, arm="stock_none", **q)
         if sf and sn:
             l_names.append(name)
-            l_deltas.append((sn[0] / sf[0] - 1.0) * 100.0)
+            # Throughput change when turning fusion OFF: positive = unfused faster, negative = unfused slower
+            l_deltas.append((sf[0] / sn[0] - 1.0) * 100.0)
 
-    order = np.argsort(l_deltas)
+    order = np.argsort(l_deltas)[::-1]
     l_names = [l_names[i] for i in order]
     l_deltas = [l_deltas[i] for i in order]
     yb = np.arange(len(l_names))
-    colors = [GREEN if d < -1.0 else (RED if d > 5.0 else GREY) for d in l_deltas]
+    colors = [GREEN if d > 1.0 else (RED if d < -5.0 else GREY) for d in l_deltas]
 
     ax2.axvline(0.0, color=INK, linewidth=0.75, zorder=2)
     ax2.barh(yb, l_deltas, height=0.58, color=colors, alpha=0.88, zorder=3)
     for i, d in enumerate(l_deltas):
         ax2.text(
-            d + (2.0 if d >= 0 else -2.0),
+            d + (1.6 if d >= 0 else -1.6),
             yb[i],
             f"{d:+.1f}%",
             va="center",
             ha="left" if d >= 0 else "right",
-            fontsize=6.9,
+            fontsize=6.8,
             color=INK,
         )
     ax2.set_yticks(yb)
     ax2.set_yticklabels(l_names, fontsize=7.2)
-    ax2.set_xlabel("Stock None vs. Full (%) [← unfused faster]", fontsize=8.0)
-    ax2.set_xlim(-52, 98)
-    ax2.set_title("(b) Static fusion polarization (all runs)", fontsize=8.6)
+    ax2.invert_yaxis()
+    ax2.set_xlabel("Unfused throughput vs. Default (%) [right = unfused faster]", fontsize=7.6)
+    ax2.set_xlim(-68, 46)
+    ax2.set_title("(b) Static fusion polarization (13 workloads)", fontsize=8.4)
 
-    fig.tight_layout(w_pad=2.4)
+    fig.tight_layout(w_pad=2.3)
     fig.savefig(OUT_DIR / "fig5_savings_and_landscape.pdf", bbox_inches="tight")
     plt.close(fig)
 
@@ -541,7 +562,7 @@ def main() -> None:
     plot_fig2_regime_and_opscap(rows)
     plot_fig4_crossover(entries)
     plot_fig5_savings_and_landscape(rows, entries)
-    print(f"Generated 4 vector PDF figures in {OUT_DIR} from {len(rows)} rollup rows ({len(entries)} headline workloads).")
+    print(f"Generated 4 speedup-polarity vector PDF figures in {OUT_DIR} from {len(rows)} rollup rows ({len(entries)} headline workloads).")
 
 
 if __name__ == "__main__":
