@@ -6,6 +6,7 @@
 
 use crate::define_planner_state::{
     AdaptivePlanner, EquivalenceState, PlannerStatus, VerificationOutcome, equivalence_rtol,
+    restore_stock_plan_control,
 };
 use crate::install_burn_plan_hook::with_planner;
 use blaze_core::{EquivalenceVerdict, OutputFingerprint};
@@ -73,6 +74,8 @@ impl AdaptivePlanner {
         };
         self.finish_verification();
         if matches!(outcome, VerificationOutcome::Accepted { .. }) {
+            // Only persist non-baseline winners after the numerical gate accepts them.
+            self.persist_settled_plan(true);
             self.emit_settled_board(true);
         }
         outcome
@@ -92,9 +95,7 @@ impl AdaptivePlanner {
 }
 
 fn apply_reference_plan() {
-    control::set_veto_mask(0);
-    control::set_fusion_disabled(false);
-    control::bump_plan_generation();
+    restore_stock_plan_control();
 }
 
 /// Restores the planner to a clean fallback if a caller-supplied probe panics.
@@ -126,15 +127,17 @@ pub fn verify_settled_choice(probe: &mut dyn FnMut() -> OutputFingerprint) -> Ve
 
     let mut episode = VerificationEpisode { armed: true };
 
-    let _ = control::take_execution_tally();
+    let _ = control::take_execution_breakdown();
     let under_winner = probe();
-    let dispatches_under_winner = control::take_execution_tally();
+    let winner_breakdown = control::take_execution_breakdown();
+    let dispatches_under_winner = winner_breakdown.0.saturating_add(winner_breakdown.1);
 
     apply_reference_plan();
     let under_reference = probe();
-    let dispatches_under_reference = control::take_execution_tally();
+    let reference_breakdown = control::take_execution_breakdown();
+    let dispatches_under_reference = reference_breakdown.0.saturating_add(reference_breakdown.1);
 
-    let plans_observed_distinct = dispatches_under_winner != dispatches_under_reference;
+    let plans_observed_distinct = winner_breakdown != reference_breakdown;
     let verdict = under_winner.compare_to(&under_reference, equivalence_rtol());
 
     episode.armed = false;

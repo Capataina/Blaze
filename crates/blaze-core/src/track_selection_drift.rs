@@ -83,7 +83,7 @@ impl DriftTracker {
             DriftAction::Continue
         } else {
             self.flips += 1;
-            self.next_check_at = self.next_check_at.max(1) / 2;
+            self.next_check_at = (self.next_check_at / 2).max(1);
             DriftAction::Reselect
         }
     }
@@ -94,6 +94,10 @@ impl DriftTracker {
 
     pub fn clean_checks(&self) -> u32 {
         self.clean_checks
+    }
+
+    pub fn next_check_at(&self) -> u64 {
+        self.next_check_at
     }
 
     /// A one-line summary for the report. Says plainly when drift has never

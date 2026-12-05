@@ -33,14 +33,22 @@ impl WorkloadRunner for BurnWorkloadRunner {
         match &candidate.control {
             PlanControl::VetoMerges(cuts) => {
                 burn_fusion::blaze_plan_control::set_fusion_disabled(false);
-                let mask = cuts
-                    .iter()
-                    .filter(|b| **b < 64)
-                    .fold(0u64, |acc, b| acc | (1u64 << b));
-                burn_fusion::blaze_plan_control::set_veto_mask(mask);
+                if cuts.is_empty() {
+                    burn_fusion::blaze_plan_control::set_veto_mask(0);
+                    burn_fusion::blaze_plan_control::set_veto_boundaries(None);
+                } else if cuts.iter().all(|b| *b < 64) {
+                    let mask = cuts.iter().fold(0u64, |acc, b| acc | (1u64 << b));
+                    burn_fusion::blaze_plan_control::set_veto_mask(mask);
+                    burn_fusion::blaze_plan_control::set_veto_boundaries(None);
+                } else {
+                    burn_fusion::blaze_plan_control::set_veto_mask(0);
+                    let list = cuts.iter().map(|&b| u64::from(b)).collect();
+                    burn_fusion::blaze_plan_control::set_veto_boundaries(Some(list));
+                }
             }
             PlanControl::DisableFusion => {
                 burn_fusion::blaze_plan_control::set_veto_mask(0);
+                burn_fusion::blaze_plan_control::set_veto_boundaries(None);
                 burn_fusion::blaze_plan_control::set_fusion_disabled(true);
             }
         }
@@ -72,6 +80,7 @@ impl WorkloadRunner for BurnWorkloadRunner {
 
     fn discover_cut_points(&mut self) -> Vec<u32> {
         burn_fusion::blaze_plan_control::set_veto_mask(0);
+        burn_fusion::blaze_plan_control::set_veto_boundaries(None);
         burn_fusion::blaze_plan_control::set_fusion_disabled(false);
         let mut merges = self.record_merges();
         merges.sort_unstable();

@@ -4,7 +4,8 @@ use super::{StepMetrics, TrainableWorkload, sync_training_device};
 use crate::training::load_training_datasets::{DeterministicSampler, ImageCorpus};
 use crate::training::models::{
     MNIST_PIXELS, MnistAutoencoder, MnistContrastiveClassifier, MnistConvolutionalClassifier,
-    MnistGemmTowerClassifier, MnistMoeClassifier, MnistResidualClassifier, ResnetMiniClassifier,
+    MnistGemmTowerClassifier, MnistMoeClassifier, MnistResidualClassifier, MnistUnetReconstructor,
+    ResnetMiniClassifier,
 };
 use burn::module::AutodiffModule;
 use burn::nn::loss::{CrossEntropyLoss, MseLoss, Reduction};
@@ -145,8 +146,25 @@ impl<M: MnistLogits> TrainableWorkload for MnistWorkload<M> {
 /// the forward or the backward graph. That is the whole reason it is in the
 /// repertoire, and it is why it gets its own workload rather than another
 /// `MnistLogits` implementation.
-pub(crate) struct AutoencoderWorkload {
-    pub(crate) model: Option<MnistAutoencoder>,
+/// Shared forward surface for MSE reconstruction models (`autoencoder` and `unet_tiny`).
+pub trait MnistReconstruction: AutodiffModule {
+    fn reconstruct(&self, pixels: Tensor<2>) -> Tensor<2>;
+}
+
+impl MnistReconstruction for MnistAutoencoder {
+    fn reconstruct(&self, pixels: Tensor<2>) -> Tensor<2> {
+        self.forward(pixels)
+    }
+}
+
+impl MnistReconstruction for MnistUnetReconstructor {
+    fn reconstruct(&self, pixels: Tensor<2>) -> Tensor<2> {
+        self.forward(pixels)
+    }
+}
+
+pub(crate) struct AutoencoderWorkload<M: MnistReconstruction> {
+    pub(crate) model: Option<M>,
     pub(crate) optimiser: burn::optim::ModuleOptimizer,
     pub(crate) corpus: ImageCorpus,
     pub(crate) sampler: DeterministicSampler,
@@ -157,7 +175,7 @@ pub(crate) struct AutoencoderWorkload {
     pub(crate) shape: Vec<(String, String)>,
 }
 
-impl TrainableWorkload for AutoencoderWorkload {
+impl<M: MnistReconstruction> TrainableWorkload for AutoencoderWorkload<M> {
     fn train_step(&mut self, learning_rate: f64, readback: bool) -> Option<StepMetrics> {
         let indices = self.sampler.indices(self.batch, self.corpus.count);
         let (pixels, _labels) = self.corpus.gather(&indices);
@@ -167,7 +185,7 @@ impl TrainableWorkload for AutoencoderWorkload {
         );
 
         let model = self.model.take().expect("model is only absent mid-step");
-        let reconstruction = model.forward(inputs.clone());
+        let reconstruction = model.reconstruct(inputs.clone());
         // `Reduction::Mean`, never `BatchMean` — MSE panics on that variant at
         // runtime rather than rejecting it at compile time.
         let loss = MseLoss::new().forward(reconstruction, inputs, Reduction::Mean);
@@ -195,7 +213,7 @@ impl TrainableWorkload for AutoencoderWorkload {
             .as_ref()
             .expect("model is only absent mid-step")
             .valid();
-        let out = frozen.forward(self.probe_pixels.clone());
+        let out = frozen.reconstruct(self.probe_pixels.clone());
         (out.into_data().iter::<f32>().collect(), MNIST_PIXELS)
     }
 

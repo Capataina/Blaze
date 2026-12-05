@@ -22,8 +22,8 @@ target/
 # would put a dataset in a repository whose whole argument is about kernels.
 /data/
 
-# Autotune caches — machine-specific, and stale ones silently poison a benchmark.
-# Never let one travel between machines or into version control.
+# Autotune & runtime plan caches — machine-specific, never commit.
+.blaze/
 .cubecl/
 *.autotune
 

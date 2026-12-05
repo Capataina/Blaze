@@ -18,3 +18,5 @@ workspace = true
 blaze-core = { path = "../blaze-core" }
 burn-fusion = { path = "../../vendor/burn-blaze/crates/burn-fusion" }
 burn-std = { path = "../../vendor/burn-blaze/crates/burn-std" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

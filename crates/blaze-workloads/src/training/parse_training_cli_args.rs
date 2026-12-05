@@ -14,7 +14,7 @@ pub const DEFAULT_WINDOW_SECONDS: f64 = 60.0;
 /// Default deterministic batch-sampler seed shared by both arms.
 pub const DEFAULT_SEED: u64 = 0x000B_1A2E_5EED;
 
-/// The ten trainable real-world architectures.
+/// The twelve trainable real-world architectures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrainingArchitecture {
     Cnn,
@@ -27,6 +27,8 @@ pub enum TrainingArchitecture {
     ResnetMini,
     LstmChar,
     Autoencoder,
+    LlamaMini,
+    UnetTiny,
 }
 
 impl TrainingArchitecture {
@@ -42,6 +44,8 @@ impl TrainingArchitecture {
             "resnet" | "resnet_mini" | "resnet-mini" => Some(Self::ResnetMini),
             "lstm" | "lstm_char" | "lstm-char" | "rnn" => Some(Self::LstmChar),
             "autoencoder" | "ae" | "autoenc" => Some(Self::Autoencoder),
+            "llama" | "llama_mini" | "llama-mini" => Some(Self::LlamaMini),
+            "unet" | "unet_tiny" | "unet-tiny" => Some(Self::UnetTiny),
             _ => None,
         }
     }
@@ -58,10 +62,12 @@ impl TrainingArchitecture {
             Self::ResnetMini => "resnet_mini",
             Self::LstmChar => "lstm_char",
             Self::Autoencoder => "autoencoder",
+            Self::LlamaMini => "llama_mini",
+            Self::UnetTiny => "unet_tiny",
         }
     }
 
-    pub fn all() -> [Self; 10] {
+    pub fn all() -> [Self; 12] {
         [
             Self::Cnn,
             Self::Mlp,
@@ -73,23 +79,28 @@ impl TrainingArchitecture {
             Self::ResnetMini,
             Self::LstmChar,
             Self::Autoencoder,
+            Self::LlamaMini,
+            Self::UnetTiny,
         ]
     }
 
     pub fn is_reconstruction(self) -> bool {
-        matches!(self, Self::Autoencoder)
+        matches!(self, Self::Autoencoder | Self::UnetTiny)
     }
 
     pub fn dataset(self) -> &'static str {
         match self {
-            Self::Attention | Self::GptMini | Self::LstmChar => "tiny-shakespeare",
+            Self::Attention | Self::GptMini | Self::LstmChar | Self::LlamaMini => {
+                "tiny-shakespeare"
+            }
             Self::Cnn
             | Self::Mlp
             | Self::Contrastive
             | Self::Gemm
             | Self::Moe
             | Self::ResnetMini
-            | Self::Autoencoder => "mnist",
+            | Self::Autoencoder
+            | Self::UnetTiny => "mnist",
         }
     }
 }
@@ -338,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_all_ten_architectures_and_aliases() {
+    fn parses_all_twelve_architectures_and_aliases() {
         for arch in TrainingArchitecture::all() {
             let parsed = parse_cli(&[arch.name(), "--smoke"]).unwrap();
             assert_eq!(parsed.architecture, arch);
@@ -347,6 +358,14 @@ mod tests {
         assert_eq!(
             parse_cli(&["gpt-mini", "--smoke"]).unwrap().architecture,
             TrainingArchitecture::GptMini
+        );
+        assert_eq!(
+            parse_cli(&["llama-mini", "--smoke"]).unwrap().architecture,
+            TrainingArchitecture::LlamaMini
+        );
+        assert_eq!(
+            parse_cli(&["unet-tiny", "--smoke"]).unwrap().architecture,
+            TrainingArchitecture::UnetTiny
         );
         assert_eq!(
             parse_cli(&["lstm", "--smoke"]).unwrap().architecture,

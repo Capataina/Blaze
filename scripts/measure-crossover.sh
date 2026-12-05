@@ -48,7 +48,7 @@ trap 'exit 143' TERM
 
 plain_cfg   () { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n' > burn.toml; }
 unfused_cfg () { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion.beam_search]\nmax_explorations = 0\n' > burn.toml; }
-adaptive_cfg() { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion]\nplanner = "adaptive"\ntrace = "off"\n' > burn.toml; }
+adaptive_cfg() { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion]\nplanner = "adaptive"\ntrace = "off"\ncache = "off"\n' > burn.toml; }
 
 echo "crossover — arch=$ARCH  N in {$SHORT, $LONG}  repeats=$REPEATS"
 for n in "$SHORT" "$LONG"; do

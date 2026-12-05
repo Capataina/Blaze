@@ -2,8 +2,9 @@
 
 use crate::format_bench_terminal_output as ui;
 use crate::run_workload_through_burn::PASSES_PER_ITERATION;
-use blaze_burn::VerificationOutcome;
+use blaze_burn::{RuntimeContractBinding, VerificationOutcome};
 use blaze_core::OutputFingerprint;
+use blaze_core::guard::{DeviceIdentity, WorkloadShape};
 use blaze_workloads::burn::prelude::Device;
 use blaze_workloads::forward::{Architecture, WorkloadConfig, build_forward_workload};
 use std::time::Instant;
@@ -12,6 +13,24 @@ pub fn run(architecture: Architecture, config: &WorkloadConfig, steps: usize, de
     ui::section("Adaptive runtime — the planner on a loop it does not control");
 
     let engaged = blaze_burn::engage_if_configured();
+    if engaged {
+        let binding = RuntimeContractBinding {
+            workload_key: format!("forward:{}", architecture.name()),
+            shape: WorkloadShape {
+                dims: vec![config.width, config.batch, config.depth],
+                dtype: "f32".into(),
+            },
+            device: DeviceIdentity {
+                backend: if cfg!(feature = "metal") {
+                    "metal".into()
+                } else {
+                    "cpu".into()
+                },
+                device: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+            },
+        };
+        let _ = blaze_burn::bind_runtime_contract(binding);
+    }
     ui::kv(
         "planner",
         if engaged {

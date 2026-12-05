@@ -472,6 +472,8 @@ dependencies = [
  "blaze-core",
  "burn-fusion",
  "burn-std",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

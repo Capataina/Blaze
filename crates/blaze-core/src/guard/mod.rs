@@ -18,5 +18,5 @@
 pub mod check_contract_holds;
 pub mod define_validity_contract;
 
-pub use check_contract_holds::{ContractCheck, check};
+pub use check_contract_holds::{BreakReason, ContractCheck, check};
 pub use define_validity_contract::{DeviceIdentity, ValidityContract, WorkloadShape};

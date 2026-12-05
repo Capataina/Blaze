@@ -201,6 +201,86 @@ impl TerminalTraceRenderer {
         }
     }
 
+    pub fn emit_cache_hit(
+        &mut self,
+        workload_key: &str,
+        plan_label: &str,
+        winner_ms: f64,
+        baseline_ms: f64,
+    ) {
+        let delta = if baseline_ms > 0.0 && winner_ms > 0.0 {
+            format!(
+                " ({:+.1}% vs stock)",
+                (winner_ms - baseline_ms) / baseline_ms * 100.0
+            )
+        } else {
+            String::new()
+        };
+        match self.channel {
+            OutputChannel::Silent => {}
+            OutputChannel::InteractiveAnsi => {
+                self.live_block_lines = 0;
+                write_stderr(&format!(
+                    "{BOLD}{GREEN}BLAZE{RESET}  cached plan reused [{workload_key}] · {plan_label}{delta} · 0 selection steps\n"
+                ));
+            }
+            OutputChannel::PlainLines => {
+                write_stderr(&format!(
+                    "[blaze] cache hit [{workload_key}]: {plan_label}{delta} (0 selection steps)\n"
+                ));
+            }
+        }
+    }
+
+    pub fn emit_cache_invalidated(&mut self, reason: &str) {
+        match self.channel {
+            OutputChannel::Silent => {}
+            OutputChannel::InteractiveAnsi => {
+                self.live_block_lines = 0;
+                write_stderr(&format!(
+                    "{YELLOW}BLAZE{RESET}  cached plan invalidated · {reason} · re-selecting\n"
+                ));
+            }
+            OutputChannel::PlainLines => {
+                write_stderr(&format!(
+                    "[blaze] cache invalidated: {reason} -> re-selecting\n"
+                ));
+            }
+        }
+    }
+
+    pub fn emit_drift_recheck(&mut self) {
+        match self.channel {
+            OutputChannel::Silent => {}
+            OutputChannel::InteractiveAnsi => {
+                self.live_block_lines = 0;
+                write_stderr(&format!(
+                    "{YELLOW}BLAZE{RESET}  drift horizon reached · checking winner vs runner-up\n"
+                ));
+            }
+            OutputChannel::PlainLines => {
+                write_stderr("[blaze] drift: checking winner vs runner-up\n");
+            }
+        }
+    }
+
+    pub fn emit_drift_held(&mut self, next_horizon: u64) {
+        match self.channel {
+            OutputChannel::Silent => {}
+            OutputChannel::InteractiveAnsi => {
+                self.live_block_lines = 0;
+                write_stderr(&format!(
+                    "{GREEN}BLAZE{RESET}  winner ordering held · next drift check in {next_horizon} steps\n"
+                ));
+            }
+            OutputChannel::PlainLines => {
+                write_stderr(&format!(
+                    "[blaze] drift: ordering held -> next check in {next_horizon} steps\n"
+                ));
+            }
+        }
+    }
+
     pub fn emit_drift_reopen(&mut self) {
         match self.channel {
             OutputChannel::Silent => {}
@@ -409,7 +489,12 @@ pub fn render_board(snapshot: &BoardSnapshot, color: bool) -> String {
         let is_winner = snapshot.settled && snapshot.winner_index == Some(row.index);
         let glyph = if is_winner {
             "★"
-        } else if row.dropped == Some(DropReason::PilotCull) {
+        } else if matches!(
+            row.dropped,
+            Some(
+                DropReason::PilotCull | DropReason::DuplicatePlan | DropReason::DegradingTrajectory
+            )
+        ) {
             "✕"
         } else if !snapshot.settled && row.is_active {
             "▸"
@@ -436,12 +521,16 @@ pub fn render_board(snapshot: &BoardSnapshot, color: bool) -> String {
             } else {
                 match row.dropped {
                     Some(DropReason::PilotCull) => "dropped in pilot".into(),
+                    Some(DropReason::DuplicatePlan) => "duplicate plan".into(),
+                    Some(DropReason::DegradingTrajectory) => "degrading".into(),
                     Some(DropReason::FinalistEliminated) | None => "tested".into(),
                 }
             }
         } else {
             match row.dropped {
                 Some(DropReason::PilotCull) => "━━━  dropped".into(),
+                Some(DropReason::DuplicatePlan) => "≡  duplicate".into(),
+                Some(DropReason::DegradingTrajectory) => "↘  degrading".into(),
                 Some(DropReason::FinalistEliminated) => "tested · out".into(),
                 None => render_progress_bar(row.completed_steps, row.total_steps),
             }
@@ -540,8 +629,17 @@ fn select_visible_rows(snapshot: &BoardSnapshot) -> (Vec<&CandidateRowSnapshot>,
             b_win
                 .cmp(&a_win)
                 .then_with(|| {
-                    (a.dropped == Some(DropReason::PilotCull))
-                        .cmp(&(b.dropped == Some(DropReason::PilotCull)))
+                    let is_cull = |d: Option<DropReason>| {
+                        matches!(
+                            d,
+                            Some(
+                                DropReason::PilotCull
+                                    | DropReason::DuplicatePlan
+                                    | DropReason::DegradingTrajectory
+                            )
+                        )
+                    };
+                    is_cull(a.dropped).cmp(&is_cull(b.dropped))
                 })
                 .then_with(|| {
                     let am = a.mean_ms.unwrap_or(f64::INFINITY);

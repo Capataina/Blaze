@@ -3,7 +3,7 @@
 use super::{StepMetrics, TrainableWorkload, sync_training_device};
 use crate::training::load_training_datasets::{DeterministicSampler, TextCorpus};
 use crate::training::models::{
-    CharacterLanguageModel, GptMiniLanguageModel, LstmCharLanguageModel,
+    CharacterLanguageModel, GptMiniLanguageModel, LlamaMiniLanguageModel, LstmCharLanguageModel,
 };
 use burn::module::AutodiffModule;
 use burn::nn::loss::CrossEntropyLoss;
@@ -134,6 +134,14 @@ impl CharLogits for LstmCharLanguageModel {
         // A recurrence carries order in its state and cannot look ahead, so it
         // needs neither a positional embedding nor a causal mask. That absence
         // is the architecture, not an omission.
+        self.forward(tokens)
+    }
+}
+
+impl CharLogits for LlamaMiniLanguageModel {
+    fn logits(&self, tokens: Tensor<2, Int>, _aux: &CharacterModelInputs) -> Tensor<3> {
+        // RoPE tables and causal bias derive dynamically from the incoming
+        // token sequence length, so no fixed position table is required.
         self.forward(tokens)
     }
 }

@@ -10,11 +10,13 @@ pub mod define_elementwise_chain;
 pub mod define_gemm_epilogue_stack;
 pub mod define_group_norm_tower;
 pub mod define_layernorm_seam_stack;
+pub mod define_llama_decoder_block;
 pub mod define_moe_gate_block;
 pub mod define_qk_rmsnorm_block;
 pub mod define_residual_mlp_stack;
 pub mod define_shared_trunk_block;
 pub mod define_squeeze_excitation_block;
+pub mod define_unet_skip_block;
 
 pub use build_forward_workloads::{
     ForwardWorkload, WorkloadConfig, build as build_forward_workload,
@@ -28,11 +30,13 @@ pub use define_elementwise_chain::ElementwiseChainShape;
 pub use define_gemm_epilogue_stack::GemmEpilogueShape;
 pub use define_group_norm_tower::GroupNormTowerShape;
 pub use define_layernorm_seam_stack::LayerNormSeamShape;
+pub use define_llama_decoder_block::LlamaDecoderShape;
 pub use define_moe_gate_block::MoeGateShape;
 pub use define_qk_rmsnorm_block::QkRmsNormBlockShape;
 pub use define_residual_mlp_stack::ResidualStackShape;
 pub use define_shared_trunk_block::SharedTrunkShape;
 pub use define_squeeze_excitation_block::SqueezeExcitationShape;
+pub use define_unet_skip_block::UnetSkipShape;
 
 /// Closed registry of forward-only fusion topologies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +55,8 @@ pub enum Architecture {
     MoeGate,
     AlignedNormGelu,
     SharedTrunk,
+    LlamaMini,
+    UnetTiny,
 }
 
 impl Architecture {
@@ -70,11 +76,13 @@ impl Architecture {
             "moe" | "moe_gate" => Some(Self::MoeGate),
             "lngelu" | "aligned_norm_gelu" => Some(Self::AlignedNormGelu),
             "trunk" | "shared_trunk" => Some(Self::SharedTrunk),
+            "llama" | "llama_mini" | "llama-mini" => Some(Self::LlamaMini),
+            "unet" | "unet_tiny" | "unet-tiny" => Some(Self::UnetTiny),
             _ => None,
         }
     }
 
-    pub fn all() -> [Self; 14] {
+    pub fn all() -> [Self; 16] {
         [
             Self::ResidualStack,
             Self::ElementwiseChain,
@@ -90,6 +98,8 @@ impl Architecture {
             Self::MoeGate,
             Self::AlignedNormGelu,
             Self::SharedTrunk,
+            Self::LlamaMini,
+            Self::UnetTiny,
         ]
     }
 
@@ -109,6 +119,8 @@ impl Architecture {
             Self::MoeGate => "moe",
             Self::AlignedNormGelu => "lngelu",
             Self::SharedTrunk => "trunk",
+            Self::LlamaMini => "llama_mini",
+            Self::UnetTiny => "unet_tiny",
         }
     }
 
@@ -128,6 +140,8 @@ impl Architecture {
             Self::MoeGate => "gating softmax feeding a fan-out of experts",
             Self::AlignedNormGelu => "aligned width, norm then GELU, no residual",
             Self::SharedTrunk => "one reduction fanning out to UNGATED sibling heads",
+            Self::LlamaMini => "RMSNorm + RoPE + GQA + SwiGLU modern LLM decoder",
+            Self::UnetTiny => "encoder-decoder with long-range skip concatenations",
         }
     }
 }
