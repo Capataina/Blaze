@@ -85,8 +85,8 @@ fn render_candidate_table(w: &mut String, report: &SelectionReport) {
     // own labels overrun makes the table unreadable exactly where it matters.
     let _ = writeln!(
         w,
-        "  {:<14}{:<26}{:>11}{:>8}{:>10}   {}",
-        "plan", "clusters", "median", "band", "vs base", "notes"
+        "  {:<14}{:<26}{:>11}{:>8}{:>10}   notes",
+        "plan", "clusters", "median", "band", "vs base"
     );
     let _ = writeln!(w, "  {}", "-".repeat(100));
 
@@ -220,11 +220,7 @@ fn render_verdict(w: &mut String, report: &SelectionReport) {
     );
     match report.break_even() {
         Some(be) => {
-            let _ = writeln!(
-                w,
-                "  WORTH IT   if you train for longer than {}",
-                human(be)
-            );
+            let _ = writeln!(w, "  WORTH IT   if you train for longer than {}", human(be));
         }
         None => {
             let _ = writeln!(w, "  WORTH IT   never — the winner is not actually faster");
@@ -248,8 +244,7 @@ fn render_projections(w: &mut String, report: &SelectionReport) {
     for (label, secs) in PROJECTIONS {
         let before = Duration::from_secs(secs);
         // The selection cost is paid once, so it is added rather than scaled.
-        let after = Duration::from_secs_f64(secs as f64 * ratio)
-            + report.selection_cost;
+        let after = Duration::from_secs_f64(secs as f64 * ratio) + report.selection_cost;
         let saved = before.as_secs_f64() - after.as_secs_f64();
         if saved <= 0.0 {
             let _ = writeln!(

@@ -227,6 +227,20 @@ pub fn select_best_plan<R: WorkloadRunner>(
     report
 }
 
+/// How long training must run for selection to have paid for itself.
+///
+/// Returns `None` when the winner is not faster than the baseline, because
+/// there is then no saving to amortise and any number would be a fiction.
+pub fn break_even(selection_cost: Duration, baseline_ms: f64, winner_ms: f64) -> Option<Duration> {
+    let saving_fraction = (baseline_ms - winner_ms) / baseline_ms;
+    if saving_fraction <= 0.0 {
+        return None;
+    }
+    Some(Duration::from_secs_f64(
+        selection_cost.as_secs_f64() / saving_fraction,
+    ))
+}
+
 #[cfg(test)]
 mod budget_tests {
     use super::*;
@@ -244,9 +258,6 @@ mod budget_tests {
 
     #[test]
     fn the_floor_protects_an_extremely_expensive_workload() {
-        // One iteration taking ten seconds must still yield enough samples for
-        // a median and a percentile band to mean anything, even though the
-        // target duration alone would ask for one.
         let b = SelectionBudget::default();
         let (warmup, samples) = b.iterations_for(Duration::from_secs(10));
         assert_eq!(warmup, b.min_warmup);
@@ -259,25 +270,4 @@ mod budget_tests {
         let (_, samples) = b.iterations_for(Duration::from_nanos(1));
         assert_eq!(samples, b.max_samples);
     }
-}
-
-/// How long training must run for selection to have paid for itself.
-///
-/// Returns `None` when the winner is not faster than the baseline, because
-/// there is then no saving to amortise and any number would be a fiction.
-///
-/// The naive form of this — selection cost divided by the per-run saving —
-/// overstates the cost during training, where the selection iterations are
-/// themselves real training steps doing real work. The true cost there is only
-/// the penalty of running some steps under a suboptimal plan, which is roughly
-/// an order of magnitude smaller. Both are reported so the distinction is
-/// visible rather than assumed.
-pub fn break_even(selection_cost: Duration, baseline_ms: f64, winner_ms: f64) -> Option<Duration> {
-    let saving_fraction = (baseline_ms - winner_ms) / baseline_ms;
-    if saving_fraction <= 0.0 {
-        return None;
-    }
-    Some(Duration::from_secs_f64(
-        selection_cost.as_secs_f64() / saving_fraction,
-    ))
 }

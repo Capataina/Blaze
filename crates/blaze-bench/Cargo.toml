@@ -1,47 +1,28 @@
 [package]
 name = "blaze-bench"
-version = "1.0.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
-# Pinned Burn: vendor/burn-blaze at 2c06be351006851d42fdb6df16b976f4a82d9747
-# (2026-08-21). CubeCL rides along as a git dependency pinned by Burn's own
-# workspace to rev 48348968468e433235be3db6e7c344c34bc446c0.
-#
-# `test-util` on burn-fusion is what exposes FusionInspector, which is how we
-# read back which operations actually fused. Without it there is no way to tell
-# a genuinely different plan from an identical one, and every timing number
-# downstream would be unfalsifiable.
+[lints]
+workspace = true
+
+[features]
+default = ["metal"]
+metal = ["blaze-workloads/metal", "dep:burn-wgpu"]
+cpu = ["blaze-workloads/cpu"]
+
 [dependencies]
-blaze-core = { path = "../blaze-core" }
 blaze-burn = { path = "../blaze-burn" }
-burn = { path = "../../vendor/burn-blaze/crates/burn", features = [
-    "metal",
-    # MNIST, for the real training workloads. Both features are required and
-    # neither is redundant: `dataset` pulls burn-dataset into the graph at all,
-    # and `vision` is forwarded to it as `burn-dataset?/vision` — the `?` means
-    # `vision` alone would enable nothing.
-    #
-    # `autodiff` and `optim` are deliberately absent: burn's own `default`
-    # feature set carries `optim`, and `optim = ["burn-optim", "autodiff"]`, so
-    # naming them here would be restating what is already on. That is checked
-    # rather than assumed — vendor/burn-stock/crates/burn/Cargo.toml:25-33,92.
-    "dataset",
-    "vision",
+blaze-core = { path = "../blaze-core" }
+blaze-workloads = { path = "../blaze-workloads", default-features = false }
+burn-fusion = { path = "../../vendor/burn-blaze/crates/burn-fusion", features = [
+    "test-util",
 ] }
-burn-wgpu = { path = "../../vendor/burn-blaze/crates/burn-wgpu", features = [
+burn-wgpu = { path = "../../vendor/burn-blaze/crates/burn-wgpu", optional = true, features = [
     "metal",
     "fusion",
     "autotune",
 ] }
-burn-fusion = { path = "../../vendor/burn-blaze/crates/burn-fusion", features = [
-    "test-util",
-] }
-
-# The `mnist` feature that used to sit here is gone. It gated
-# `burn/dataset` + `burn/vision` behind an opt-in, and it was dead — nothing in
-# this crate ever read `cfg(feature = "mnist")`. The real training workloads now
-# need MNIST unconditionally, and a capability behind a flag nobody remembers to
-# pass is a capability that is off in every run that matters.
-
-[profile.release]
-debug = true
+clap = { version = "4", features = ["derive", "env"] }

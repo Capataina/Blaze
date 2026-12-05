@@ -38,9 +38,16 @@ CAPS="${CAPS:-0 2 4 8 16}"          # 0 means uncapped — the control
 ROUNDS="${ROUNDS:-3}"
 SHAPE="${SHAPE:-BLAZE_WIDTH=32 BLAZE_DEPTH=4 BLAZE_CHANNELS=32}"
 
-OUT=/private/tmp/claude-501/-Users-atacanercetinkaya-Code-Blaze/6d683321-e5e2-4a1a-a197-761f6cbcc1a9/scratchpad/opsaxis
+OUT="${OUT:-results/raw/opsaxis}"
 mkdir -p "$OUT"
 RAW="$OUT/${ARCH}_raw.txt"; : > "$RAW"
+
+BURN_TOML_BACKUP=$(mktemp)
+cp burn.toml "$BURN_TOML_BACKUP"
+restore_burn_toml() { [ -f "$BURN_TOML_BACKUP" ] && cp "$BURN_TOML_BACKUP" burn.toml; rm -f "$BURN_TOML_BACKUP"; }
+trap restore_burn_toml EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 BLAZE=target/release/blaze-bench
 [ -x "$BLAZE" ] || { echo "missing binary: $BLAZE" >&2; exit 1; }

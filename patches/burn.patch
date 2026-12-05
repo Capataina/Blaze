@@ -50,10 +50,10 @@ index f7a0a80b0..5af0a7942 100644
      fn ad_enabled(_device: &Self::Device) -> bool {
 diff --git a/crates/burn-fusion/src/blaze_plan_control.rs b/crates/burn-fusion/src/blaze_plan_control.rs
 new file mode 100644
-index 000000000..7325915c2
+index 000000000..5f0a732f7
 --- /dev/null
 +++ b/crates/burn-fusion/src/blaze_plan_control.rs
-@@ -0,0 +1,499 @@
+@@ -0,0 +1,494 @@
 +//! BLAZE PATCH — external control over which fusion partition is produced.
 +//!
 +//! This module does not exist upstream. It is the minimal hook that lets an
@@ -103,27 +103,6 @@ index 000000000..7325915c2
 +
 +/// Bit `n` set => veto merges at stream position `n`.
 +static VETO_MASK: AtomicU64 = AtomicU64::new(0);
-+
-+/// Veto every boundary whose position is a multiple of this. Zero disables.
-+///
-+/// The mask above only reaches positions 0–63, which is fine for a toy graph
-+/// and useless for a real one: the residual MLP under test registers on the
-+/// order of 580 operations per timed iteration, so a bitmask would only ever
-+/// be able to cut near the very start of the stream and would silently leave
-+/// the rest of the graph unreachable. A sweep over such a mask would look
-+/// thorough and explore a few percent of the space.
-+///
-+/// The stride is scale-free instead. `stride = 4` cuts roughly every fourth
-+/// boundary wherever they occur, producing partitions of a characteristic
-+/// *granularity* rather than at hand-picked indices — which is the right
-+/// control for the actual question, since we want to know whether some
-+/// intermediate degree of fusion wins, not whether one specific cut does.
-+static VETO_STRIDE: AtomicU64 = AtomicU64::new(0);
-+
-+/// Offset applied before the stride test, so `stride = 4` can express four
-+/// distinct partitions rather than one. Without it the stride sweep would
-+/// confound "this granularity is bad" with "this particular alignment is bad".
-+static VETO_PHASE: AtomicU64 = AtomicU64::new(0);
 +
 +/// Explicit boundaries to veto, as observed rather than guessed.
 +///
@@ -175,6 +154,32 @@ index 000000000..7325915c2
 +    load_mask()
 +}
 +
++/// Set explicit stream-position boundaries to veto (no 64-position ceiling).
++/// Passing `None` or an empty vector clears the boundary list.
++pub fn set_veto_boundaries(boundaries: Option<Vec<u64>>) {
++    ensure_loaded();
++    *VETO_BOUNDARIES.lock() = boundaries.filter(|v| !v.is_empty());
++}
++
++/// Returns whether any explicit veto boundaries are currently in force.
++pub fn has_veto_boundaries() -> bool {
++    ensure_loaded();
++    VETO_BOUNDARIES.lock().is_some()
++}
++
++/// Human- and trace-readable summary of active veto boundaries (`"none"` when empty).
++pub fn veto_boundaries_label() -> String {
++    ensure_loaded();
++    match VETO_BOUNDARIES.lock().as_ref() {
++        Some(list) if !list.is_empty() => list
++            .iter()
++            .map(ToString::to_string)
++            .collect::<Vec<_>>()
++            .join(","),
++        _ => "none".into(),
++    }
++}
++
 +#[cfg(feature = "std")]
 +fn parse_env(key: &str) -> u64 {
 +    // Accepts decimal or `0x`-prefixed hex. A malformed value is treated as
@@ -198,8 +203,6 @@ index 000000000..7325915c2
 +fn ensure_loaded() {
 +    if ENV_LOADED.load(Ordering::Relaxed) == 0 {
 +        VETO_MASK.store(parse_env("BLAZE_VETO_MASK"), Ordering::Relaxed);
-+        VETO_STRIDE.store(parse_env("BLAZE_VETO_STRIDE"), Ordering::Relaxed);
-+        VETO_PHASE.store(parse_env("BLAZE_VETO_PHASE"), Ordering::Relaxed);
 +        LOG_MERGES.store(parse_env("BLAZE_LOG_MERGES"), Ordering::Relaxed);
 +        MAX_OPS_PER_KERNEL.store(parse_env("BLAZE_MAX_OPS_PER_KERNEL"), Ordering::Relaxed);
 +
@@ -509,7 +512,7 @@ index 000000000..7325915c2
 +/// Should the merge of two blocks at these stream positions be refused?
 +///
 +/// Called from [`crate::search::merging::merge_two`]. Both controls are OR-ed:
-+/// a boundary is vetoed if the bitmask names it *or* the stride selects it.
++/// a boundary is vetoed if the bitmask or the explicit boundary list names it.
 +///
 +/// The all-zero fast path returns before doing anything else observable, so a
 +/// run with no controls set costs a couple of relaxed atomic loads and is
@@ -519,9 +522,8 @@ index 000000000..7325915c2
 +pub fn should_veto_merge(position_a: usize, position_b: usize) -> bool {
 +    ensure_loaded();
 +    let mask = VETO_MASK.load(Ordering::Relaxed);
-+    let stride = VETO_STRIDE.load(Ordering::Relaxed);
 +    let has_list = VETO_BOUNDARIES.lock().is_some();
-+    if mask == 0 && stride == 0 && !has_list {
++    if mask == 0 && !has_list {
 +        return false;
 +    }
 +
@@ -536,13 +538,6 @@ index 000000000..7325915c2
 +
 +    if mask != 0 && boundary < 64 && (mask >> boundary) & 1 == 1 {
 +        return true;
-+    }
-+
-+    if stride != 0 {
-+        let phase = VETO_PHASE.load(Ordering::Relaxed) % stride;
-+        if boundary % stride == phase {
-+            return true;
-+        }
 +    }
 +
 +    if let Some(list) = VETO_BOUNDARIES.lock().as_ref()
@@ -743,10 +738,10 @@ index 8ce2e314e..79329a1b9 100644
          id
      }
 diff --git a/crates/burn-std/src/config/fusion.rs b/crates/burn-std/src/config/fusion.rs
-index fe5a47213..7e49e5214 100644
+index fe5a47213..8b765f925 100644
 --- a/crates/burn-std/src/config/fusion.rs
 +++ b/crates/burn-std/src/config/fusion.rs
-@@ -11,6 +11,15 @@ pub struct FusionConfig {
+@@ -11,6 +11,24 @@ pub struct FusionConfig {
      #[serde(default)]
      pub beam_search: BeamSearchConfig,
  
@@ -759,14 +754,24 @@ index fe5a47213..7e49e5214 100644
 +    #[serde(default)]
 +    pub planner: PlannerMode,
 +
++    /// BLAZE PATCH: how adaptive selection progress is surfaced on stderr.
++    ///
++    /// Defaults to [`TraceMode::Terminal`] so enabling `planner = "adaptive"`
++    /// immediately renders the live candidate board on an interactive TTY (and
++    /// degrades cleanly to append-only lines when piped). Ignored when
++    /// `planner = "static"`.
++    #[serde(default)]
++    pub trace: TraceMode,
++
      /// Maximum number of operations in a single client-cached graph (router graph caching).
      ///
      /// The greedy graph fuser keeps accumulating ops into one cached graph; once it reaches this
-@@ -39,10 +48,42 @@ impl Default for FusionConfig {
+@@ -39,10 +57,76 @@ impl Default for FusionConfig {
              beam_search: BeamSearchConfig::default(),
              max_graph_size: None,
              growth_patience: default_growth_patience(),
 +            planner: PlannerMode::default(),
++            trace: TraceMode::default(),
          }
      }
  }
@@ -797,8 +802,41 @@ index fe5a47213..7e49e5214 100644
 +}
 +
 +impl PlannerMode {
++    /// Returns `true` when adaptive runtime partition selection is enabled.
 +    pub fn is_adaptive(&self) -> bool {
 +        matches!(self, PlannerMode::Adaptive)
++    }
++}
++
++/// BLAZE PATCH: how adaptive selection telemetry is emitted on stderr.
++///
++/// ```toml
++/// [fusion]
++/// planner = "adaptive"
++/// trace = "terminal"   # default: live ANSI board on TTY, append-only lines if piped
++/// ```
++///
++/// Ignored when `planner = "static"` so stock Burn remains completely silent.
++#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
++pub enum TraceMode {
++    /// Suppress all planner terminal output.
++    #[serde(rename = "off")]
++    Off,
++    /// Render an inline ANSI candidate board on interactive TTYs, automatically
++    /// falling back to append-only lines when stderr is piped or `NO_COLOR` is set.
++    #[default]
++    #[serde(rename = "terminal")]
++    Terminal,
++    /// Always emit plain append-only phase-boundary lines (safe alongside
++    /// training loops that print to stdout every step).
++    #[serde(rename = "lines")]
++    Lines,
++}
++
++impl TraceMode {
++    /// Returns `true` if any terminal tracing output is enabled.
++    pub fn is_enabled(&self) -> bool {
++        !matches!(self, TraceMode::Off)
 +    }
 +}
 +

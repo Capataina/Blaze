@@ -128,7 +128,7 @@ trap restore_burn_toml EXIT INT TERM
 
 plain_cfg   () { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n' > burn.toml; }
 unfused_cfg () { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion.beam_search]\nmax_explorations = 0\n' > burn.toml; }
-adaptive_cfg() { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion]\nplanner = "adaptive"\n' > burn.toml; }
+adaptive_cfg() { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion]\nplanner = "adaptive"\ntrace = "off"\n' > burn.toml; }
 
 # ----------------------------------------------------------------- datasets
 #
@@ -249,9 +249,9 @@ build_arms
 
 STAMP=$(date +%Y-%m-%d)
 if [ "$MODE" = smoke ]; then
-  OUT=/private/tmp/claude-501/-Users-atacanercetinkaya-Code-Blaze/6d683321-e5e2-4a1a-a197-761f6cbcc1a9/scratchpad/real-workloads-smoke
+  OUT="${OUT:-results/raw/real-workloads-smoke}"
 else
-  OUT="results/real-workloads-$STAMP"
+  OUT="${OUT:-results/real-workloads-$STAMP}"
 fi
 mkdir -p "$OUT"; : > "$OUT/raw.txt"; : > "$OUT/stderr.log"
 

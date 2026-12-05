@@ -163,10 +163,14 @@ pub fn render(samples: &[DriftSample], elapsed: Option<Duration>) -> String {
     if samples.is_empty() {
         return out;
     }
-    let _ = writeln!(out, "\n  drift check{}:", match elapsed {
-        Some(d) => format!(" after {:.0}s", d.as_secs_f64()),
-        None => String::new(),
-    });
+    let _ = writeln!(
+        out,
+        "\n  drift check{}:",
+        match elapsed {
+            Some(d) => format!(" after {:.0}s", d.as_secs_f64()),
+            None => String::new(),
+        }
+    );
     let _ = writeln!(
         out,
         "  {:<24}{:>11}{:>14}{:>9}",

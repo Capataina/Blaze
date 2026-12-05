@@ -162,7 +162,10 @@ pub fn enumerate(cut_points: &[CutPoint]) -> Vec<Candidate> {
     };
 
     // The baseline first, so it is always id 0 and always present.
-    push(CandidateKind::FullFusion, PlanControl::VetoMerges(Vec::new()));
+    push(
+        CandidateKind::FullFusion,
+        PlanControl::VetoMerges(Vec::new()),
+    );
 
     if cut_points.len() <= EXHAUSTIVE_LIMIT {
         // Every non-empty subset. `1..2^n` skips the empty set, already pushed.

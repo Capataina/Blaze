@@ -5,13 +5,33 @@ members = ["crates/*"]
 # pull Burn's own ~30 crates into this workspace and make `cargo build` at the
 # root compile the entire framework as first-party code.
 #
-# `blaze-baseline` is excluded for a different and more interesting reason: it
-# resolves `burn` from vendor/burn-stock while every other member resolves it
-# from vendor/burn-blaze. Cargo cannot write two packages with the same name and
-# version at different paths into one lockfile, and that refusal is correct —
-# their types would not unify anyway. The baseline therefore carries its own
-# lockfile and is built with `--manifest-path`.
-#
-# The separation is the measurement, not an obstacle to it. Comparing patched
-# Burn against pristine Burn requires two binaries by construction.
+# `blaze-baseline` is excluded for a different reason: it resolves `burn` from
+# vendor/burn-stock while every other member resolves it from vendor/burn-blaze.
+# Cargo cannot write two packages with the same name and version at different
+# paths into one lockfile, so `blaze-baseline` carries its own lockfile and is
+# built with `--manifest-path`.
 exclude = ["vendor", "crates/blaze-baseline"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/Capataina/Blaze"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+debug = true
+
+# Route `blaze-workloads`'s pinned Burn dependency to the patched local checkout.
+# `blaze-baseline` sits outside this workspace and carries its own `[patch]`
+# routing the same crate to pristine `vendor/burn-stock`.
+[patch."https://github.com/tracel-ai/burn.git"]
+burn = { path = "vendor/burn-blaze/crates/burn" }
+burn-wgpu = { path = "vendor/burn-blaze/crates/burn-wgpu" }
+burn-fusion = { path = "vendor/burn-blaze/crates/burn-fusion" }
+burn-std = { path = "vendor/burn-blaze/crates/burn-std" }

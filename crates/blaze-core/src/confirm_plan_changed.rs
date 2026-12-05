@@ -31,8 +31,8 @@
 //! the engine accepted. Two candidates whose signatures match are the same
 //! plan, whatever their masks say.
 
-use crate::enumerate_partition_space::Candidate;
 use crate::WorkloadRunner;
+use crate::enumerate_partition_space::Candidate;
 
 /// What actually executed, as observed rather than as requested.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -149,7 +149,7 @@ pub fn confirm_all<R: WorkloadRunner>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::enumerate_partition_space::{enumerate, PlanControl};
+    use crate::enumerate_partition_space::{PlanControl, enumerate};
     use crate::{OutputFingerprint, SelectionBudget};
 
     /// A runner that reports the same signature no matter what is asked of it —

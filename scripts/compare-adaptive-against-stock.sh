@@ -31,11 +31,18 @@
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-STEPS="${STEPS:-400}"
-REPEATS="${REPEATS:-3}"
+STEPS="${STEPS:-1200}"
+REPEATS="${REPEATS:-2}"
 
-OUT=/private/tmp/claude-501/-Users-atacanercetinkaya-Code-Blaze/6d683321-e5e2-4a1a-a197-761f6cbcc1a9/scratchpad/branch2
+OUT="${OUT:-results/raw/branch2}"
 mkdir -p "$OUT"; : > "$OUT/raw.txt"
+
+BURN_TOML_BACKUP=$(mktemp)
+cp burn.toml "$BURN_TOML_BACKUP"
+restore_burn_toml() { [ -f "$BURN_TOML_BACKUP" ] && cp "$BURN_TOML_BACKUP" burn.toml; rm -f "$BURN_TOML_BACKUP"; }
+trap restore_burn_toml EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 STOCK=crates/blaze-baseline/target/release/blaze-baseline
 BLAZE=target/release/blaze-bench
@@ -45,7 +52,7 @@ done
 
 plain_cfg   () { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n' > burn.toml; }
 unfused_cfg () { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion.beam_search]\nmax_explorations = 0\n' > burn.toml; }
-adaptive_cfg() { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion]\nplanner = "adaptive"\n' > burn.toml; }
+adaptive_cfg() { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion]\nplanner = "adaptive"\ntrace = "off"\n' > burn.toml; }
 
 # name : env
 run_scenario () {

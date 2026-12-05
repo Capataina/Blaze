@@ -2,35 +2,35 @@
 name = "blaze-baseline"
 version = "1.0.0"
 edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/Capataina/Blaze"
 
-# The stock arm.
-#
-# This crate exists for one reason: to run the SAME workload against PRISTINE
-# Burn, so the patch can be priced. If the patch costs anything, then
-# blaze-bench's "framework's own pick" arm is Burn-plus-overhead rather than
-# Burn, and every speedup this project reports is measured against a
-# handicapped opponent — a 1% patch cost turns a claimed 4.2% win into a real
-# 3.2% one.
-#
-# It depends on vendor/burn-stock, which `setup-burn.sh` refuses to let you
-# modify. Two crates named `burn` at different paths cannot coexist in one
-# dependency graph, which is precisely why this is a separate binary rather
-# than a feature flag on blaze-bench.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# The stock control binary. Compiles the exact same `blaze-workloads` crate as
+# `blaze-bench`, routed through `[patch]` to PRISTINE `vendor/burn-stock` so
+# patch overhead is priced honestly with zero copy-paste drift.
+[features]
+default = ["metal"]
+metal = ["blaze-workloads/metal", "dep:burn-wgpu"]
+cpu = ["blaze-workloads/cpu"]
+
 [dependencies]
-# The feature list MUST match blaze-bench's exactly. It is the same source
-# compiled twice, and a feature present on one side only does not present as a
-# compile error — it presents as a patch-overhead figure, which is this crate's
-# whole reason to exist.
-burn = { path = "../../vendor/burn-stock/crates/burn", features = [
-    "metal",
-    "dataset",
-    "vision",
-] }
-burn-wgpu = { path = "../../vendor/burn-stock/crates/burn-wgpu", features = [
+blaze-workloads = { path = "../blaze-workloads", default-features = false }
+burn-wgpu = { path = "../../vendor/burn-stock/crates/burn-wgpu", optional = true, features = [
     "metal",
     "fusion",
     "autotune",
 ] }
+clap = { version = "4", features = ["derive", "env"] }
 
 [profile.release]
 debug = true
+
+[patch."https://github.com/tracel-ai/burn.git"]
+burn = { path = "../../vendor/burn-stock/crates/burn" }
+burn-wgpu = { path = "../../vendor/burn-stock/crates/burn-wgpu" }

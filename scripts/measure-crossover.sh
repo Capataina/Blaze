@@ -30,15 +30,25 @@ REPEATS="${REPEATS:-3}"
 ARCH="${ARCH:-attention}"
 SHAPE="${SHAPE:-BLAZE_BATCH=8 BLAZE_SEQ=256 BLAZE_WIDTH=256 BLAZE_DEPTH=4}"
 
-OUT=/private/tmp/claude-501/-Users-atacanercetinkaya-Code-Blaze/6d683321-e5e2-4a1a-a197-761f6cbcc1a9/scratchpad/crossover
+OUT="${OUT:-results/raw/crossover}"
 mkdir -p "$OUT"; : > "$OUT/raw.txt"
 
 STOCK=crates/blaze-baseline/target/release/blaze-baseline
 BLAZE=target/release/blaze-bench
+for bin in "$STOCK" "$BLAZE"; do
+  [ -x "$bin" ] || { echo "missing binary: $bin" >&2; exit 1; }
+done
+
+BURN_TOML_BACKUP=$(mktemp)
+cp burn.toml "$BURN_TOML_BACKUP"
+restore_burn_toml() { [ -f "$BURN_TOML_BACKUP" ] && cp "$BURN_TOML_BACKUP" burn.toml; rm -f "$BURN_TOML_BACKUP"; }
+trap restore_burn_toml EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 plain_cfg   () { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n' > burn.toml; }
 unfused_cfg () { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion.beam_search]\nmax_explorations = 0\n' > burn.toml; }
-adaptive_cfg() { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion]\nplanner = "adaptive"\n' > burn.toml; }
+adaptive_cfg() { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion]\nplanner = "adaptive"\ntrace = "off"\n' > burn.toml; }
 
 echo "crossover — arch=$ARCH  N in {$SHORT, $LONG}  repeats=$REPEATS"
 for n in "$SHORT" "$LONG"; do

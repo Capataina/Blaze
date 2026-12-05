@@ -61,7 +61,18 @@ fi
 
 # ---------------------------------------------------------------- burn-blaze
 if [ -d vendor/burn-blaze ]; then
-  echo "vendor/burn-blaze exists — leaving it alone"
+  if git -C vendor/burn-blaze diff --quiet "$PIN" 2>/dev/null; then
+    echo "vendor/burn-blaze has no patch applied — applying patches/burn.patch …"
+    git -C vendor/burn-blaze apply "$ROOT/patches/burn.patch"
+  elif ! diff -q <(git -C vendor/burn-blaze diff "$PIN") "$ROOT/patches/burn.patch" >/dev/null 2>&1; then
+    echo "vendor/burn-blaze differs from patches/burn.patch — resetting to ${PIN:0:8} and re-applying …"
+    git -C vendor/burn-blaze reset --hard -q "$PIN"
+    git -C vendor/burn-blaze clean -fd -q
+    git -C vendor/burn-blaze apply "$ROOT/patches/burn.patch"
+    git -C vendor/burn-blaze add -N crates/burn-fusion/src/blaze_plan_control.rs 2>/dev/null || true
+  else
+    echo "vendor/burn-blaze matches patches/burn.patch — up to date"
+  fi
 else
   echo "creating burn-blaze from the local clone …"
   # Cloning locally rather than re-fetching: same objects, no second download.
@@ -69,6 +80,7 @@ else
   git -C vendor/burn-blaze checkout -q "$PIN"
   echo "applying patches/burn.patch …"
   git -C vendor/burn-blaze apply "$ROOT/patches/burn.patch"
+  git -C vendor/burn-blaze add -N crates/burn-fusion/src/blaze_plan_control.rs 2>/dev/null || true
 fi
 
 # ---------------------------------------------------------------- verify
