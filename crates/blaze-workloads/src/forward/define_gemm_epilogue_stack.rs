@@ -9,18 +9,16 @@
 //! fused elementwise epilogue between them. It was removed once the project
 //! realised it was the *wrong instrument* for the general question — a
 //! five-operation chain has almost no legal partitions, so it could never show
-//! an interior optimum, and it capped recoverable headroom at about 1% (see the
-//! root `CLAUDE.md` decision record, "the first workload was too small to
-//! answer the question").
+//! an interior optimum, and it capped recoverable headroom at about 1% (too
+//! small a graph to answer the general partition question).
 //!
 //! It was not, however, a wrong instrument for a *narrower* question: does
 //! full fusion ever lose outright to no fusion at all? On exactly this shape,
 //! at batch 1024 x width 512, it does — reproduced twice, at -21.31% and
 //! -21.51% against a 1.30% noise band, and confirmed not to be an autotune
-//! artefact (see the root `CLAUDE.md` decision record, "a 21.5% gap was found,
-//! reproduced, and survived its confound"). That result has no permanent home
-//! in the repertoire since the original file was deleted. This file is that
-//! home.
+//! artefact (a 21.5% gap was found, reproduced, and survived its autotune
+//! confound). That result has no permanent home in the repertoire since the
+//! original file was deleted. This file is that home.
 //!
 //! # The mechanism
 //!

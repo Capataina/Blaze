@@ -7,11 +7,17 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Keep ubuntu-latest (16 GB RAM) well clear of OOM/linker starvation when
+  # building Burn + CubeCL + blaze-workloads + blaze-baseline in one job.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
 
 jobs:
   verify-cpu-and-scripts:
     name: Rust CPU tests, Clippy, rustfmt & Python E2E
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,9 +38,9 @@ jobs:
             ~/.cargo/git/db/
             target/
             crates/blaze-baseline/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'patches/burn.patch', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-v2-cargo-${{ hashFiles('Cargo.lock', 'patches/burn.patch', 'rust-toolchain.toml') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-v2-cargo-
 
       - name: Prepare pristine and patched Burn checkouts
         run: ./scripts/setup-burn.sh

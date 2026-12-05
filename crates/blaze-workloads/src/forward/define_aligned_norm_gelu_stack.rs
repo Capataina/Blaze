@@ -19,8 +19,7 @@
 //! One unit apart, opposite fusion verdicts, reproduced three times, both sides
 //! clean and settled. (Those two rows are the classification table's, taken
 //! through the full plan search; the later forced-plan width screen puts the
-//! same two shapes at +6.67% and −15.51%. Different instrument, same story —
-//! `../../../CLAUDE.md` owns both tables and the distinction between them.)
+//! same two shapes at +6.67% and −15.51% (different instruments, same story).
 //!
 //! The claim built on that is the **width-alignment claim**: fusion-plan
 //! optimality flips on the alignment of the matmul's inner dimension — its
@@ -32,8 +31,7 @@
 //! 1032 is even, is not a power of two, is divisible by 8, and behaves like
 //! 1024 (+3.61%, 13.5×), while the even width 1026 does not return to 1024's
 //! behaviour. Alignment fits every MLP width measured in both directions;
-//! oddness fits none of them. Do not reintroduce "parity" here — see
-//! `../CLAUDE.md`, *"Parity" was the wrong word*.
+//! oddness fits none of them. Do not reintroduce "parity" here.
 //!
 //! # The threat, and why it is specific rather than general scepticism
 //!

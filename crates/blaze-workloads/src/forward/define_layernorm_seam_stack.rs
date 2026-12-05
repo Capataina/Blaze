@@ -107,10 +107,8 @@
 //! exhaustive sweep on Burn's own fuser resolves it, and that is what this file
 //! is for.
 //!
-//! `networks/CLAUDE.md` owns one further constraint on what may be cited about
-//! fused LayerNorm performance, and it is a *verified-absent* claim about this
-//! folder rather than a citation — so it is not restated here, where restating
-//! it would be the thing it forbids.
+//! Keep fused LayerNorm performance claims strictly tied to measured traces
+//! rather than external literature summaries.
 //!
 //! # Why the statistics are hand-rolled and `nn::LayerNorm` is not used
 //!

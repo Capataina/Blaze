@@ -67,7 +67,7 @@ live twice (settle 2057/2047 across 134 boundaries, the largest space measured
 here) and verified within rounding both times (9.51e-10 / 1.16e-10 relative —
 the accumulation-order signature of running unfused). Rates below use r2's
 clean post-cooldown window (283.43 ms at 2.12%); r1's window was a thermal
-staircase and is not quoted (see results/CLAUDE.md on the asymmetry).
+staircase and is not quoted (pre-heated search window vs. cold screen).
 
 - Against the **framework default** (full fusion): **19.6% faster**, lead
   taken **25 minutes into training** (step ~4,327), **112 minutes saved per
@@ -82,3 +82,27 @@ staircase and is not quoted (see results/CLAUDE.md on the asymmetry).
 - The pair moe + lstm_char is the two-pillar story in two workloads: one where
   no stock setting can express the winner, and one where the right stock
   setting is the opposite of the default and Blaze finds it unaided.
+
+## llama_mini and unet_tiny (Wave 4 modern architectures — full-fusion insurance)
+
+Measured on 2026-12-05 across 2 alternating-order repeats (30 s windows,
+`results/wave4-2026-12-05/`):
+
+- `llama_mini` (4-layer RMSNorm + RoPE + GQA + SwiGLU on tiny-Shakespeare,
+  60 autodiff merge boundaries with cut IDs > 64): Stock Full median
+  106.83 ms/step vs. Stock None 133.98 ms/step (**+25.4%** penalty if fusion is
+  disabled). Blaze repeat 1 settled cleanly at step 1,923 (253.0 s fee) on
+  Burn's full-fusion plan (`105.84 ms/step`, `-0.9%` vs. Stock Full median,
+  statistically within noise); repeat 2 hit the 420 s Phase A cap while testing
+  multi-cut combinations (`veto=20,75,92`) and is excluded from settled-rate
+  medians (`fee_is_lower_bound=true`).
+- `unet_tiny` (2-level skip-concat U-Net denoiser on MNIST, 28 autodiff merge
+  boundaries): Stock Full median 36.23 ms/step (31.79 ms cold r1, 40.68 ms warm
+  r2) vs. Stock None 41.29 ms/step (**+14.0%** penalty when unfused). Both
+  Blaze repeats settled cleanly on Burn's full-fusion plan (steps 968 and 1,028;
+  34.7 s / 44.1 s fees; settled median `39.34 ms/step`, beating warm Stock Full
+  in r2 at `39.69 ms` vs. `40.68 ms` while avoiding the `+14.0%` unfused
+  regression). Note: `unet_tiny` `stock_none` on pristine Burn exhibits
+  `~2.6e-3` cross-run backward variance from Metal `ConvTranspose2d` atomics
+  while `stock_full` and `blaze_adaptive` agree bit-identically and the forward
+  probe is deterministic (`25,088` values, `0` differing).
