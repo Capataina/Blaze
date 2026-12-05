@@ -157,10 +157,8 @@ pub fn select(measurement: MeasurementResult, selection_cost: Duration) -> Selec
         let delta = (median - baseline_ms) / baseline_ms * 100.0;
         let candidate = timed.verified.confirmed.candidate.clone();
 
-        let reject = if candidate.is_baseline() {
+        let reject = if candidate.is_baseline() || delta < -band {
             None
-        } else if delta < -band {
-            None // a genuine win
         } else if delta > band {
             Some(RejectReason::Slower { by_pct: delta })
         } else {

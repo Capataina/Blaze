@@ -25,8 +25,8 @@
 //! it runs on *every* candidate rather than only the winner, so a numerically
 //! broken plan can never win on speed and be discovered afterwards.
 
-use crate::confirm_plan_changed::{ConfirmationResult, ConfirmedCandidate};
 use crate::WorkloadRunner;
+use crate::confirm_plan_changed::{ConfirmationResult, ConfirmedCandidate};
 
 /// A compact summary of one execution, comparable across candidates.
 ///

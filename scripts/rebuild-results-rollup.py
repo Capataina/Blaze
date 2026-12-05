@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """Rebuild results/all-runs-rollup.csv from every trace under results/.
 
 The rollup is the quotable index over the raw JSON Lines traces: one row per
@@ -24,6 +28,9 @@ COLUMNS = ["trace","architecture","shape","width","dim","arm","repeat","smoke",
 rows = []
 pins = set()
 for trace in sorted(RESULTS.rglob("*.jsonl")):
+    rel = trace.relative_to(RESULTS)
+    if rel.parts and rel.parts[0] == "raw":
+        continue  # gitignored scratch traces never enter the published rollup
     summary = None
     header = None
     with open(trace) as fh:

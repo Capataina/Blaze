@@ -38,6 +38,13 @@ OUT="${OUT:-/tmp/blaze-fusion-worth-$$.txt}"
 
 # Deliberately does NOT set planner = "adaptive": this is a forced-plan screen,
 # and an engaged planner would be selecting rather than obeying.
+BURN_TOML_BACKUP=$(mktemp)
+cp burn.toml "$BURN_TOML_BACKUP"
+restore_burn_toml() { [ -f "$BURN_TOML_BACKUP" ] && cp "$BURN_TOML_BACKUP" burn.toml; rm -f "$BURN_TOML_BACKUP"; }
+trap restore_burn_toml EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n' > burn.toml
 
 echo "fusion worth — $LABEL"

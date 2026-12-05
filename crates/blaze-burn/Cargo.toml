@@ -1,17 +1,19 @@
 [package]
 name = "blaze-burn"
-version = "1.0.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
 
 # The adapter. It is the ONLY crate that knows both sides: blaze-core's
 # vocabulary of candidates and contracts, and Burn's fusion controls.
 #
 # The dependency arrow points this way deliberately. The vendored Burn takes no
 # path dependency on any Blaze crate — it defines a hook and an empty slot, and
-# this crate fills it at startup. That keeps the Burn-side patch small enough to
-# survive Burn's refactors, self-contained enough to apply to a fresh clone, and
-# reproducible from `patches/burn.patch` alone, which is the README's definition
-# of done.
+# this crate fills it at startup.
 [dependencies]
 blaze-core = { path = "../blaze-core" }
 burn-fusion = { path = "../../vendor/burn-blaze/crates/burn-fusion" }

@@ -43,6 +43,13 @@ SHAPE="${SHAPE:-}"
 # planner probing candidate partitions emits merge activity that looks exactly
 # like Burn discovering boundaries, so the count would be inflated by our own
 # instrument and nothing about the output would look wrong.
+BURN_TOML_BACKUP=$(mktemp)
+cp burn.toml "$BURN_TOML_BACKUP"
+restore_burn_toml() { [ -f "$BURN_TOML_BACKUP" ] && cp "$BURN_TOML_BACKUP" burn.toml; rm -f "$BURN_TOML_BACKUP"; }
+trap restore_burn_toml EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n' > burn.toml
 
 count_cuts() {

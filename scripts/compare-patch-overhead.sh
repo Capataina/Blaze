@@ -6,8 +6,7 @@
 # patch overhead.
 #
 # This is the measurement everything else rests on. The patch intercepts
-# `merge_two`, which is on the path of every fusion decision Burn makes, and it
-# now also counts executions and fires a hook on every dispatched strategy. If
+# `merge_two` and fires its plan hook at `Fusion::sync` (when registered). If
 # any of that costs, then blaze-bench's "framework's own pick" arm is
 # Burn-plus-overhead rather than Burn, and every speedup this project reports is
 # measured against a handicapped opponent — a 1% patch cost turns a claimed 4.2%
@@ -22,8 +21,15 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROUNDS="${ROUNDS:-10}"
 ARCH="${ARCH:-attention}"
 
-OUT=/private/tmp/claude-501/-Users-atacanercetinkaya-Code-Blaze/6d683321-e5e2-4a1a-a197-761f6cbcc1a9/scratchpad/branch1
+OUT="${OUT:-results/raw/branch1}"
 mkdir -p "$OUT"; : > "$OUT/raw.txt"
+
+BURN_TOML_BACKUP=$(mktemp)
+cp burn.toml "$BURN_TOML_BACKUP"
+restore_burn_toml() { [ -f "$BURN_TOML_BACKUP" ] && cp "$BURN_TOML_BACKUP" burn.toml; rm -f "$BURN_TOML_BACKUP"; }
+trap restore_burn_toml EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 STOCK=crates/blaze-baseline/target/release/blaze-baseline
 BLAZE=target/release/blaze-bench

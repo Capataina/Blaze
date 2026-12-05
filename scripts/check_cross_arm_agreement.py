@@ -1,9 +1,13 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """The drift check: do the two binaries still compute the same numbers?
 
-`blaze-bench` and `blaze-baseline` are compiled against different Burn
-checkouts and share their training code only BY SOURCE, through `#[path]`
-includes. Nothing at compile time can catch them drifting apart, and a drift
-does not present as an error — it presents as a fusion result.
+`blaze-bench` and `blaze-baseline` compile the same shared `blaze-workloads`
+crate against patched (`vendor/burn-blaze`) vs. pristine (`vendor/burn-stock`)
+Burn checkouts. This check verifies both arms still produce agreeing losses.
 
 The signal is that the same fusion plan stops producing the same loss.
 
@@ -30,6 +34,7 @@ Exits non-zero if any architecture fails.
 """
 
 import json
+import math
 import os
 import sys
 
@@ -39,14 +44,14 @@ SAME_PLAN = ("stock_full", "blaze_adaptive")
 TOLERANCE = 1.0e-3
 
 
-def losses(path):
-    """Every recorded loss in a trace, in step order."""
+def losses_by_step(path):
+    """Map step -> recorded loss (may be None if non-finite) for every loss step in a trace."""
     with open(path) as handle:
-        out = []
+        out = {}
         for line in handle:
             record = json.loads(line)
-            if record.get("kind") == "step" and "loss" in record:
-                out.append(record["loss"])
+            if record.get("kind") == "step" and "loss" in record and "step" in record:
+                out[record["step"]] = record["loss"]
         return out
 
 
@@ -63,12 +68,10 @@ def main(argv):
     for architecture in architectures:
         try:
             arms = {
-                arm: losses(os.path.join(directory, f"{architecture}-{arm}-r1.jsonl"))
+                arm: losses_by_step(os.path.join(directory, f"{architecture}-{arm}-r1.jsonl"))
                 for arm in ("stock_full", "stock_none", "blaze_adaptive")
             }
         except FileNotFoundError:
-            # A scoped run may not have produced every arm. Skipping is right;
-            # silently passing a check that never ran is not, so it is counted.
             print(f"    {architecture:<14}skipped — not all three arms present")
             continue
 
@@ -77,12 +80,37 @@ def main(argv):
             continue
 
         checked += 1
-        identical = arms[SAME_PLAN[0]] == arms[SAME_PLAN[1]]
+        same_shared = sorted(set(arms[SAME_PLAN[0]]) & set(arms[SAME_PLAN[1]]))
+        identical = bool(same_shared) and all(
+            arms[SAME_PLAN[0]][s] == arms[SAME_PLAN[1]][s]
+            and arms[SAME_PLAN[0]][s] is not None
+            and math.isfinite(arms[SAME_PLAN[0]][s])
+            for s in same_shared
+        )
+        none_shared = sorted(set(arms["stock_none"]) & set(arms["stock_full"]))
+        coverage_ok = (
+            bool(none_shared)
+            and all(
+                arms["stock_none"][s] is not None
+                and math.isfinite(arms["stock_none"][s])
+                and arms["stock_full"][s] is not None
+                and math.isfinite(arms["stock_full"][s])
+                for s in none_shared
+            )
+        )
+        if not coverage_ok:
+            failures.append(architecture)
+            print(
+                f"    {architecture:<14}"
+                f"{'EXACT' if identical else 'DRIFTED':<10}"
+                f"stock_none NO VALID OVERLAP ({len(arms['stock_none'])} vs {len(arms['stock_full'])})  FAIL"
+            )
+            continue
         divergence = max(
             (
-                abs(none - full) / abs(full)
-                for none, full in zip(arms["stock_none"], arms["stock_full"])
-                if full
+                abs(arms["stock_none"][s] - arms["stock_full"][s]) / abs(arms["stock_full"][s])
+                for s in none_shared
+                if arms["stock_full"][s]
             ),
             default=0.0,
         )

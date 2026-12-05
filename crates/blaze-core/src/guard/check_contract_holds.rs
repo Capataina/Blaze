@@ -26,8 +26,14 @@ pub enum ContractCheck {
 pub enum BreakReason {
     /// The single most common cause, and the one with hard evidence behind it:
     /// the same MLP wants full fusion at width 1024 and none at 1025.
-    ShapeChanged { was: String, now: String },
-    DeviceChanged { was: String, now: String },
+    ShapeChanged {
+        was: String,
+        now: String,
+    },
+    DeviceChanged {
+        was: String,
+        now: String,
+    },
     FrameworkRevisionChanged,
     PlannerRevisionChanged,
 }
@@ -121,7 +127,10 @@ mod tests {
 
     #[test]
     fn identical_conditions_hold() {
-        assert_eq!(check(&contract(1024, 10), &contract(1024, 10)), ContractCheck::Holds);
+        assert_eq!(
+            check(&contract(1024, 10), &contract(1024, 10)),
+            ContractCheck::Holds
+        );
     }
 
     #[test]
