@@ -54,7 +54,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 WINDOW_SECONDS=60
 MODE=smoke
 SMOKE_STEPS=30
-REPEATS=3
+REPEATS="${REPEATS:-3}"
 
 # The workloads, in the order they were built. Ten of them: three founding, three
 # for the no-fusion hunt, four for the production round — real architectures with

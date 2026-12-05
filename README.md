@@ -1,6 +1,8 @@
 # Blaze — Contract-Guarded Adaptive Kernel Fusion for Dynamic Tensor Operations
 
 > **Let the real GPU choose the fusion partition — and prove the choice still holds.**
+>
+> 📄 **[Read the Technical White Paper (`paper/blaze.pdf`)](paper/blaze.pdf)** · ⚖️ **[Apache-2.0 License](LICENSE)** · 📊 **[154 Committed Raw Traces](results/all-runs-rollup.csv)**
 
 Deep-learning frameworks like [Burn](https://github.com/tracel-ai/burn) fuse tensor operations greedily with a fixed rule and give users only a binary switch (`fusion on` vs. `off`). **Blaze** sits above Burn's fuser, measures candidate partitions on **live training steps** (including intermediate partitions stock Burn cannot express), rejects any plan that changes a prediction, and locks in the winner with zero model-code changes.
 
@@ -17,9 +19,12 @@ Every figure below comes from committed full-training runs (`forward + backward 
 | `attention@257` (Shakespeare) | **Intermediate** | `36.32 ms` | `35.07 ms` | **`33.35 ms`** | **−8.2%** | **−4.9%** | **28 min** vs. best · **47 min** vs. default |
 | `attention@258` (Shakespeare) | **Intermediate** | `26.57 ms` | `27.31 ms` | **`26.04 ms`** | **−2.0%** | **−2.0%** | **10 min** vs. best · **26 min** vs. worst |
 | `mlp@1025` (MNIST) | **Full fusion** | `106.10 ms` | `152.20 ms` | **`106.12 ms`** | `+0.02%` | `+0.02%` | Avoids **+43%** wrong-switch penalty (`~0.6%` fee) |
-| `cnn` (MNIST) | **Full fusion** | baseline | within `4%` | **ties default** | `~0%` | `~0%` | Null case (`0` merge cuts, `~10 s` fee) |
+| `llama_mini` (Shakespeare) | **Full fusion** | `106.83 ms` | `133.98 ms` | **`105.84 ms`** | `-0.9%` | `-0.9%` | Avoids **+25%** unfused penalty (`60` cuts, IDs `>64`) |
+| `unet_tiny` (MNIST) | **Full fusion** | `36.23 ms` | `41.29 ms` | **`39.34 ms`** | `+8.6%`² | `+8.6%`² | Avoids **+14%** unfused penalty (`~39 s` fee) |
+| `cnn` (MNIST) | **Full fusion** | `12.34 ms` | `12.86 ms` | **`12.53 ms`** | `+1.5%` | `+1.5%` | Null case (`0` merge cuts, `~10 s` fee) |
 
-<sub>¹ Honest caveat: `lstm_char` settled `19.6%` faster than Burn's default, but measured `+3.4%` behind cold `stock_none` screens (Blaze's window ran pre-heated after its 15-minute selection phase). The gap is reported as measured rather than smoothed.</sub>
+<sub>¹ Honest caveat: `lstm_char` settled `19.6%` faster than Burn's default, but measured `+3.4%` behind cold `stock_none` screens (Blaze's window ran pre-heated after its 15-minute selection phase). The gap is reported as measured rather than smoothed.</sub><br/>
+<sub>² Honest caveat: on `unet_tiny`, cold repeat-1 `stock_full` ran at `31.79 ms`, pulling the 2-repeat `stock_full` median down; on warm repeat-2 both arms ran full fusion with Blaze at `39.69 ms` vs. `stock_full` `40.68 ms`. Both Blaze repeats settled on Burn's default in `35–44 s`.</sub>
 
 ```mermaid
 xychart-beta
@@ -133,6 +138,7 @@ just verify           # workspace tests (L1 + L2 + proptest + burn-fusion patch 
 just test-gpu         # Layer 3 real Apple Metal GPU E2E tests (#[ignore] hardware suite)
 just verify-baseline  # pristine burn-stock control binary tests and clippy
 just verify-cpu       # GPU-free Linux CI gate (CPU burn/flex + burn-fusion + CLI + Python E2E)
+just paper            # regenerate vector figures from all-runs-rollup.csv and compile paper/blaze.pdf via tectonic
 
 # Run a live training smoke test or offline plan selection
 cargo run --release -p blaze-bench -- train moe --smoke
@@ -153,10 +159,12 @@ Blaze/
 │  ├─ blaze-bench/      Patched-Burn CLI runner (clap subcommands) + CLI & Metal GPU E2E tests
 │  └─ blaze-baseline/   Pristine burn-stock control CLI (own Cargo.lock via [patch], prices patch overhead)
 ├─ .github/workflows/   Linux CPU CI running just verify-cpu on every push and pull request
+├─ paper/               7-page technical white paper (blaze.tex, compiled blaze.pdf) & reproducible generate_figures.py
 ├─ patches/burn.patch   Minimal tracked diff against tracel-ai/burn@2c06be35
 ├─ scripts/             setup-burn.sh, benchmark drivers, PEP 723 rollup/agreement tools & unittest suite
-├─ results/             142 committed raw .jsonl traces, all-runs-rollup.csv, and takeover-claims.md
+├─ results/             154 committed raw .jsonl traces, all-runs-rollup.csv, and takeover-claims.md
 ├─ research/            5 dated compiler-policy packets (TVM, XLA, FusionStitching, TorchInductor)
+├─ LICENSE              Apache-2.0 license
 ├─ burn.toml            Runtime fusion & telemetry config
 └─ rust-toolchain.toml  Pinned Rust 1.96.0 + rustfmt + clippy
 ```
@@ -173,11 +181,11 @@ Each crate and top-level folder with local invariants carries a concise `<120`-l
 - **Zero-cost when disabled:** Leaving `planner = "static"` keeps the hot path indistinguishable from stock Burn (priced against pristine `blaze-baseline`).
 - **Proof before claims:** Every published figure cites its pinned Burn revision, machine, noise band, and committed `.jsonl` trace; derived horizon projections are explicitly labelled.
 
-### Current Scope & Open Boundaries
+### Current Scope & Honest Boundaries
 
-- **Single device / single Burn revision:** Measured on Apple M5 Metal at `tracel-ai/burn@2c06be35`.
-- **Short runs don't pay back:** For a 2-minute job, leave static defaults on — adaptive planning targets multi-minute to multi-hour training.
-- **Ongoing finish-line work:** M5 benchmark sweeps on `llama_mini`, `unet_tiny`, and thermal-controlled re-runs (`#2`), plus the LaTeX technical paper, `Apache-2.0` `LICENSE`, and final public-release audit (`#6`) are tracked in GitHub Issues (`#3`).
+- **Single device / single Burn revision:** All GPU performance claims are measured on Apple M5 Metal at `tracel-ai/burn@2c06be35`. The mechanism and validity contracts are backend-agnostic; exact speedup magnitudes on CUDA/Vulkan remain unmeasured here.
+- **Short runs don't pay back:** For a 2-minute job, leave static defaults on — adaptive planning targets multi-minute to multi-hour training (or repeated restarts warm-starting from `.blaze/plans.json`).
+- **Thermal asymmetry reported transparently:** Where long selection searches pre-heat a passive laptop GPU relative to cold control screens (`lstm_char` `+3.4%`, `unet_tiny` cold r1 vs. warm r2), raw measured figures are reported alongside the thermal note rather than smoothed.
 
 ### Related Work
 
@@ -193,4 +201,4 @@ Each crate and top-level folder with local invariants carries a concise `<120`-l
 
 ## License
 
-Prepared for public release under **Apache-2.0** (`#6`); currently private until the final release audit completes. Burn and CubeCL retain their upstream licenses.
+Licensed under the **Apache License, Version 2.0** — see [`LICENSE`](LICENSE). Upstream Burn and CubeCL retain their own licenses.

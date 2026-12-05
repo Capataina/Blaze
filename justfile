@@ -57,3 +57,8 @@ verify-cpu:
 build:
     @cargo build --workspace --release
     @cargo build --release --manifest-path crates/blaze-baseline/Cargo.toml
+
+# Generate vector figures from results/all-runs-rollup.csv and compile paper/blaze.pdf.
+paper:
+    @uv run paper/generate_figures.py
+    @tectonic paper/blaze.tex

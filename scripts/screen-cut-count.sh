@@ -75,10 +75,8 @@ if [ "${1:-}" = "--calibrate" ]; then
   ok=1
   # attention is recorded at 5-8 (it varies with depth) and cnn at 0.
   #
-  # mlp is 5, and the number is worth defending because this folder's own
-  # summary table said 2 until this script disagreed with it. The root
-  # CLAUDE.md's decision record is the primary source and says "8 accepted
-  # merges at 5 distinct boundaries: {2, 7, 9, 11, 12}", which is also what
+  # mlp is 5: the earlier forward-only decision record found 8 accepted
+  # merges at 5 distinct boundaries: {2, 7, 9, 11, 12}, which is also what
   # made the exhaustive 2^5 = 32-partition sweep possible. This screen
   # reproduces that boundary set exactly, at both width 1024 and width 1025,
   # so the expectation below is checked against ids rather than against a

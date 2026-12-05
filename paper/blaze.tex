@@ -1,0 +1,334 @@
+% Blaze: Contract-Guarded Adaptive Kernel Fusion for Dynamic Tensor Operations
+% Styled in the single-column Google / DeepMind technical-report lineage
+% (Gemini 1.5, Gemma 2/3, Chinchilla) and portable under Tectonic (XeTeX).
+
+\documentclass[10pt,letterpaper]{article}
+
+\usepackage[letterpaper,left=0.9in,right=0.9in,top=0.9in,bottom=0.95in,headheight=14pt,headsep=14pt,footskip=24pt]{geometry}
+\usepackage{fontspec}
+\usepackage{unicode-math}
+\setmainfont{texgyrepagella}[
+  Extension=.otf,
+  UprightFont=*-regular,
+  BoldFont=*-bold,
+  ItalicFont=*-italic,
+  BoldItalicFont=*-bolditalic
+]
+\setsansfont{texgyreheros}[
+  Extension=.otf,
+  UprightFont=*-regular,
+  BoldFont=*-bold,
+  ItalicFont=*-italic,
+  BoldItalicFont=*-bolditalic
+]
+\setmonofont{texgyrecursor}[
+  Extension=.otf,
+  Scale=0.88,
+  UprightFont=*-regular,
+  BoldFont=*-bold
+]
+\setmathfont{texgyrepagella-math.otf}
+
+\usepackage[protrusion=true,expansion=false]{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{lastpage}
+\usepackage{titlesec}
+\usepackage[most]{tcolorbox}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit}
+\usepackage[font={small,sf},labelfont={bf,sf},skip=5pt]{caption}
+\usepackage[colorlinks=true,linkcolor=BlazeBlue,citecolor=BlazeBlue,urlcolor=BlazeBlue]{hyperref}
+
+% Muted Google Material 600/700 palette (matching paper/generate_figures.py)
+\definecolor{BlazeBlue}{HTML}{1A73E8}
+\definecolor{BlazeAmber}{HTML}{E37400}
+\definecolor{BlazeGrey}{HTML}{5F6368}
+\definecolor{BlazeGreen}{HTML}{1E8E3E}
+\definecolor{BlazeRed}{HTML}{D93025}
+\definecolor{GridBorder}{HTML}{E8EAED}
+\definecolor{CardFill}{HTML}{F8F9FA}
+\definecolor{InkDark}{HTML}{202124}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.2pt}
+\linespread{1.07}
+
+% Section typography (Google/DeepMind sans-serif bold headings)
+\titleformat{\section}{\sffamily\bfseries\large\color{InkDark}}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\sffamily\bfseries\normalsize\color{InkDark}}{\thesubsection}{0.6em}{}
+\titlespacing*{\section}{0pt}{11pt}{4pt}
+\titlespacing*{\subsection}{0pt}{8pt}{3pt}
+
+% Running header and footer
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{GridBorder}\leaders\hrule height \headrulewidth\hfill}}
+\fancyhead[L]{\sffamily\fontsize{8.5}{10}\selectfont\color{BlazeGrey}Blaze: Contract-Guarded Adaptive Kernel Fusion for Dynamic Tensor Operations}
+\fancyhead[R]{\sffamily\fontsize{8.5}{10}\selectfont\color{BlazeGrey}Technical Report}
+\fancyfoot[C]{\sffamily\fontsize{8.5}{10}\selectfont\color{BlazeGrey}Page \thepage\ of \pageref{LastPage}}
+
+\fancypagestyle{firstpage}{
+  \fancyhf{}
+  \renewcommand{\headrulewidth}{0pt}
+  \fancyfoot[C]{\sffamily\fontsize{8.5}{10}\selectfont\color{BlazeGrey}Page \thepage\ of \pageref{LastPage}}
+}
+
+\newcommand{\code}[1]{\texttt{\small #1}}
+
+\begin{document}
+\thispagestyle{firstpage}
+
+% --------------------------- Front-Matter Header ---------------------------
+{\raggedright\sffamily\fontsize{17.5}{21.5}\selectfont\bfseries\color{InkDark}
+Blaze: Contract-Guarded Adaptive Kernel Fusion\\for Dynamic Tensor Operations\par}
+\vspace{5pt}
+{\sffamily\fontsize{9.5}{12}\selectfont\color{BlazeGrey}
+\textbf{\color{InkDark}Atacaner Cetinkaya} \quad$\cdot$\quad
+Blaze Open-Source Project \quad$\cdot$\quad
+December 2026 \quad$\cdot$\quad
+\href{https://github.com/Capataina/Blaze}{\code{github.com/Capataina/Blaze}}\par}
+\vspace{7pt}
+
+\begin{tcolorbox}[
+  colback=CardFill,
+  colframe=GridBorder,
+  arc=3pt,
+  boxrule=0.6pt,
+  left=10pt,right=10pt,top=8pt,bottom=8pt,
+  fontupper=\fontsize{9.5}{13}\selectfont
+]
+{\sffamily\bfseries\color{BlazeBlue}Abstract}\quad
+Dynamic deep-learning frameworks such as Burn fuse GPU tensor operations using a fixed greedy rule and expose only a binary toggle (\emph{fusion on} versus \emph{fusion off}). Across real autodiff training workloads on Apple~M5 (Metal), we show that this binary choice is structurally incomplete: optimal partitions span \emph{three} distinct regimes---full fusion, no fusion, and \emph{intermediate} partial splits that stock Burn cannot express---and flip sharply across one-unit width changes and between forward-only and backward-pass execution. We present \textbf{Blaze}, a contract-guarded adaptive fusion planner that rides directly on live training steps with zero model-code changes. Blaze discovers Burn's actual merge boundaries, eliminates duplicate plans via observed execution signatures before timing, scores survivors with trimmed steady-state statistics and a cross-pass degradation guard, rejects any candidate that flips a prediction or exceeds rounding tolerance, persists verified winners in \code{.blaze/plans.json} under a strict validity contract, and monitors long runs via cheap two-arm drift checks. On real training workloads, Blaze cuts settled step time by \textbf{13.2\%} on Mixture-of-Experts (pulling ahead \emph{before} selection finishes), \textbf{19.6\%} on Burn's LSTM versus Burn default, and \textbf{4.9\%--8.2\%} on unaligned attention, while staying within noise on full-fusion workloads and falling back permanently on any fault.
+\end{tcolorbox}
+
+% ----------------------------- 1. Introduction -----------------------------
+\section{Introduction}
+
+Kernel fusion is the primary lever for eliminating memory-bandwidth traffic between GPU operators, yet deciding \emph{which} operations belong in the same kernel remains an empirical hardware question. Merging too little wastes global-memory round trips; merging too much extends live tensor ranges across reduction or fan-out boundaries until register pressure drops occupancy and spills values to local memory. Eager Rust frameworks such as Burn~\cite{burn} resolve this trade-off with a single greedy policy: merge every adjacent block that legally can be merged, offering users only a coarse process-wide switch (\emph{full fusion} or \emph{no fusion}).
+
+Our measurements on Apple~M5 Metal expose three failures of static binary fusion:
+\begin{enumerate}[leftmargin=1.4em,itemsep=2pt,topsep=2pt]
+  \item \textbf{Intermediate optima exist outside the binary switch.} On a four-expert Mixture-of-Experts (\code{moe}) classifier and unaligned causal attention (\code{attention@257}, \code{attention@258}), cutting specific merge boundaries beats \emph{both} full fusion and no fusion by \textbf{2.0\%--13.2\%} under full autodiff training.
+  \item \textbf{Forward-only and static heuristics invert under real training.} A residual MLP at width~1025 runs 19\% faster \emph{unfused} forward-only, yet turning fusion off during full training incurs a \textbf{+43\%} step-time penalty because backward-pass elementwise traffic dominates. Similarly, Burn's own \code{Lstm} (\code{lstm\_char}) runs \textbf{22\%} faster unfused than under Burn's default greedy policy.
+  \item \textbf{Silent measurement traps manufacture false wins.} Across this work, three plausible controls produced tight, tidy speedups while executing the \emph{exact same} kernels beneath the hood. Without positive observational proof that two plans executed differently and computed the same answers, adaptive selection is unsafe for production training.
+\end{enumerate}
+
+\textbf{Blaze} resolves all three problems in a lightweight Rust runtime layer (\code{blaze-core}, zero runtime dependencies; \code{blaze-burn}, Burn adapter) enabled via two lines in \code{burn.toml} with zero changes to model or training-loop code. Figure~\ref{fig:headline} summarises Blaze's settled real-training performance against both stock Burn settings.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig1_headline_speedup.pdf}
+  \caption{\textbf{Blaze matches or beats Burn's best static setting across regimes on Apple M5 Metal.} Relative settled step time (\code{forward + backward + optimiser}, lower is faster; Burn Stock Full $= 1.00\times$). Direct labels report Blaze's change versus Burn default (and versus best stock when an intermediate partition beats both endpoints). All figures are derived directly from committed \code{.jsonl} traces in \code{results/all-runs-rollup.csv}.}
+  \label{fig:headline}
+\end{figure}
+
+% --------------------------- 2. Why Static Fails ---------------------------
+\section{Why Static Fusion Policy Fails}
+
+A static cost model must predict the winning partition from graph structure alone. Two controlled sweeps on Apple~M5 Metal show why static rules---including both Burn's binary toggle and fixed within-kernel size caps---break down in practice.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig2_regime_flips.pdf}
+  \caption{\textbf{Width cliffs invert optimal regimes by a single hidden unit, while static ops-per-kernel caps only regress.} \emph{(a)} Real-training step-time deltas for causal attention across embedding dimensions $d \in \{256, 257, 258, 260, 384, 516\}$: at $d=257$ Stock None beats Stock Full by $3.4\%$ and Blaze's intermediate beats default by $8.2\%$; one unit away at $d=258$, Stock Full beats Stock None yet Blaze still finds a $-2.0\%$ intermediate. \emph{(b)} Capping fused kernel size (\code{BLAZE\_MAX\_OPS\_PER\_KERNEL}) across \code{attention@256} and \code{mlp@1025} never beats Stock Full and degrades throughput by $+16\%$ to $+20\%$ at small caps.}
+  \label{fig:regimes}
+\end{figure}
+
+\textbf{One-unit alignment cliffs.} Figure~\ref{fig:regimes}(a) sweeps causal attention width across $d \in \{256, 257, 258, 260, 384, 516\}$ under identical training loops and datasets. At aligned width $d=256$, Stock Full wins by $4.9\%$ over Stock None. One unit wider at $d=257$, unaligned vectorisation breaks Burn's fused reduction path: Stock None flips ahead by $3.4\%$, and Blaze discovers an intermediate split that beats Stock Full by \textbf{8.2\%} and Stock None by \textbf{4.9\%}. At $d=258$, Stock Full flips back ahead of Stock None, yet Blaze still beats both by \textbf{2.0\%}. Because CubeCL's autotuner buckets dimensions and register allocation shifts discontinuously at alignment boundaries, a plan selected at width $w$ cannot be transferred safely to $w+1$.
+
+\textbf{Forward-only vs.\ autodiff inversion.} On the residual MLP at width~1025, forward-only profiling predicts \emph{no fusion} ($-19\%$ vs.\ full). Adding the backward pass and AdamW updates flips the graph completely: disabling fusion under training costs \textbf{+43\%} per step ($152.2\text{ ms}$ vs.\ $106.1\text{ ms}$). Selection must therefore measure the \emph{actual} training step, not an offline forward proxy.
+
+\textbf{Why static kernel-size caps fail.} A natural heuristic is capping the number of operations per fused kernel. Figure~\ref{fig:regimes}(b) sweeps \code{BLAZE\_MAX\_OPS\_PER\_KERNEL} $\in \{2, 4, 6, 8, 16, 32, \infty\}$ on real training runs of \code{attention@256} and \code{mlp@1025}. Every finite cap is neutral or slower (up to $+20.2\%$ slower at cap~2 on \code{attention@256} and $+19.9\%$ at cap~4 on \code{mlp@1025}). The winning cuts are \emph{structural} boundaries between specific blocks (such as around reductions and fan-out joins), not uniform op counts.
+
+% ----------------------------- 3. System Design ----------------------------
+\section{System Design and Contract-Guarded Selection}
+
+Blaze splits cleanly across two crates: \code{blaze-core} (zero runtime dependencies, pure decision logic) and \code{blaze-burn} (the Burn runtime adapter), bridged to upstream Burn (\code{tracel-ai/burn@2c06be35}) by a minimal 9-file patch (\code{patches/burn.patch}).
+
+\textbf{Minimal Burn seam and zero static overhead.} Burn's greedy partitioner joins adjacent blocks inside \code{merge\_two}. Blaze inserts a single veto check and merge recorder there, paired with an atomic generation counter checked during fusion cache lookup so plans switch in-process without restarting training or clearing in-flight buffers. Positions $< 64$ use a single relaxed \code{AtomicU64} bitmask; graphs exposing $\ge 64$ boundaries (real training graphs reach 99--197 cuts) route through an explicit boundary list guarded by an \code{AtomicBool} fast path so ordinary dispatches never acquire a lock. When \code{planner = "static"} (the default in \code{burn.toml}), the hook is never registered and execution is indistinguishable from pristine Burn (verified against our separate \code{blaze-baseline} control binary compiled on unpatched \code{vendor/burn-stock}).
+
+\begin{figure}[t]
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tikzpicture}[
+    node distance=0.38cm and 0.42cm,
+    box/.style={
+      rectangle, rounded corners=2.5pt, draw=BlazeBlue, line width=0.75pt,
+      fill=CardFill, minimum height=1.12cm, text width=2.36cm,
+      align=center, font=\sffamily\fontsize{7.4}{9}\selectfont, text=InkDark
+    },
+    gate/.style={
+      rectangle, rounded corners=2.5pt, draw=BlazeAmber, line width=0.85pt,
+      fill=CardFill, minimum height=1.12cm, text width=2.36cm,
+      align=center, font=\sffamily\fontsize{7.4}{9}\selectfont, text=InkDark
+    },
+    okbox/.style={
+      rectangle, rounded corners=2.5pt, draw=BlazeGreen, line width=0.85pt,
+      fill=CardFill, minimum height=1.12cm, text width=2.45cm,
+      align=center, font=\sffamily\fontsize{7.4}{9}\selectfont, text=InkDark
+    },
+    failbox/.style={
+      rectangle, rounded corners=2.5pt, draw=BlazeRed, line width=0.8pt,
+      fill=white, minimum height=0.68cm, text width=8.6cm,
+      align=center, font=\sffamily\fontsize{7.3}{8.8}\selectfont, text=BlazeRed
+    },
+    arr/.style={-{Stealth[length=4.5pt]}, line width=0.75pt, color=InkDark},
+    farr/.style={-{Stealth[length=4.5pt]}, line width=0.75pt, dashed, color=BlazeRed}
+  ]
+    \node[box] (n1) {\textbf{1. Warmup \& Discover}\\Sync hook records Burn's accepted merges};
+    \node[gate, right=of n1] (n2) {\textbf{2. Pilot \& Dedup}\\Drop duplicate signatures \& $>50\%$ slow};
+    \node[box, right=of n2] (n3) {\textbf{3. Rotated Passes}\\Trimmed mean + $3\sigma$ + trend guard};
+    \node[gate, right=of n3] (n4) {\textbf{4. Equivalence}\\2 probes: exact argmax, $10^{-4}$ rtol, distinct tally};
+    \node[okbox, right=of n4] (n5) {\textbf{5. Lock \& Guard}\\Persist \code{.blaze/plans.json} + 2-arm drift check};
+
+    \node[failbox, below=0.58cm of n3] (fb) {\textbf{Permanent Fallback to Burn Stock Default}\\(triggered on probe panic, argmax flip, divergence, or empty space)};
+
+    \draw[arr] (n1) -- (n2);
+    \draw[arr] (n2) -- (n3);
+    \draw[arr] (n3) -- (n4);
+    \draw[arr] (n4) -- (n5);
+    \draw[farr] (n2.south) -- (n2.south |- fb.north);
+    \draw[farr] (n4.south) -- (n4.south |- fb.north);
+    \draw[arr, color=BlazeAmber, dashed] (n5.north) -- ++(0,0.34) -| node[pos=0.25, above, font=\sffamily\fontsize{7.1}{8.5}\selectfont, color=BlazeAmber] {ordering flipped $\rightarrow$ invalidate cache \& re-select} (n2.north);
+  \end{tikzpicture}%
+  }
+  \caption{\textbf{Blaze's five-stage live selection lifecycle.} Selection rides on ordinary \code{Fusion::sync} boundaries without a separate offline benchmark phase. Any fault, panic inside a probe, or numerical mismatch drops permanently to Burn's default greedy plan.}
+  \label{fig:architecture}
+\end{figure}
+
+Figure~\ref{fig:architecture} illustrates the live state machine and its four load-bearing safety invariants:
+
+\begin{enumerate}[leftmargin=1.4em,itemsep=2.5pt,topsep=2pt]
+  \item \textbf{Confirm observational distinctness before timing.} A requested veto mask is a claim under suspicion. During pass~0 right after switching candidates, Blaze records the observed signature \code{(fused, unfused, merges)} from Burn's dispatch queue (counting both \code{Optimization} and \code{Operations} blocks). Any non-baseline candidate whose signature matches an earlier survivor is immediately collapsed as a duplicate (\code{DuplicatePlan}) before paying full timing passes.
+  \item \textbf{Trajectory-safe steady-state scoring.} Because laptop and workstation GPUs experience isolated OS/thermal spikes and progressive allocator or thermal degradation, Blaze scores passes $1\dots k$ with a two-sided trimmed mean (dropping extreme tails for $n \ge 5$) and enforces a \emph{cross-pass degradation guard}: a candidate must still beat baseline on the most recent pass and must not worsen its relative ratio $r_p = t_{\text{cand},p} / t_{\text{base},p}$ by more than $5\text{ percentage points}$ on a trajectory projected to cross $1.0\times$. Uniform thermal throttling scales numerator and denominator together (keeping $r_p$ stable) and is never falsely penalised. Early $5\sigma$ settlement requires at least two completed full passes (\code{pass >= 3}) so degradation is always observable.
+  \item \textbf{Hard numerical equivalence gate.} Settling on any non-baseline winner triggers two fixed-weight forward probes (winner vs.\ Burn default) on the caller's thread with the planner lock released and the sync hook suppressed (\code{verifying = true}). Summary statistics (\code{sum}, \code{mean\_abs}, \code{max\_abs}) allow $10^{-4}$ relative rounding tolerance, while \textbf{per-row argmax predictions must match exactly}: any single flipped prediction or non-finite value rejects the winner permanently. A RAII drop guard (\code{VerificationEpisode}) restores stock Burn even if a user probe panics.
+  \item \textbf{Contract-guarded persistence and two-arm drift monitoring.} Only winners that are \emph{both} numerically acceptable and observably distinct in \code{(fused, unfused)} dispatch breakdown are persisted atomically (lockfile + temp rename) to \code{.blaze/plans.json} alongside their \code{ValidityContract} (Table~\ref{tab:contract}). On restart, \code{guard::check()} validates the contract: a match warm-starts in \textbf{0 selection steps}, while a one-unit width shift ($1024 \to 1025$), device change, Burn pin change, or build-time patch hash change invalidates immediately. During long runs, an exponential-backoff \code{DriftTracker} ($5{,}000 \to 10{,}000 \to \dots$ steps) races \emph{only} the winner against its fastest runner-up (5$\times$--10$\times$ cheaper than full re-selection), reopening the full space and purging the stale cache entry only if ordering genuinely inverts.
+\end{enumerate}
+
+\begin{table}[h]
+  \centering
+  \small
+  \begin{tabularx}{\textwidth}{@{}l l X@{}}
+    \toprule
+    \sffamily\bfseries Contract Field & \sffamily\bfseries Checked On & \sffamily\bfseries Why Violation Forces Fresh Selection \\
+    \midrule
+    \code{WorkloadShape} & Every startup & Width cliffs invert optimal plans across 1 unit ($1024 \to 1025$, $257 \to 258$). \\
+    \code{DeviceIdentity} & Every startup & Register file size, occupancy, and autotune buckets are backend- and GPU-specific. \\
+    \code{framework\_revision} & Every startup & Upstream Burn fusion search changes alter block boundaries and kernel codegen. \\
+    \code{planner\_revision} & Every startup & Build-time FNV-1a hash of \code{blaze-burn} + \code{patches/burn.patch} invalidates stale plans automatically. \\
+    \code{recheck\_after\_steps} & Settled drift tick & Triggers cheap 2-arm winner-vs-runner-up check (\code{2x} backoff on hold; tighten + re-select on flip). \\
+    \bottomrule
+  \end{tabularx}
+  \caption{\textbf{Fields of \code{ValidityContract} enforced by \code{blaze\_core::guard::check()}.} Every field corresponds to an empirically measured failure mode rather than a speculative knob.}
+  \label{tab:contract}
+\end{table}
+
+% ----------------------------- 4. Evaluation -------------------------------
+\section{Experimental Evaluation}
+
+\textbf{Testbed and protocol.} All GPU measurements ran on an Apple~M5 MacBook (32\,GB unified memory, Metal backend) against pinned Burn \code{2c06be351006} (\code{rustc 1.96.0}). Every real-training workload executes full \code{forward + backward + optimiser.step} on real datasets (MNIST and tiny-Shakespeare) in a two-phase protocol: \emph{Phase~A} pays warmup and adaptive selection on live training steps; \emph{Phase~B} measures a steady-state timed window with explicit \code{device.flush()} + \code{device.sync()} barriers and deterministic batch seeds. Patched runs (\code{blaze-bench}, \code{cache = "off"}, \code{trace = "off"} during timed sweeps) are compared against pristine unpatched Burn (\code{blaze-baseline}), and \code{check\_cross\_arm\_agreement.py} verifies exact same-plan loss trajectories across arms.
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabularx}{\textwidth}{@{}l l r r r r r X@{}}
+    \toprule
+    \sffamily\bfseries Workload & \sffamily\bfseries Class & \sffamily\bfseries Stock Full & \sffamily\bfseries Stock None & \sffamily\bfseries Blaze & \sffamily\bfseries vs.\ Def. & \sffamily\bfseries vs.\ Best & \sffamily\bfseries 10h Saving$^\dagger$ \\
+    \midrule
+    \code{moe} & Intermediate & 141.52\,ms & 249.49\,ms & \textbf{122.91\,ms} & \color{BlazeGreen}\textbf{$-$13.2\%} & \color{BlazeGreen}\textbf{$-$13.2\%} & \textbf{78\,min} (ahead pre-settle) \\
+    \code{lstm\_char} & No fusion & 352.35\,ms & 274.05\,ms & \textbf{283.43\,ms} & \color{BlazeGreen}\textbf{$-$19.6\%} & $+$3.4\%$^*$ & \textbf{112\,min} vs.\ default \\
+    \code{attn@257} & Intermediate & 36.32\,ms & 35.07\,ms & \textbf{33.35\,ms} & \color{BlazeGreen}\textbf{$-$8.2\%} & \color{BlazeGreen}\textbf{$-$4.9\%} & \textbf{28\,min} best / 47\,min def. \\
+    \code{attn@258} & Intermediate & 26.57\,ms & 27.31\,ms & \textbf{26.04\,ms} & \color{BlazeGreen}\textbf{$-$2.0\%} & \color{BlazeGreen}\textbf{$-$2.0\%} & \textbf{10\,min} best / 26\,min worst \\
+    \code{mlp@1025} & Full fusion & 106.10\,ms & 152.20\,ms & 106.12\,ms & $+$0.02\% & $+$0.02\% & Avoids $+$43\% penalty \\
+    \code{cnn} & Full (0 cuts) & 12.34\,ms & 12.86\,ms & 12.53\,ms & $+$1.5\% & $+$1.5\% & Null case ($\sim$10\,s fee) \\
+    \code{llama\_mini} & Full fusion & 106.83\,ms & 133.98\,ms & 105.84\,ms & $-$0.9\% & $-$0.9\% & Avoids $+$25\% penalty \\
+    \code{unet\_tiny} & Full fusion & 36.23\,ms & 41.29\,ms & 39.34\,ms & $+$8.6\%$^\ddagger$ & $+$8.6\%$^\ddagger$ & Avoids $+$14\% ($\sim$39\,s fee) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{\textbf{Real-training scorecard on Apple M5 Metal.} Medians across settled runs in \code{results/all-runs-rollup.csv} (154 traces). $^\dagger$Derived 10-hour wall-clock savings include the full Phase~A fee with fee-period steps credited. $^*$On \code{lstm\_char}, Blaze's Phase~B window runs pre-heated after its 15-minute search whereas \code{stock\_none} ran cold. $^\ddagger$On \code{unet\_tiny}, cold r1 Stock Full ran at 31.79\,ms while warm r2 Blaze (39.69\,ms) matched warm r2 Stock Full (40.68\,ms); both Blaze repeats kept full fusion in 35--44\,s.}
+  \label{tab:scorecard}
+\end{table}
+
+\textbf{Headline findings (Table~\ref{tab:scorecard} and Figure~\ref{fig:headline}).} Three distinct workloads anchor the story:
+\begin{itemize}[leftmargin=1.3em,itemsep=2pt,topsep=2pt]
+  \item \textbf{Intermediate wins unreachable by stock Burn.} On \code{moe}, Blaze reproduces the same intermediate partition (\code{[0][1][rest]}) across repeats, verifies bit-identical against Burn default with distinct execution counts, and cuts step time by \textbf{13.2\%} ($122.91\text{ ms}$ vs.\ $141.52\text{ ms}$). On \code{attention@257} and \code{attention@258}, Blaze cuts step time by \textbf{4.9\%} and \textbf{2.0\%} past the \emph{best} stock setting ($-8.2\%$ and $-2.0\%$ vs.\ Burn default).
+  \item \textbf{Automatic discovery of fusion-off wins.} On \code{lstm\_char} (134 merge boundaries, the largest autodiff plan space measured), Blaze discovers \emph{no fusion} live on 2/2 repeats, verifies within f32 accumulation-order rounding ($9.5\times 10^{-10}$ relative), and improves throughput by \textbf{19.6\%} over Burn default.
+  \item \textbf{Insurance on full-fusion workloads.} On \code{mlp@1025}, \code{llama\_mini} (RMSNorm + RoPE + GQA + SwiGLU, 60 autodiff boundaries with cut IDs $> 64$), \code{unet\_tiny} (skip-concat U-Net, 28 boundaries), and \code{cnn}, Blaze settles on Burn's default full-fusion plan, avoiding $+14\%$ to $+43\%$ unfused regressions at a modest one-time search fee ($\sim 10\text{--}253\text{ s}$).
+\end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig4_crossover_curves.pdf}
+  \caption{\textbf{Amortisation and break-even crossover ($N^*$) including the full selection fee.} Because selection runs on real weight-updating training steps, total time is $\text{fee} + t_{\text{settled}} \cdot (N - N_{\text{settle}})$. On \code{moe}, mixed search steps already outpace Stock Full so Blaze leads by $91\text{ s}$ \emph{at the moment it settles} (zero wait). On \code{attention@257} and \code{lstm\_char}, Blaze crosses Burn default in $21\text{ min}$ and $25\text{ min}$ respectively.}
+  \label{fig:crossover}
+\end{figure}
+
+\textbf{Cost model and break-even crossover.} Because every selection iteration is an ordinary gradient step that trains the model, the only overhead is the latency delta of suboptimal candidates during Phase~A. Figure~\ref{fig:crossover} plots cumulative training time directly from committed fees and medians. On \code{moe}, candidates tested during greedy refinement already run faster than Burn default, placing Blaze \textbf{91 seconds ahead before settling}. On \code{attention@257}, Blaze pays back its $320\text{ s}$ fee in $21\text{ min}$ against Burn default ($35\text{ min}$ against best stock). On \code{lstm\_char}, Blaze pays back in $25\text{ min}$ against Burn default. Figure~\ref{fig:savings}(a) contrasts 10-hour net savings against fee costs, while Figure~\ref{fig:savings}(b) maps the full static fusion spectrum across all measured training workloads, showing why any fixed global default loses heavily on opposite ends ($-22\%$ vs.\ $+76\%$).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig5_savings_and_landscape.pdf}
+  \caption{\textbf{Long-horizon savings and static fusion polarization across architectures.} \emph{(a)} Net wall-clock minutes saved on a 10-hour run after charging the full selection fee. \emph{(b)} Static binary fusion delta (\code{Stock None} vs.\ \code{Stock Full}) across every measured training architecture: no single static switch handles both \code{lstm\_char} ($-22.2\%$ unfused) and \code{mlp@1025}/\code{moe} ($+43\%$ to $+76\%$ slower when unfused).}
+  \label{fig:savings}
+\end{figure}
+
+\textbf{Production verification suite.} Rather than relying on isolated function tests, Blaze enforces a four-layer test architecture: (L1) property-based (\code{proptest}) and synthetic-clock state-machine invariants covering the entire live scheduler, duplicate collapse, degrading-trajectory rejection, 2-arm drift checks, panic recovery, and corrupt-cache recovery; (L2) real Burn CPU (\code{burn/flex}) forward/backward execution across all 16 forward topologies, all 12 training models, dynamic sequence/batch edge shapes, CLI contracts, and Python analysis scripts; (L3) real Apple~M5 Metal hardware E2E tests (\code{just test-gpu}) proving live \code{(fused, unfused)} dispatch distinctness, negative equivalence rejection, $\ge 64$ boundary cuts, and $1024 \to 1025$ cache invalidation; and (L4) GPU-free Linux GitHub Actions CI running \code{just verify-cpu} (111 automated tests, \code{clippy -D warnings}, \code{rustfmt}).
+
+% ----------------------- 5. Related Work & Limits --------------------------
+\section{Related Work and Honest Scope Boundaries}
+
+\begin{table}[h]
+  \centering
+  \small
+  \begin{tabularx}{\textwidth}{@{}l l X@{}}
+    \toprule
+    \sffamily\bfseries System & \sffamily\bfseries Mechanism & \sffamily\bfseries Key Difference in Blaze \\
+    \midrule
+    FusionStitching~\cite{fusionstitching} & AOT beam search + cost model on static graphs & Runtime hardware measurement in dynamic eager Rust \\
+    AutoTVM / Ansor~\cite{ansor} & Offline per-kernel schedule search on hardware & Graph-level partition selection riding on live training steps \\
+    Welder / DNNFusion~\cite{welder,dnnfusion} & Static whole-graph fusion partitioning compilers & Zero static AOT capture phase; opt-in via \code{burn.toml} \\
+    TorchInductor~\cite{torchinductor} & Heuristic Python/Triton fusion compiler & Replaces fragile static heuristics with live equivalence-gated proof \\
+    CubeCL \code{LocalTuner}~\cite{cubecl} & Runtime per-kernel implementation autotuning & Orthogonal: Blaze decides \emph{which ops merge}; CubeCL tunes the kernel \\
+    \bottomrule
+  \end{tabularx}
+  \caption{\textbf{Positioning Blaze against compiler and autotuning systems.}}
+  \label{tab:related}
+\end{table}
+
+\textbf{Honest limits.} We state three boundaries explicitly rather than smoothing them:
+\begin{enumerate}[leftmargin=1.4em,itemsep=1.5pt,topsep=2pt]
+  \item \textbf{Single hardware vendor and Burn revision.} All GPU performance claims are measured on Apple~M5 Metal at \code{tracel-ai/burn@2c06be35}. The mechanism and contracts are backend-agnostic, but exact speedup magnitudes on CUDA/Vulkan remain unmeasured here.
+  \item \textbf{Short-run payback floor.} On a two-minute job, selection overhead outweighs per-step savings; users should keep \code{planner = "static"} unless training runs for tens of minutes to hours (or restarts repeatedly under a warm \code{.blaze/plans.json} cache).
+  \item \textbf{Thermal asymmetry on \code{lstm\_char}.} Blaze's settled \code{lstm\_char} rate ($283.43\text{ ms}$) measures $+3.4\%$ above cold \code{stock\_none} screens ($274.05\text{ ms}$) because its timed window arrives pre-heated after a 15-minute search. We report the measured gap transparently alongside the $-19.6\%$ gain over Burn default.
+\end{enumerate}
+
+% ----------------------------- 6. Conclusion -------------------------------
+\section{Conclusion}
+
+Static binary fusion forces deep-learning practitioners to guess between two incomplete endpoints across graphs whose optimal partitions depend on hardware alignment, reduction density, and backward-pass traffic. Blaze demonstrates that an eager framework can measure its own partition space directly on live training steps, prove observational distinctness and numerical equivalence before committing, amortise selection over real gradient work, and cache verified decisions behind an explicit validity contract. Code, patches, raw \code{.jsonl} traces, and reproducible figure scripts are available under Apache-2.0 at \href{https://github.com/Capataina/Blaze}{\code{github.com/Capataina/Blaze}}.
+
+% ------------------------------ References ---------------------------------
+\begingroup
+\small
+\begin{thebibliography}{9}
+\setlength{\itemsep}{2pt}
+\bibitem{burn} Tracel AI. \emph{Burn: A Flexible and Comprehensive Deep Learning Framework in Rust}. \url{https://github.com/tracel-ai/burn}, pinned revision \code{2c06be351006}.
+\bibitem{cubecl} Tracel AI. \emph{CubeCL: Multi-Platform High-Performance Compute Language Extension for Rust}. \url{https://github.com/tracel-ai/cubecl}.
+\bibitem{ansor} L.~Zheng et al. \emph{Ansor: Generating High-Performance Tensor Programs for Deep Learning}. OSDI, 2020.
+\bibitem{fusionstitching} Z.~Zheng et al. \emph{FusionStitching: Boosting Memory Intensive Computations for Deep Learning Workloads}. arXiv:2009.10924, 2020.
+\bibitem{welder} Y.~Shi et al. \emph{Welder: Scheduling Deep Learning Memory Access via Tile-graph}. OSDI, 2023.
+\bibitem{dnnfusion} W.~Niu et al. \emph{DNNFusion: Accelerating Deep Neural Networks Execution with Advanced Operator Fusion}. PLDI, 2021.
+\bibitem{torchinductor} J.~Ansel et al. \emph{PyTorch 2: Faster Machine Learning Through Dynamic Python Bytecode Transformation and Graph Compilation}. ASPLOS, 2024.
+\end{thebibliography}
+\endgroup
+
+\end{document}

@@ -260,7 +260,7 @@ impl Default for QkRmsNormBlockShape {
         // At depth 8 the block presents 40 reduction sites per forward pass.
         //
         // DIM 256 rather than a larger width, and this is not a free choice.
-        // The width sweep recorded in ../../CLAUDE.md found the attention
+        // The recorded width sweep found the attention
         // family pays for fusion ONLY at width 256: at 257, 258 and 384 the
         // unfused endpoint wins outright, by 8% to 29% at 19-100x the noise
         // band. This block contains an attention sub-block, so any other width

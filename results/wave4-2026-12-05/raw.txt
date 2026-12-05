@@ -1,0 +1,12 @@
+TRAIN arch=unet_tiny arm=stock_full repeat=1 steps=927 fee_s=1.3552 window_steps=909 window_s=30.0001 median_ms=31.7925 band_pct=15.8779 smoke=false
+TRAIN arch=unet_tiny arm=stock_none repeat=1 steps=886 fee_s=1.5078 window_steps=869 window_s=30.0307 median_ms=34.5010 band_pct=1.7364 smoke=false
+TRAIN arch=unet_tiny arm=blaze_adaptive repeat=1 steps=1763 fee_s=34.6602 window_steps=794 window_s=30.0248 median_ms=38.9793 band_pct=12.6134 smoke=false
+TRAIN arch=unet_tiny arm=blaze_adaptive repeat=2 steps=1776 fee_s=44.1141 window_steps=747 window_s=30.0038 median_ms=39.6924 band_pct=9.9883 smoke=false
+TRAIN arch=unet_tiny arm=stock_none repeat=2 steps=580 fee_s=1.8293 window_steps=563 window_s=30.0320 median_ms=48.0849 band_pct=45.2763 smoke=false
+TRAIN arch=unet_tiny arm=stock_full repeat=2 steps=671 fee_s=3.4193 window_steps=653 window_s=30.0061 median_ms=40.6761 band_pct=46.3830 smoke=false
+TRAIN arch=llama_mini arm=stock_full repeat=1 steps=262 fee_s=10.5714 window_steps=244 window_s=30.0361 median_ms=119.0246 band_pct=11.5631 smoke=false
+TRAIN arch=llama_mini arm=stock_none repeat=1 steps=217 fee_s=7.6539 window_steps=200 window_s=30.1138 median_ms=148.2415 band_pct=15.4354 smoke=false
+TRAIN arch=llama_mini arm=blaze_adaptive repeat=1 steps=2181 fee_s=253.0492 window_steps=257 window_s=30.0835 median_ms=105.8411 band_pct=33.4814 smoke=false
+TRAIN arch=llama_mini arm=blaze_adaptive repeat=2 steps=4416 fee_s=420.0740 window_steps=307 window_s=30.0474 median_ms=97.5598 band_pct=3.3085 smoke=false
+TRAIN arch=llama_mini arm=stock_none repeat=2 steps=268 fee_s=3.8623 window_steps=251 window_s=30.0701 median_ms=119.7139 band_pct=3.6887 smoke=false
+TRAIN arch=llama_mini arm=stock_full repeat=2 steps=333 fee_s=4.0938 window_steps=316 window_s=30.0396 median_ms=94.6380 band_pct=3.8078 smoke=false

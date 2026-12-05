@@ -6,7 +6,8 @@ Every published Blaze figure is traceable directly to a raw `.jsonl` trace in th
 
 - `real-workloads-2026-08-25/` — 27 real-training traces (`cnn`, `mlp`, `attention` × 3 arms × 3 repeats) plus `raw.txt` and `stderr.log`.
 - `night-block-2026-08-25/` — 115 additional traces spanning `moe`, `lstm_char`, `contrastive`, `gemm`, `gpt_mini`, `resnet_mini`, `autoencoder`, `attention@257/258/260`, and cap sweeps.
-- `all-runs-rollup.csv` — 142-row flat index regenerated exclusively by `uv run scripts/rebuild-results-rollup.py`.
+- `wave4-2026-12-05/` — 12 real-training traces (`llama_mini` and `unet_tiny` × 3 arms × 2 alternating repeats, 30 s windows).
+- `all-runs-rollup.csv` — 154-row flat index regenerated exclusively by `uv run scripts/rebuild-results-rollup.py`.
 - `takeover-claims.md` — derived crossover (`N*`) and long-horizon savings computed explicitly from committed medians.
 
 ## Invariants
