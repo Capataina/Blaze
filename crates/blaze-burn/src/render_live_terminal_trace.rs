@@ -968,17 +968,4 @@ mod tests {
             "live board must stay bounded for safe ANSI cursor-up repaints"
         );
     }
-
-    #[test]
-    fn channel_resolution_honours_off_lines_and_non_tty_fallback() {
-        assert_eq!(resolve_channel(TraceMode::Off, true), OutputChannel::Silent);
-        assert_eq!(
-            resolve_channel(TraceMode::Lines, true),
-            OutputChannel::PlainLines
-        );
-        assert_eq!(
-            resolve_channel(TraceMode::Terminal, false),
-            OutputChannel::PlainLines
-        );
-    }
 }

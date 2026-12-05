@@ -24,11 +24,15 @@ Legacy `--train <ARCH>` and `BLAZE_BRANCH` invocations remain supported for exis
   - `run_offline_plan_selection.rs` — exhaustive/sampled selection and 7-architecture reproduction suite.
   - `observe_live_adaptive_runtime.rs` — forward-loop live adaptive observation.
   - `observe_adaptive_training.rs` — `AdaptivePlannerObserver` bridging the training loop to `blaze-burn`.
+- `tests/`:
+  - `verify_cli_and_trace_contract.rs` — Layer 2 CLI binary tests (`--help`, flag validation, legacy `--train`).
+  - `verify_metal_gpu_e2e.rs` — Layer 3 real Apple Metal GPU hardware E2E tests (`just test-gpu`).
 
 ## Verification
 
 ```bash
 just verify
+just test-gpu
 just verify-baseline
 just verify-cpu
 ```

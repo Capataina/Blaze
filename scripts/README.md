@@ -11,8 +11,9 @@ Outer-loop orchestration scripts for reconstructing vendored Burn checkouts, run
 - `measure-crossover.sh`, `measure-fusion-worth.sh`, `sweep-batch-size.sh`, `sweep-ops-per-kernel.sh`, `screen-cut-count.sh` — targeted forward-bench sweeps.
 - `rebuild-results-rollup.py` — transcribes all committed `.jsonl` run headers/summaries into `results/all-runs-rollup.csv` (`uv run scripts/rebuild-results-rollup.py`).
 - `check_cross_arm_agreement.py` — verifies loss/accuracy trajectory parity across `stock_full`, `stock_none`, and `blaze_adaptive` traces (`uv run scripts/check_cross_arm_agreement.py`).
+- `tests/test_analysis_scripts.py` — `unittest` suite verifying cross-arm agreement (matching, diverging, `null` loss, disjoint steps) and `rebuild-results-rollup.py` (`results/raw/` exclusion) via `just test-scripts`.
 
 ## Invariants
 
-- **Restore `burn.toml` on exit:** Every script that edits `burn.toml` snapshots the original to a temporary file and restores it via `trap ... EXIT`.
+- **Restore `burn.toml` on exit:** Every script that edits `burn.toml` snapshots the original to a temporary file and restores it via `trap ... EXIT` and disables on-disk plan caching (`cache = "off"`) during timed cold-selection benchmarks.
 - **No machine-specific scratch paths:** Output defaults to `results/raw/` (gitignored) or an explicit `OUT` override.

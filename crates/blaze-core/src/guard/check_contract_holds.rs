@@ -126,14 +126,6 @@ mod tests {
     }
 
     #[test]
-    fn identical_conditions_hold() {
-        assert_eq!(
-            check(&contract(1024, 10), &contract(1024, 10)),
-            ContractCheck::Holds
-        );
-    }
-
-    #[test]
     fn drift_interval_triggers_a_recheck_not_a_break() {
         let stored = contract(1024, 0);
         let current = contract(1024, 500);

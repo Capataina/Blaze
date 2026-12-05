@@ -812,20 +812,19 @@ struct LlamaMiniWorkload {
 
 impl LlamaMiniWorkload {
     fn new(config: &WorkloadConfig, device: &Device) -> Self {
-        let dim = config.width.clamp(16, 512);
-        let num_heads = if dim.is_multiple_of(8) && (dim / 8).is_multiple_of(2) {
+        let raw_dim = config.width.clamp(16, 512);
+        let num_heads = if raw_dim >= 64 {
             8
-        } else if dim.is_multiple_of(4) && (dim / 4).is_multiple_of(2) {
+        } else if raw_dim >= 32 {
             4
         } else {
             2
         };
         let num_kv_heads = (num_heads / 4).max(1);
-        let dim = if (dim / num_heads).is_multiple_of(2) {
-            dim
-        } else {
-            dim + num_heads
-        };
+        // Round up to a multiple of `2 * num_heads` so `dim % num_heads == 0`
+        // and `head_dim` is even for RoPE even on prime widths like 127 or 257.
+        let align = num_heads * 2;
+        let dim = raw_dim.div_ceil(align) * align;
         let hidden_dim = ((dim * 8) / 3).max(16);
         let shape = LlamaDecoderShape {
             batch: config.batch.min(64),

@@ -50,10 +50,10 @@ index f7a0a80b0..5af0a7942 100644
      fn ad_enabled(_device: &Self::Device) -> bool {
 diff --git a/crates/burn-fusion/src/blaze_plan_control.rs b/crates/burn-fusion/src/blaze_plan_control.rs
 new file mode 100644
-index 000000000..5e3ddd5f5
+index 000000000..31c198ff5
 --- /dev/null
 +++ b/crates/burn-fusion/src/blaze_plan_control.rs
-@@ -0,0 +1,583 @@
+@@ -0,0 +1,588 @@
 +//! BLAZE PATCH — external control over which fusion partition is produced.
 +//!
 +//! This module does not exist upstream. It is the minimal hook that lets an
@@ -163,7 +163,8 @@ index 000000000..5e3ddd5f5
 +    ensure_loaded();
 +    let cleaned = boundaries.filter(|v| !v.is_empty());
 +    let active = cleaned.is_some();
-+    *VETO_BOUNDARIES.lock() = cleaned;
++    let mut guard = VETO_BOUNDARIES.lock();
++    *guard = cleaned;
 +    HAS_VETO_BOUNDARIES.store(active, Ordering::Release);
 +}
 +
@@ -222,8 +223,10 @@ index 000000000..5e3ddd5f5
 +            })
 +            .unwrap_or_default();
 +        let has_list = !list.is_empty();
-+        *VETO_BOUNDARIES.lock() = if has_list { Some(list) } else { None };
++        let mut guard = VETO_BOUNDARIES.lock();
++        *guard = if has_list { Some(list) } else { None };
 +        HAS_VETO_BOUNDARIES.store(has_list, Ordering::Release);
++        drop(guard);
 +
 +        ENV_LOADED.store(1, Ordering::Relaxed);
 +    }
@@ -350,7 +353,8 @@ index 000000000..5e3ddd5f5
 +
 +/// Begin recording, discarding anything previously recorded.
 +pub fn start_recording_merges() {
-+    *MERGE_RECORD.lock() = Some(Vec::new());
++    let mut guard = MERGE_RECORD.lock();
++    *guard = Some(Vec::new());
 +    FUSED_EXECUTIONS.store(0, Ordering::Relaxed);
 +    UNFUSED_EXECUTIONS.store(0, Ordering::Relaxed);
 +    RECORDING_ACTIVE.store(true, Ordering::Release);
@@ -490,9 +494,10 @@ index 000000000..5e3ddd5f5
 +/// merged twice is a different structure from one merged once, and collapsing
 +/// them would hide a real difference.
 +pub fn take_recorded_merges() -> Vec<u64> {
-+    RECORDING_ACTIVE.store(false, Ordering::Release);
 +    let mut guard = MERGE_RECORD.lock();
++    RECORDING_ACTIVE.store(false, Ordering::Release);
 +    let mut taken = guard.take().unwrap_or_default();
++    drop(guard);
 +    taken.sort_unstable();
 +    taken
 +}

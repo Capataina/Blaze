@@ -14,7 +14,7 @@ use crate::define_planner_state::{
     MAX_TRAJECTORY_DEGRADATION, PILOT_EXECUTIONS, PlannerStatus, SAMPLING_PASSES,
     SETTLE_AFTER_SWITCH, WARMUP_MAX_STEPS, WARMUP_TOLERANCE_PCT, WARMUP_WINDOW,
 };
-use crate::persist_plan_cache::fallback_binding_from_merges;
+use crate::persist_plan_cache::CachedEquivalenceVerdict;
 use crate::render_live_terminal_trace::{
     BoardSnapshot, CandidateRowSnapshot, plain_candidate_label, render_kernel_map,
 };
@@ -131,15 +131,6 @@ impl AdaptivePlanner {
             merges.dedup();
             if self.discovered_merges.is_empty() {
                 self.discovered_merges = merges.iter().map(|m| *m as u32).collect();
-            }
-
-            // For zero-code `burn.toml` users without an explicit shape binding,
-            // consult `.blaze/plans.json` keyed by the discovered merge graph.
-            if self.contract_binding.is_none() && self.cache_config.enabled {
-                let fallback = fallback_binding_from_merges(&self.discovered_merges);
-                if self.try_warm_start_for_binding(&fallback) {
-                    return;
-                }
             }
 
             self.round_base.clear();
@@ -400,6 +391,9 @@ impl AdaptivePlanner {
                 self.tracer.emit_drift_held(self.drift.next_check_at());
             }
             DriftAction::Reselect => {
+                // Purge any cached plan whose ordering just inverted so a crash
+                // or early exit cannot resurrect the invalidated winner.
+                self.invalidate_persisted_plan();
                 self.reopen_full_selection(now);
             }
         }
@@ -419,7 +413,9 @@ impl AdaptivePlanner {
         self.pass += 1;
         let last_pass = self.total_passes();
         if self.pass <= last_pass {
-            if self.pass >= 2 && !self.finalist_round && self.settle(true, now) {
+            // Require at least two completed full passes (`pass >= 3`, i.e. passes 1 and 2 done)
+            // before early settling so trajectory degradation is always observable.
+            if self.pass >= 3 && !self.finalist_round && self.settle(true, now) {
                 return;
             }
             match self.next_live_candidate(0) {
@@ -475,7 +471,7 @@ impl AdaptivePlanner {
 
         let mut best: Option<(usize, f64, f64)> = None;
         let mut marginal: Option<(usize, f64)> = None;
-        let mut runner_up_challenger: Option<(usize, f64)> = None;
+        let mut measured_arms: Vec<(usize, f64)> = vec![(baseline_index, base.mean_ms)];
         let mut degrading_indices: Vec<usize> = Vec::new();
 
         for (i, by_pass) in self.samples.iter().enumerate() {
@@ -488,10 +484,7 @@ impl AdaptivePlanner {
             if !c.mean_ms.is_finite() || base.mean_ms <= 0.0 {
                 continue;
             }
-            match runner_up_challenger {
-                Some((_, best_ms)) if best_ms <= c.mean_ms => {}
-                _ => runner_up_challenger = Some((i, c.mean_ms)),
-            }
+            measured_arms.push((i, c.mean_ms));
 
             let delta_pct = (c.mean_ms - base.mean_ms) / base.mean_ms * 100.0;
             let se_diff_pct = (c.se_ms.powi(2) + base.se_ms.powi(2)).sqrt() / base.mean_ms * 100.0;
@@ -599,15 +592,15 @@ impl AdaptivePlanner {
         self.settled_winner_ms = Some(chosen_ms);
         self.settled_sigma = chosen_sigma;
 
-        // Track the fastest non-winner arm for cheap two-arm drift checks.
-        let runner_up = if chosen == baseline_index {
-            runner_up_challenger
-        } else {
-            Some((baseline_index, base.mean_ms))
-        };
-        if let Some((r_idx, r_ms)) = runner_up
-            && r_idx != chosen
-        {
+        // Track the fastest eligible non-winner across ALL measured arms (not just baseline)
+        // so 2-arm drift checks race the true runner-up.
+        let runner_up = measured_arms
+            .into_iter()
+            .filter(|(idx, _)| {
+                *idx != chosen && self.dropped.get(*idx).copied().flatten().is_none()
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((r_idx, r_ms)) = runner_up {
             self.drift_pair = Some((chosen, r_idx));
             self.drift_baseline_ms = Some((chosen_ms, r_ms));
         } else {
@@ -629,7 +622,7 @@ impl AdaptivePlanner {
         let finalize = !self.needs_verification();
         if finalize {
             // Baseline (vacuous) settles require no equivalence probe and can be cached right away.
-            self.persist_settled_plan(true);
+            self.persist_settled_plan(CachedEquivalenceVerdict::Vacuous);
         }
         self.emit_settled_board(finalize);
         true
@@ -810,4 +803,364 @@ fn stats_for(by_pass: &[Vec<Duration>]) -> Option<CandidateStats> {
         se_ms,
         pass_means,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::define_planner_state::{
+        AdaptivePlanner, DropReason, EXECUTIONS_PER_CANDIDATE, PILOT_EXECUTIONS, PlannerStatus,
+    };
+    use blaze_core::confirm_plan_changed::PlanSignature;
+    use burn_fusion::blaze_plan_control as control;
+    use burn_std::config::fusion::TraceMode;
+    use std::sync::Mutex;
+
+    static PLANNER_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Drive `planner` forward step-by-step with a synthetic clock where `step_ms(active_idx, pass, step_on_active)`
+    /// returns the simulated duration of the step just executed.
+    fn drive_steps<F>(
+        planner: &mut AdaptivePlanner,
+        max_steps: usize,
+        mut step_ms: F,
+    ) -> (Instant, usize)
+    where
+        F: FnMut(&AdaptivePlanner, usize) -> f64,
+    {
+        let mut clock = Instant::now();
+        let mut taken = 0;
+        for step in 0..max_steps {
+            if matches!(
+                planner.status(),
+                PlannerStatus::Settled | PlannerStatus::FellBack
+            ) {
+                break;
+            }
+            let ms = step_ms(planner, step);
+            clock += Duration::from_secs_f64(ms / 1e3);
+            planner.on_execution_at(clock);
+            taken += 1;
+        }
+        (clock, taken)
+    }
+
+    fn seed_warmup(planner: &mut AdaptivePlanner, merges: Vec<u32>) {
+        planner.discovered_merges = merges;
+    }
+
+    #[test]
+    fn full_lifecycle_warms_up_culls_slow_pilot_and_settles_on_fast_winner() {
+        let _lock = PLANNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut planner = AdaptivePlanner::new(TraceMode::Off);
+        // Single boundary -> candidates: [0: full, 1: cut(4), 2: no-fusion].
+        seed_warmup(&mut planner, vec![4]);
+
+        drive_steps(&mut planner, 400, |p, _| match p.status() {
+            PlannerStatus::Discovering | PlannerStatus::Warming => 10.0,
+            PlannerStatus::Sampling => match p.active {
+                0 => 10.0, // baseline
+                1 => 7.0,  // -30% winner
+                2 => 20.0, // +100% -> culled in pilot
+                _ => 10.0,
+            },
+            _ => 10.0,
+        });
+
+        assert_eq!(planner.status(), PlannerStatus::Settled);
+        assert_eq!(planner.winner, Some(1));
+        assert_eq!(planner.dropped[2], Some(DropReason::PilotCull));
+    }
+
+    #[test]
+    fn duplicate_signature_candidate_is_dropped_in_pilot_before_full_passes() {
+        let _lock = PLANNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut planner = AdaptivePlanner::new(TraceMode::Off);
+        seed_warmup(&mut planner, vec![4]);
+        // Candidate 1 produces the EXACT same signature as baseline (candidate 0) (#1).
+        let base_sig = PlanSignature {
+            fused_blocks: 264,
+            unfused_ops: 12,
+            accepted_merges: vec![4],
+        };
+        let unfused_sig = PlanSignature {
+            fused_blocks: 0,
+            unfused_ops: 860,
+            accepted_merges: vec![],
+        };
+        planner.test_signatures = Some(vec![base_sig.clone(), base_sig, unfused_sig]);
+
+        drive_steps(&mut planner, 400, |p, _| match p.status() {
+            PlannerStatus::Discovering | PlannerStatus::Warming => 10.0,
+            PlannerStatus::Sampling => match p.active {
+                0 => 10.0,
+                // Even if candidate 1 looked faster in noise, its identical signature must collapse it in pass 0.
+                1 => 5.0,
+                2 => 10.2,
+                _ => 10.0,
+            },
+            _ => 10.0,
+        });
+
+        assert_eq!(planner.status(), PlannerStatus::Settled);
+        assert_eq!(planner.dropped[1], Some(DropReason::DuplicatePlan));
+        assert_eq!(planner.winner, Some(0), "duplicate plan must never win");
+        assert!(
+            planner.samples[1].is_empty(),
+            "duplicate dropped at settle boundary must pay zero full timing samples"
+        );
+    }
+
+    #[test]
+    fn degrading_trajectory_candidate_is_rejected_even_when_pooled_mean_beats_baseline() {
+        let _lock = PLANNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut planner = AdaptivePlanner::new(TraceMode::Off);
+        seed_warmup(&mut planner, vec![4]);
+
+        // Candidate 1 starts fast on pass 1 (5.0 ms vs 10.0 ms), degrades sharply on pass 2 (9.2 ms,
+        // relative worsening +42pp with projected pass 3 > 10.0 ms), and regresses past baseline
+        // (11.5 ms) on pass 3. Even though its pooled mean (~8.6 ms) beats baseline (10.0 ms),
+        // it must be rejected as DegradingTrajectory.
+        drive_steps(&mut planner, 500, |p, _| match p.status() {
+            PlannerStatus::Discovering | PlannerStatus::Warming => 10.0,
+            PlannerStatus::Sampling => match p.active {
+                0 => 10.0,
+                1 => match p.pass {
+                    0 => 6.0,
+                    1 => 5.0,
+                    2 => 9.2,
+                    _ => 11.5,
+                },
+                2 => 14.0,
+                _ => 10.0,
+            },
+            _ => 10.0,
+        });
+
+        assert_eq!(planner.status(), PlannerStatus::Settled);
+        assert_eq!(
+            planner.winner,
+            Some(0),
+            "degrading plan must not beat baseline"
+        );
+        assert_eq!(planner.dropped[1], Some(DropReason::DegradingTrajectory));
+    }
+
+    #[test]
+    fn uniform_thermal_drift_does_not_falsely_reject_stable_winner() {
+        let _lock = PLANNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut planner = AdaptivePlanner::new(TraceMode::Off);
+        seed_warmup(&mut planner, vec![4]);
+
+        // Both baseline and candidate 1 slow down +20% per pass together (shared thermal rise).
+        // Relative ratio `cand / base` stays constant at 0.80 -> candidate 1 must still win.
+        drive_steps(&mut planner, 500, |p, _| {
+            let thermal = 1.0 + 0.2 * (p.pass as f64);
+            match p.status() {
+                PlannerStatus::Discovering | PlannerStatus::Warming => 10.0,
+                PlannerStatus::Sampling => match p.active {
+                    0 => 10.0 * thermal,
+                    1 => 8.0 * thermal,
+                    2 => 13.0 * thermal,
+                    _ => 10.0 * thermal,
+                },
+                _ => 10.0,
+            }
+        });
+
+        assert_eq!(planner.status(), PlannerStatus::Settled);
+        assert_eq!(planner.winner, Some(1));
+    }
+
+    #[test]
+    fn marginal_candidate_triggers_two_way_finalist_head_to_head() {
+        let _lock = PLANNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut planner = AdaptivePlanner::new(TraceMode::Off);
+        seed_warmup(&mut planner, vec![4]);
+
+        // Baseline ~10.0 +/- 1.2 ms, candidate 1 ~9.5 +/- 1.2 ms (~1.7σ after 3 passes -> finalist round).
+        drive_steps(&mut planner, 800, |p, step| {
+            let jitter = if step.is_multiple_of(2) { 1.2 } else { -1.2 };
+            match p.status() {
+                PlannerStatus::Discovering | PlannerStatus::Warming => 10.0,
+                PlannerStatus::Sampling => match p.active {
+                    0 => 10.0 + jitter,
+                    1 => 9.5 + jitter,
+                    2 => 12.0,
+                    _ => 10.0,
+                },
+                _ => 10.0,
+            }
+        });
+
+        assert_eq!(planner.status(), PlannerStatus::Settled);
+        assert!(
+            planner.finalist_round,
+            "marginal winner should trigger two-way finalist round"
+        );
+        assert_eq!(planner.dropped[2], Some(DropReason::FinalistEliminated));
+    }
+
+    #[test]
+    fn multi_round_greedy_refinement_preserves_round_one_stock_baseline() {
+        let _lock = PLANNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut planner = AdaptivePlanner::new(TraceMode::Off);
+        // Two boundaries -> round 1 picks cut(4) (8.0 vs 10.0), round 2 checks cut(4, 9) (7.0 vs 8.0).
+        seed_warmup(&mut planner, vec![4, 9]);
+
+        drive_steps(&mut planner, 1_000, |p, _| match p.status() {
+            PlannerStatus::Discovering | PlannerStatus::Warming => 10.0,
+            PlannerStatus::Sampling => {
+                let cuts = p.candidates[p.active].cuts();
+                match (p.round_number, cuts.as_slice()) {
+                    (1, []) => 10.0,
+                    (1, [4]) => 8.0,
+                    (1, [9]) => 10.5,
+                    (2, [4]) => 8.0,
+                    (2, [4, 9]) => 6.8,
+                    _ => 13.0,
+                }
+            }
+            _ => 10.0,
+        });
+
+        assert_eq!(planner.status(), PlannerStatus::Settled);
+        assert_eq!(planner.round_number, 2);
+        assert!(
+            (planner.settled_baseline_ms.unwrap() - 10.0).abs() < 0.1,
+            "stock baseline must stay at Round 1's 10.0 ms, got {:?}",
+            planner.settled_baseline_ms
+        );
+        assert!(planner.settled_winner_ms.unwrap() < 7.0);
+    }
+
+    #[test]
+    fn drift_recheck_races_two_arms_backs_off_when_held_and_reopens_on_flip() {
+        let _lock = PLANNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut planner = AdaptivePlanner::new(TraceMode::Off);
+        seed_warmup(&mut planner, vec![4, 9]);
+
+        let (mut clock, _) = drive_steps(&mut planner, 1_000, |p, _| match p.status() {
+            PlannerStatus::Discovering | PlannerStatus::Warming => 10.0,
+            PlannerStatus::Sampling => {
+                let cuts = p.candidates[p.active].cuts();
+                match (p.round_number, cuts.as_slice()) {
+                    (1, []) => 10.0,
+                    (1, [4]) => 8.0,
+                    (1, [9]) => 11.0,
+                    (2, [4]) => 8.0,
+                    (2, [4, 9]) => 8.1,
+                    _ => 13.0,
+                }
+            }
+            _ => 10.0,
+        });
+        assert_eq!(planner.status(), PlannerStatus::Settled);
+        let winner_idx = planner.winner.unwrap();
+        let (pair_w, _pair_r) = planner.drift_pair.expect("runner-up pair must be recorded");
+        assert_eq!(pair_w, winner_idx);
+
+        // Shorten horizon for the test and run a clean 2-arm drift check (ordering holds).
+        planner.drift = DriftTracker::new(5);
+        for _ in 0..5 {
+            clock += Duration::from_millis(8);
+            planner.on_execution_at(clock);
+        }
+        assert_eq!(planner.status(), PlannerStatus::Sampling);
+        assert!(
+            planner.drift_recheck,
+            "drift must enter 2-arm recheck first"
+        );
+
+        // 2 passes * 2 arms * EXECUTIONS_PER_CANDIDATE steps.
+        let mut recheck_steps = 0;
+        while planner.status() == PlannerStatus::Sampling {
+            let ms = if planner.active == pair_w { 8.2 } else { 10.3 };
+            clock += Duration::from_secs_f64(ms / 1e3);
+            planner.on_execution_at(clock);
+            recheck_steps += 1;
+            assert!(recheck_steps <= 60, "2-arm recheck should stay short");
+        }
+        assert_eq!(planner.status(), PlannerStatus::Settled);
+        assert!(!planner.drift_recheck);
+        assert_eq!(planner.drift.clean_checks(), 1);
+        assert_eq!(
+            planner.drift.next_check_at(),
+            10,
+            "clean check must double horizon"
+        );
+
+        // Now trigger another drift check where ordering INVERTS (winner slows past runner-up).
+        for _ in 0..10 {
+            clock += Duration::from_millis(12);
+            planner.on_execution_at(clock);
+        }
+        assert!(planner.drift_recheck);
+        let mut flipped_to_full = false;
+        for _ in 0..60 {
+            let ms = if planner.active == pair_w { 13.0 } else { 7.5 };
+            clock += Duration::from_secs_f64(ms / 1e3);
+            planner.on_execution_at(clock);
+            if !planner.drift_recheck && planner.status() == PlannerStatus::Sampling {
+                flipped_to_full = true;
+                break;
+            }
+        }
+        assert!(
+            flipped_to_full,
+            "inverted 2-arm ordering must reopen full candidate selection"
+        );
+        assert_eq!(planner.drift.flips(), 1);
+        assert_eq!(
+            planner.drift.next_check_at(),
+            5,
+            "flip must tighten horizon by 2x"
+        );
+    }
+
+    #[test]
+    fn high_boundary_cuts_at_or_above_64_route_through_veto_boundaries_list() {
+        let _lock = PLANNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut planner = AdaptivePlanner::new(TraceMode::Off);
+        planner.discovered_merges = vec![12, 99, 197];
+        planner.candidates = enumerate_forward_round(&[], &[12, 99, 197], true);
+        planner.samples = vec![Vec::new(); planner.candidates.len()];
+        planner.dropped = vec![None; planner.candidates.len()];
+        planner.observed_signatures = vec![None; planner.candidates.len()];
+
+        let high_idx = planner
+            .candidates
+            .iter()
+            .position(|c| c.cuts() == vec![99])
+            .expect("boundary 99 candidate must exist");
+        planner.apply(high_idx);
+        assert_eq!(control::veto_mask(), 0);
+        assert!(control::has_veto_boundaries());
+        assert_eq!(control::veto_boundaries_label(), "99");
+
+        // Falling back must clear BOTH veto_mask and veto_boundaries.
+        planner.fall_back("test cleanup");
+        assert!(!control::has_veto_boundaries());
+        assert_eq!(control::veto_mask(), 0);
+        let _ = (PILOT_EXECUTIONS, EXECUTIONS_PER_CANDIDATE);
+    }
+
+    #[test]
+    fn zero_cut_graph_only_tests_full_vs_unfused_and_keeps_baseline_when_faster() {
+        let _lock = PLANNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut planner = AdaptivePlanner::new(TraceMode::Off);
+        // Empty merges (e.g. CNN): space collapses to `[FullFusion, DisableFusion]`.
+        let _ = control::take_recorded_merges();
+        drive_steps(&mut planner, 200, |p, _| match p.status() {
+            PlannerStatus::Discovering | PlannerStatus::Warming => 5.0,
+            PlannerStatus::Sampling => match p.active {
+                0 => 5.0,  // full fusion
+                _ => 10.0, // unfused slower -> culled in pilot
+            },
+            _ => 5.0,
+        });
+        assert_eq!(planner.candidates.len(), 2);
+        assert_eq!(planner.status(), PlannerStatus::Settled);
+        assert_eq!(planner.winner, Some(0));
+    }
 }

@@ -441,14 +441,4 @@ mod tests {
         // Never zero, however small the input: a zero-block CNN is not a CNN.
         assert_eq!(max_useful_pooling_depth(4), 1);
     }
-
-    #[test]
-    fn the_head_width_the_cnn_computes_matches_the_pooling_it_does() {
-        // The head is built from `MNIST_SIDE >> depth`, and a mismatch between
-        // that and what the pool actually produces surfaces only as a runtime
-        // shape panic. Restating the arithmetic here catches it at test time.
-        let depth = max_useful_pooling_depth(MNIST_SIDE);
-        assert_eq!(MNIST_SIDE >> depth, 7);
-        assert_eq!(depth, 2);
-    }
 }

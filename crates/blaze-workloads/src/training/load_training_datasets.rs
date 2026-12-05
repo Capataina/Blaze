@@ -348,13 +348,11 @@ mod tests {
     }
 
     #[test]
-    fn a_corpus_shorter_than_one_window_does_not_panic() {
-        // saturating_sub then max(1) is what stops a modulo by zero here. The
-        // gather still reads out of range and must not — so it is the length
-        // guard in the caller that matters, and this test pins the arithmetic
-        // that guard depends on.
+    fn a_corpus_shorter_than_one_window_wraps_cleanly_without_panicking() {
         let corpus = TextCorpus::from_text("ab").unwrap();
-        assert_eq!(corpus.len(), 2);
+        let (inputs, targets) = corpus.gather(&[0, 1], 4);
+        assert_eq!(inputs, vec![0, 1, 0, 1, 1, 0, 1, 0]);
+        assert_eq!(targets, vec![1, 0, 1, 0, 0, 1, 0, 1]);
     }
 
     #[test]

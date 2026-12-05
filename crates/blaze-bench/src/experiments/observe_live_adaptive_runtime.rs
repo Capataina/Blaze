@@ -17,7 +17,19 @@ pub fn run(architecture: Architecture, config: &WorkloadConfig, steps: usize, de
         let binding = RuntimeContractBinding {
             workload_key: format!("forward:{}", architecture.name()),
             shape: WorkloadShape {
-                dims: vec![config.width, config.batch, config.depth],
+                dims: vec![
+                    config.batch,
+                    config.width,
+                    config.depth,
+                    config.expansion,
+                    config.seq,
+                    config.channels,
+                    config.se_reduction,
+                    config.groups,
+                    config.embed,
+                    config.experts,
+                    config.heads,
+                ],
                 dtype: "f32".into(),
             },
             device: DeviceIdentity {

@@ -1,6 +1,6 @@
 # `blaze-workloads` — Shared Forward & Training Workload Catalog
 
-All 14 forward-only fusion topologies and 10 real training workloads (with MNIST and tiny-Shakespeare datasets, LR schedules, declarative `clap` CLI arguments, and `serde_json` JSONL trace writing).
+All 16 forward-only fusion topologies (including `llama_mini` and `unet_tiny`) and 12 real training workloads (with MNIST and tiny-Shakespeare datasets, LR schedules, declarative `clap` CLI arguments, and `serde_json` JSONL trace writing).
 
 ## Why This Crate Exists
 
@@ -8,8 +8,8 @@ Both `blaze-bench` (patched `vendor/burn-blaze`) and `blaze-baseline` (pristine 
 
 ## Module Map
 
-- `src/lib.rs` — re-exports `burn` and provides `default_device()` across `metal` (default) and `cpu` (`ndarray`, for Linux CI).
-- `src/forward/` — `Architecture` enum, `ForwardWorkload` trait, `WorkloadConfig`, `build_forward_workloads.rs`, and 14 flat single-file topology definitions (`define_*.rs`).
+- `src/lib.rs` — re-exports `burn` and provides `default_device()` across `metal` (default) and `cpu` (`burn/flex`, for Linux CI).
+- `src/forward/` — `Architecture` enum, `ForwardWorkload` trait, `WorkloadConfig`, `build_forward_workloads.rs`, and 16 flat single-file topology definitions (`define_*.rs`).
 - `src/training/`:
   - `parse_training_cli_args.rs` — declarative `clap` derive flags and cross-flag validation.
   - `load_training_datasets.rs` — deterministic MNIST and tiny-Shakespeare loaders (`DeterministicSampler`).
@@ -28,5 +28,5 @@ Both `blaze-bench` (patched `vendor/burn-blaze`) and `blaze-baseline` (pristine 
 
 ```bash
 cargo test -p blaze-workloads
-cargo check -p blaze-workloads --no-default-features --features cpu
+cargo test -p blaze-workloads --no-default-features --features cpu
 ```

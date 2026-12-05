@@ -1,8 +1,9 @@
 //! Planner state, tuning constants, and user-facing outcome descriptions.
 
 use crate::persist_plan_cache::{
-    CacheLookup, CachedPlanControl, CachedPlanEntry, PlanCacheConfig, RuntimeContractBinding,
-    StoredContract, fallback_binding_from_merges, lookup_cached_plan, save_cached_plan,
+    CacheLookup, CachedEquivalenceVerdict, CachedPlanControl, CachedPlanEntry, PlanCacheConfig,
+    RuntimeContractBinding, StoredContract, invalidate_cached_plan, lookup_cached_plan,
+    save_cached_plan,
 };
 use crate::render_live_terminal_trace::TerminalTraceRenderer;
 use blaze_core::confirm_plan_changed::PlanSignature;
@@ -315,6 +316,10 @@ impl AdaptivePlanner {
     }
 
     fn restore_cached_entry(&mut self, entry: CachedPlanEntry) {
+        // Stop discovery recording armed at hook installation so settled
+        // warm-started runs pay zero merge-recording overhead.
+        let _ = control::take_recorded_merges();
+
         let control = entry.control.to_control();
         let baseline = Candidate {
             id: 0,
@@ -322,19 +327,54 @@ impl AdaptivePlanner {
             control: PlanControl::VetoMerges(Vec::new()),
         };
         let is_baseline = matches!(&control, PlanControl::VetoMerges(c) if c.is_empty());
-        let (candidates, winner_idx) = if is_baseline {
-            (vec![baseline], 0)
+        let mut candidates = vec![baseline];
+        let winner_idx = if is_baseline {
+            0
         } else {
             let kind = match &control {
                 PlanControl::DisableFusion => CandidateKind::NoFusion,
                 PlanControl::VetoMerges(_) => CandidateKind::Intermediate,
             };
-            let winner = Candidate {
+            candidates.push(Candidate {
                 id: 1,
                 kind,
                 control: control.clone(),
-            };
-            (vec![baseline, winner], 1)
+            });
+            1
+        };
+
+        // Restore the fastest runner-up candidate for accurate 2-arm drift checks.
+        let (drift_pair, drift_baseline_ms) = if let (Some(ru_ctrl), Some(ru_ms)) =
+            (entry.runner_up_control, entry.runner_up_mean_ms)
+        {
+            let ru_plan = ru_ctrl.to_control();
+            if ru_plan == control {
+                (None, None)
+            } else if matches!(&ru_plan, PlanControl::VetoMerges(c) if c.is_empty()) {
+                (Some((winner_idx, 0)), Some((entry.winner_mean_ms, ru_ms)))
+            } else {
+                let ru_idx = candidates.len();
+                let kind = match &ru_plan {
+                    PlanControl::DisableFusion => CandidateKind::NoFusion,
+                    PlanControl::VetoMerges(_) => CandidateKind::Intermediate,
+                };
+                candidates.push(Candidate {
+                    id: ru_idx,
+                    kind,
+                    control: ru_plan,
+                });
+                (
+                    Some((winner_idx, ru_idx)),
+                    Some((entry.winner_mean_ms, ru_ms)),
+                )
+            }
+        } else if candidates.len() >= 2 {
+            (
+                Some((winner_idx, 0)),
+                Some((entry.winner_mean_ms, entry.baseline_mean_ms)),
+            )
+        } else {
+            (None, None)
         };
 
         self.discovered_merges = entry.discovered_merges;
@@ -343,16 +383,8 @@ impl AdaptivePlanner {
         self.dropped = vec![None; self.candidates.len()];
         self.observed_signatures = vec![None; self.candidates.len()];
         self.winner = Some(winner_idx);
-        self.drift_pair = if self.candidates.len() >= 2 {
-            Some((winner_idx, 0))
-        } else {
-            None
-        };
-        self.drift_baseline_ms = if self.candidates.len() >= 2 {
-            Some((entry.winner_mean_ms, entry.baseline_mean_ms))
-        } else {
-            None
-        };
+        self.drift_pair = drift_pair;
+        self.drift_baseline_ms = drift_baseline_ms;
         self.stock_baseline_ms = Some(entry.baseline_mean_ms);
         self.settled_baseline_ms = Some(entry.baseline_mean_ms);
         self.settled_winner_ms = Some(entry.winner_mean_ms);
@@ -367,17 +399,22 @@ impl AdaptivePlanner {
                 .recheck_after_steps
                 .unwrap_or(INITIAL_DRIFT_HORIZON),
         );
-        self.equivalence = if is_baseline {
-            EquivalenceState::Vacuous
-        } else if entry.verified_equivalent {
-            EquivalenceState::Judged {
+        self.equivalence = match entry.equivalence {
+            CachedEquivalenceVerdict::Vacuous => EquivalenceState::Vacuous,
+            CachedEquivalenceVerdict::BitIdentical => EquivalenceState::Judged {
                 verdict: EquivalenceVerdict::BitIdentical,
                 plans_observed_distinct: true,
                 winner_dispatches: 0,
                 reference_dispatches: 0,
+            },
+            CachedEquivalenceVerdict::WithinRounding { worst_relative } => {
+                EquivalenceState::Judged {
+                    verdict: EquivalenceVerdict::WithinRounding { worst_relative },
+                    plans_observed_distinct: true,
+                    winner_dispatches: 0,
+                    reference_dispatches: 0,
+                }
             }
-        } else {
-            EquivalenceState::Unverified
         };
 
         apply_plan_control(&control);
@@ -392,42 +429,67 @@ impl AdaptivePlanner {
         );
     }
 
-    /// Persist the settled choice to `.blaze/plans.json` when caching is enabled.
+    /// Persist the settled choice to `.blaze/plans.json` when caching is enabled
+    /// and an explicit [`RuntimeContractBinding`] establishes full shape and device identity.
     ///
     /// Called immediately for `Vacuous` (baseline) settles, and only *after*
-    /// equivalence acceptance for non-baseline winners so unverified plans are
-    /// never persisted.
-    pub(crate) fn persist_settled_plan(&self, verified_equivalent: bool) {
+    /// demonstrably distinct equivalence acceptance for non-baseline winners.
+    pub(crate) fn persist_settled_plan(&self, equivalence: CachedEquivalenceVerdict) {
         if !self.cache_config.enabled {
             return;
         }
+        let Some(binding) = self.contract_binding.as_ref() else {
+            return;
+        };
         let Some(winner_idx) = self.winner else {
             return;
         };
         let Some(winner) = self.candidates.get(winner_idx) else {
             return;
         };
-        let binding = self
-            .contract_binding
-            .clone()
-            .unwrap_or_else(|| fallback_binding_from_merges(&self.discovered_merges));
+        let (runner_up_control, runner_up_mean_ms) = match (self.drift_pair, self.drift_baseline_ms)
+        {
+            (Some((_, ru_idx)), Some((_, ru_ms))) => (
+                self.candidates
+                    .get(ru_idx)
+                    .map(|c| CachedPlanControl::from_control(&c.control)),
+                Some(ru_ms),
+            ),
+            _ => (None, None),
+        };
         let selection_cost = Duration::from_secs_f64((self.sampling_elapsed_ms / 1e3).max(0.0));
         let contract = binding.into_contract(Some(self.drift.next_check_at()), selection_cost);
         let entry = CachedPlanEntry {
-            workload_key: binding.workload_key,
+            workload_key: binding.workload_key.clone(),
             contract: StoredContract::from_validity(&contract),
             discovered_merges: self.discovered_merges.clone(),
             control: CachedPlanControl::from_control(&winner.control),
             winner_mean_ms: self.settled_winner_ms.unwrap_or(0.0),
             baseline_mean_ms: self.settled_baseline_ms.unwrap_or(0.0),
-            verified_equivalent,
+            runner_up_control,
+            runner_up_mean_ms,
+            equivalence,
         };
         let _ = save_cached_plan(&self.cache_config.path, entry);
+    }
+
+    /// Purge the persisted cache entry for this workload when drift rejects it
+    /// or verification fails.
+    pub(crate) fn invalidate_persisted_plan(&self) {
+        if !self.cache_config.enabled {
+            return;
+        }
+        if let Some(binding) = self.contract_binding.as_ref() {
+            let _ = invalidate_cached_plan(&self.cache_config.path, &binding.workload_key);
+        }
     }
 
     /// Give up on selection and restore Burn's default greedy fusion plan.
     pub(crate) fn fall_back(&mut self, why: impl Into<String>) {
         let reason = why.into();
+        if self.restored_from_cache {
+            self.invalidate_persisted_plan();
+        }
         restore_stock_plan_control();
         self.fallback_reason = Some(reason.clone());
         self.status = PlannerStatus::FellBack;
