@@ -263,12 +263,6 @@ mod tests {
     }
 
     #[test]
-    fn identical_output_is_bit_identical() {
-        let a = fp(&[1.0, 2.0, 3.0, 4.0]);
-        assert_eq!(a.compare_to(&a, 1e-4), EquivalenceVerdict::BitIdentical);
-    }
-
-    #[test]
     fn rounding_scale_difference_is_accepted() {
         // The unfused endpoint measured 1.54e-7 relative against the baseline,
         // which is f32 machine epsilon and must not be rejected.

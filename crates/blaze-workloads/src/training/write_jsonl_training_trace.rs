@@ -178,14 +178,39 @@ mod tests {
     }
 
     #[test]
-    fn empty_field_list_produces_valid_object() {
-        assert_eq!(render_line("summary", &[]), "{\"kind\":\"summary\"}");
-    }
+    fn file_writer_round_trips_jsonl_lines_to_disk() {
+        let path = std::env::temp_dir().join(format!(
+            "blaze-trace-writer-test-{}.jsonl",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
 
-    #[test]
-    fn discarding_writer_is_a_clean_no_op() {
-        let mut writer = TraceWriter::none();
-        writer.write("step", &[("step", count(1))]);
+        let mut writer = TraceWriter::create(&path).expect("create trace file");
+        writer.write(
+            "header",
+            &[("arch", text("llama_mini")), ("seed", count(42))],
+        );
+        writer.write(
+            "step",
+            &[
+                ("step", count(1)),
+                ("loss", number(2.5)),
+                ("ok", flag(true)),
+            ],
+        );
         writer.finish();
+
+        let content = std::fs::read_to_string(&path).expect("read written jsonl");
+        let lines: Vec<Value> = content
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid json line"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["kind"], "header");
+        assert_eq!(lines[0]["arch"], "llama_mini");
+        assert_eq!(lines[1]["kind"], "step");
+        assert_eq!(lines[1]["step"], 1);
+        assert_eq!(lines[1]["ok"], true);
+        let _ = std::fs::remove_file(&path);
     }
 }

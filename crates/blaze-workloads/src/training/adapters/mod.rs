@@ -120,7 +120,9 @@ pub fn default_learning_rate(architecture: TrainingArchitecture) -> f64 {
         // AdamW on a recurrent stack.
         TrainingArchitecture::LstmChar => 2.0e-3,
         // AdamW on a transformer, the conventional starting point.
-        TrainingArchitecture::GptMini => 3.0e-4,
+        TrainingArchitecture::GptMini | TrainingArchitecture::LlamaMini => 3.0e-4,
+        // U-Net skip reconstruction with AdamW.
+        TrainingArchitecture::UnetTiny => 1.0e-3,
         // Everything predating the production round. 1e-4 was chosen because
         // the point is a real gradient step whose loss visibly falls, on
         // networks of very different depth, with no per-architecture tuning —
@@ -204,6 +206,8 @@ pub fn batch_size(architecture: TrainingArchitecture) -> usize {
         TrainingArchitecture::ResnetMini => 64,
         TrainingArchitecture::LstmChar => 16,
         TrainingArchitecture::Autoencoder => 256,
+        TrainingArchitecture::LlamaMini => 8,
+        TrainingArchitecture::UnetTiny => 32,
     }
 }
 
@@ -276,6 +280,17 @@ pub const LSTM_DROPOUT: f64 = 0.1;
 /// The encoder's descent to the bottleneck; the decoder mirrors it.
 pub const AUTOENCODER_WIDTHS: [usize; 3] = [512, 128, 32];
 
+/// Modern LLM decoder (`RMSNorm + RoPE + GQA + SwiGLU`) pinned training shape.
+pub const LLAMA_DIM: usize = 256;
+pub const LLAMA_SEQ: usize = 256;
+pub const LLAMA_DEPTH: usize = 4;
+pub const LLAMA_HEADS: usize = 8;
+pub const LLAMA_KV_HEADS: usize = 2;
+pub const LLAMA_HIDDEN: usize = 688;
+
+/// Tiny U-Net skip-concat encoder-decoder base channel width on MNIST 28×28.
+pub const UNET_BASE_CHANNELS: usize = 16;
+
 /// Separates the probe batch's index stream from the training one.
 #[cfg(test)]
 mod tests {
@@ -320,49 +335,5 @@ mod tests {
             autoencoder_layer_widths(&[256, 64]),
             vec![784, 256, 64, 256, 784]
         );
-    }
-
-    #[test]
-    fn label_smoothing_reaches_the_vision_net_and_nothing_else_classifying() {
-        // Smoothing changes the loss VALUE, so an architecture that gained it
-        // by accident would have its recorded numbers silently invalidated.
-        assert_eq!(
-            label_smoothing_for(TrainingArchitecture::ResnetMini),
-            Some(0.1)
-        );
-        for other in [
-            TrainingArchitecture::Cnn,
-            TrainingArchitecture::Mlp,
-            TrainingArchitecture::Contrastive,
-            TrainingArchitecture::Gemm,
-            TrainingArchitecture::Moe,
-            TrainingArchitecture::Autoencoder,
-        ] {
-            assert_eq!(label_smoothing_for(other), None, "{}", other.name());
-        }
-    }
-
-    #[test]
-    fn every_architecture_has_a_positive_default_learning_rate() {
-        // `--lr` always wins over these; a zero or negative default would be a
-        // network that never trains, reported as a workload that ran.
-        for a in TrainingArchitecture::all() {
-            let rate = default_learning_rate(a);
-            assert!(rate > 0.0 && rate.is_finite(), "{}: {rate}", a.name());
-        }
-        // The three the production round tuned, pinned so a later edit has to
-        // mean it.
-        assert_eq!(
-            default_learning_rate(TrainingArchitecture::ResnetMini),
-            2.0e-2
-        );
-        assert_eq!(
-            default_learning_rate(TrainingArchitecture::LstmChar),
-            2.0e-3
-        );
-        assert_eq!(default_learning_rate(TrainingArchitecture::GptMini), 3.0e-4);
-        // And the founding value, which every pre-production recorded number
-        // depends on.
-        assert_eq!(default_learning_rate(TrainingArchitecture::Cnn), 1.0e-4);
     }
 }

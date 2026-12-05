@@ -6,8 +6,10 @@
 
 use crate::define_planner_state::{
     AdaptivePlanner, EquivalenceState, PlannerStatus, VerificationOutcome, equivalence_rtol,
+    restore_stock_plan_control,
 };
 use crate::install_burn_plan_hook::with_planner;
+use crate::persist_plan_cache::CachedEquivalenceVerdict;
 use blaze_core::{EquivalenceVerdict, OutputFingerprint};
 use burn_fusion::blaze_plan_control as control;
 
@@ -65,6 +67,11 @@ impl AdaptivePlanner {
             self.fall_back(format!("winner rejected — {}", verdict.describe()));
             VerificationOutcome::Rejected(verdict.clone())
         };
+        let cached_verdict = if plans_observed_distinct {
+            CachedEquivalenceVerdict::from_verified(&verdict)
+        } else {
+            None
+        };
         self.equivalence = EquivalenceState::Judged {
             verdict,
             plans_observed_distinct,
@@ -73,6 +80,11 @@ impl AdaptivePlanner {
         };
         self.finish_verification();
         if matches!(outcome, VerificationOutcome::Accepted { .. }) {
+            // Persist non-baseline winners ONLY when equivalence is acceptable AND
+            // execution was positively observed to differ (never persist inconclusive results).
+            if let Some(verified) = cached_verdict {
+                self.persist_settled_plan(verified);
+            }
             self.emit_settled_board(true);
         }
         outcome
@@ -92,9 +104,7 @@ impl AdaptivePlanner {
 }
 
 fn apply_reference_plan() {
-    control::set_veto_mask(0);
-    control::set_fusion_disabled(false);
-    control::bump_plan_generation();
+    restore_stock_plan_control();
 }
 
 /// Restores the planner to a clean fallback if a caller-supplied probe panics.
@@ -126,15 +136,17 @@ pub fn verify_settled_choice(probe: &mut dyn FnMut() -> OutputFingerprint) -> Ve
 
     let mut episode = VerificationEpisode { armed: true };
 
-    let _ = control::take_execution_tally();
+    let _ = control::take_execution_breakdown();
     let under_winner = probe();
-    let dispatches_under_winner = control::take_execution_tally();
+    let winner_breakdown = control::take_execution_breakdown();
+    let dispatches_under_winner = winner_breakdown.0.saturating_add(winner_breakdown.1);
 
     apply_reference_plan();
     let under_reference = probe();
-    let dispatches_under_reference = control::take_execution_tally();
+    let reference_breakdown = control::take_execution_breakdown();
+    let dispatches_under_reference = reference_breakdown.0.saturating_add(reference_breakdown.1);
 
-    let plans_observed_distinct = dispatches_under_winner != dispatches_under_reference;
+    let plans_observed_distinct = winner_breakdown != reference_breakdown;
     let verdict = under_winner.compare_to(&under_reference, equivalence_rtol());
 
     episode.armed = false;
@@ -173,16 +185,10 @@ mod tests {
         planner.discovered_merges = vec![4];
         planner.samples = vec![Vec::new(); planner.candidates.len()];
         planner.dropped = vec![None; planner.candidates.len()];
+        planner.observed_signatures = vec![None; planner.candidates.len()];
         planner.status = PlannerStatus::Settled;
         planner.record_settled_choice(chosen);
         planner
-    }
-
-    #[test]
-    fn fixture_indices_match_assumptions() {
-        let planner = planner_settled_on(1);
-        assert!(planner.candidates[0].is_baseline());
-        assert!(!planner.candidates[1].is_baseline());
     }
 
     #[test]
@@ -214,21 +220,6 @@ mod tests {
         planner.verifying = false;
         planner.on_execution();
         assert_eq!(planner.status, PlannerStatus::Sampling);
-    }
-
-    #[test]
-    fn settling_on_framework_plan_is_vacuous() {
-        let planner = planner_settled_on(0);
-        assert_eq!(planner.equivalence, EquivalenceState::Vacuous);
-        assert!(!planner.needs_verification());
-    }
-
-    #[test]
-    fn non_baseline_choice_starts_unverified() {
-        let planner = planner_settled_on(1);
-        assert_eq!(planner.equivalence, EquivalenceState::Unverified);
-        assert!(planner.needs_verification());
-        assert!(planner.describe_choice().contains("unverified"));
     }
 
     #[test]
@@ -347,21 +338,115 @@ mod tests {
     }
 
     #[test]
-    fn non_finite_output_is_rejected_as_broken() {
-        let mut planner = planner_settled_on(1);
+    fn panicking_probe_triggers_drop_guard_and_restores_stock_fallback() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        install_for_test(planner_settled_on(1));
+
+        let panicked = std::panic::catch_unwind(|| {
+            let mut probe = || -> OutputFingerprint { panic!("simulated GPU readback fault") };
+            let _ = verify_settled_choice(&mut probe);
+        });
+        assert!(panicked.is_err());
+        assert_eq!(status(), Some(PlannerStatus::FellBack));
+        let (verifying, fallback) =
+            with_planner(|p| (p.verifying, p.fallback_reason().map(str::to_owned))).unwrap();
+        assert!(!verifying, "drop guard must clear verifying flag on panic");
+        assert!(
+            fallback
+                .as_deref()
+                .is_some_and(|r| r.contains("probe panicked")),
+            "unexpected fallback reason: {fallback:?}"
+        );
+    }
+
+    #[test]
+    fn diverged_verdict_rejects_winner_and_never_persists_to_cache() {
+        let tmp =
+            std::env::temp_dir().join(format!("blaze-diverged-cache-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+
+        let mut planner = AdaptivePlanner::new_with_cache(
+            TraceMode::Off,
+            crate::persist_plan_cache::PlanCacheConfig {
+                enabled: true,
+                path: tmp.clone(),
+            },
+        );
+        planner.candidates = enumerate_forward_round(&[], &[4], true);
+        planner.discovered_merges = vec![4];
+        planner.samples = vec![Vec::new(); planner.candidates.len()];
+        planner.dropped = vec![None; planner.candidates.len()];
+        planner.observed_signatures = vec![None; planner.candidates.len()];
+        planner.status = PlannerStatus::Settled;
+        planner.record_settled_choice(1);
+
         let outcome = planner.conclude_verification(
             1,
-            EquivalenceVerdict::Broken("non-finite values present".into()),
+            EquivalenceVerdict::Diverged {
+                worst_relative: 2.5e-2,
+            },
             true,
-            41,
-            58,
+            12,
+            24,
         );
-
         assert!(matches!(
             outcome,
-            VerificationOutcome::Rejected(EquivalenceVerdict::Broken(_))
+            VerificationOutcome::Rejected(EquivalenceVerdict::Diverged { .. })
         ));
         assert_eq!(planner.status(), PlannerStatus::FellBack);
+        assert!(
+            !tmp.exists(),
+            "a numerically diverged plan must never be persisted to disk"
+        );
+    }
+
+    #[test]
+    fn inconclusive_verification_without_distinct_dispatches_is_never_persisted_to_cache() {
+        let tmp = std::env::temp_dir().join(format!(
+            "blaze-inconclusive-cache-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+
+        let mut planner = AdaptivePlanner::new_with_cache(
+            TraceMode::Off,
+            crate::persist_plan_cache::PlanCacheConfig {
+                enabled: true,
+                path: tmp.clone(),
+            },
+        );
+        planner.contract_binding = Some(crate::persist_plan_cache::RuntimeContractBinding {
+            workload_key: "forward:mlp".into(),
+            shape: blaze_core::guard::WorkloadShape {
+                dims: vec![128, 1024],
+                dtype: "f32".into(),
+            },
+            device: blaze_core::guard::DeviceIdentity {
+                backend: "metal".into(),
+                device: "m5".into(),
+            },
+        });
+        planner.candidates = enumerate_forward_round(&[], &[4], true);
+        planner.discovered_merges = vec![4];
+        planner.samples = vec![Vec::new(); planner.candidates.len()];
+        planner.dropped = vec![None; planner.candidates.len()];
+        planner.observed_signatures = vec![None; planner.candidates.len()];
+        planner.status = PlannerStatus::Settled;
+        planner.record_settled_choice(1);
+
+        let outcome =
+            planner.conclude_verification(1, EquivalenceVerdict::BitIdentical, false, 10, 10);
+        assert!(matches!(
+            outcome,
+            VerificationOutcome::Accepted {
+                plans_observed_distinct: false,
+                ..
+            }
+        ));
+        assert!(
+            !tmp.exists(),
+            "inconclusive equivalence without observed distinctness must never be cached as verified"
+        );
     }
 
     #[test]

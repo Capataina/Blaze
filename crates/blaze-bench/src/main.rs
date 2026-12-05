@@ -268,6 +268,29 @@ fn run_real_training(arguments: &TrainingArguments) {
         arguments.veto_mask,
         wants_structure,
     );
+    if observer.is_engaged() {
+        let binding = blaze_burn::RuntimeContractBinding {
+            workload_key: format!("train:{}", arguments.architecture.name()),
+            shape: blaze_core::guard::WorkloadShape {
+                dims: vec![
+                    blaze_workloads::training::adapters::batch_size(arguments.architecture),
+                    arguments.hidden_width.unwrap_or(0),
+                    arguments.model_dim.unwrap_or(0),
+                    arguments.experts.unwrap_or(0),
+                ],
+                dtype: "f32".into(),
+            },
+            device: blaze_core::guard::DeviceIdentity {
+                backend: if cfg!(feature = "metal") {
+                    "metal".into()
+                } else {
+                    "cpu".into()
+                },
+                device: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+            },
+        };
+        let _ = blaze_burn::bind_runtime_contract(binding);
+    }
     ui::kv(
         "planner",
         if observer.is_engaged() {

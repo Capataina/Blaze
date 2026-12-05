@@ -9,11 +9,12 @@ pub use define_branching_models::{
     MnistMoeClassifier, MoeGateBlock, SimilarityBlock,
 };
 pub use define_sequence_models::{
-    CausalAttentionBlock, CharacterLanguageModel, GptMiniLanguageModel, LstmCharLanguageModel,
-    TransformerBlock, build_causal_mask, build_position_ids,
+    CausalAttentionBlock, CharacterLanguageModel, GptMiniLanguageModel, LlamaDecoderBlock,
+    LlamaMiniLanguageModel, LstmCharLanguageModel, TransformerBlock, build_causal_mask,
+    build_position_ids,
 };
 pub use define_vision_classifiers::{
     MNIST_CLASSES, MNIST_PIXELS, MNIST_SIDE, MnistAutoencoder, MnistConvolutionalClassifier,
-    MnistResidualClassifier, ResidualFeedForwardBlock, ResidualStage, ResnetMiniClassifier,
-    max_useful_pooling_depth,
+    MnistResidualClassifier, MnistUnetReconstructor, ResidualFeedForwardBlock, ResidualStage,
+    ResnetMiniClassifier, max_useful_pooling_depth,
 };

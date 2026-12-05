@@ -113,6 +113,7 @@ cd Blaze
 [fusion]
 planner = "adaptive"
 trace = "terminal"   # default: live KERNEL MAP board on TTY, plain lines if piped ("off" silences)
+cache = "on"         # default: contract-guarded .blaze/plans.json reuse ("off" forces cold select)
 ```
 
 ```rust
@@ -128,9 +129,10 @@ fn main() {
 ### 3. Run Benchmarks & Verification
 
 ```bash
-just verify           # workspace tests (incl. proptest), clippy -D warnings, rustfmt
+just verify           # workspace tests (L1 + L2 + proptest + burn-fusion patch + Python E2E), clippy -D warnings, rustfmt
+just test-gpu         # Layer 3 real Apple Metal GPU E2E tests (#[ignore] hardware suite)
 just verify-baseline  # pristine burn-stock control binary tests and clippy
-just verify-cpu       # CPU-only build check (Linux CI readiness without Metal)
+just verify-cpu       # GPU-free Linux CI gate (CPU burn/flex + burn-fusion + CLI + Python E2E)
 
 # Run a live training smoke test or offline plan selection
 cargo run --release -p blaze-bench -- train moe --smoke
@@ -146,12 +148,13 @@ cargo run --release -p blaze-bench -- select
 Blaze/
 ├─ crates/
 │  ├─ blaze-core/       Zero-dep planner engine: enumeration, confirmation, equivalence, stats, drift, guard/
-│  ├─ blaze-burn/       Burn runtime adapter: sync hook, live scheduler, verification, inline ANSI KERNEL MAP
-│  ├─ blaze-workloads/  Shared 14 forward + 10 training workloads (compiled against both burn-blaze & burn-stock)
-│  ├─ blaze-bench/      Patched-Burn CLI runner (clap subcommands: train, select, single, forced, adaptive, smoke)
+│  ├─ blaze-burn/       Burn runtime adapter: sync hook, live scheduler, .blaze/plans.json cache, ANSI KERNEL MAP
+│  ├─ blaze-workloads/  Shared 16 forward + 12 training workloads incl. llama_mini & unet_tiny (burn-blaze & burn-stock)
+│  ├─ blaze-bench/      Patched-Burn CLI runner (clap subcommands) + CLI & Metal GPU E2E tests
 │  └─ blaze-baseline/   Pristine burn-stock control CLI (own Cargo.lock via [patch], prices patch overhead)
+├─ .github/workflows/   Linux CPU CI running just verify-cpu on every push and pull request
 ├─ patches/burn.patch   Minimal tracked diff against tracel-ai/burn@2c06be35
-├─ scripts/             setup-burn.sh, benchmark drivers, and PEP 723 rollup/agreement Python tools
+├─ scripts/             setup-burn.sh, benchmark drivers, PEP 723 rollup/agreement tools & unittest suite
 ├─ results/             142 committed raw .jsonl traces, all-runs-rollup.csv, and takeover-claims.md
 ├─ research/            5 dated compiler-policy packets (TVM, XLA, FusionStitching, TorchInductor)
 ├─ burn.toml            Runtime fusion & telemetry config
@@ -174,7 +177,7 @@ Each crate and top-level folder with local invariants carries a concise `<120`-l
 
 - **Single device / single Burn revision:** Measured on Apple M5 Metal at `tracel-ai/burn@2c06be35`.
 - **Short runs don't pay back:** For a 2-minute job, leave static defaults on — adaptive planning targets multi-minute to multi-hour training.
-- **Ongoing finish-line work:** Persistent plan caching (`.blaze/plans.json` activating `blaze-core/src/guard/`), lifting the `64`-boundary runtime mask cap, per-candidate live observational distinctness (`#1`), expanded M5 workloads (`#2`), and the LaTeX technical paper (`#6`) are tracked in GitHub Issues (`#3`).
+- **Ongoing finish-line work:** M5 benchmark sweeps on `llama_mini`, `unet_tiny`, and thermal-controlled re-runs (`#2`), plus the LaTeX technical paper, `Apache-2.0` `LICENSE`, and final public-release audit (`#6`) are tracked in GitHub Issues (`#3`).
 
 ### Related Work
 

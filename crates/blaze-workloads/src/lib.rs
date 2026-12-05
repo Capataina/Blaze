@@ -13,7 +13,7 @@ pub mod training;
 /// Construct the default compute device for the active backend feature.
 ///
 /// Uses Metal on Apple Silicon (`metal`, default) and falls back to Burn's
-/// pure-CPU `ndarray` backend under `--no-default-features --features cpu`
+/// pure-CPU `flex` backend under `--no-default-features --features cpu`
 /// (used by Linux GitHub Actions CI).
 pub fn default_device() -> burn::prelude::Device {
     #[cfg(feature = "metal")]

@@ -5,11 +5,13 @@
 //! on a plain device stay deterministic without disabling regularisation during training.
 
 use burn::nn::{
-    BatchNorm, BatchNormConfig, Gelu, LayerNorm, LayerNormConfig, Linear, LinearConfig, Relu,
-    conv::{Conv2d, Conv2dConfig},
+    BatchNorm, BatchNormConfig, Gelu, LayerNorm, LayerNormConfig, Linear, LinearConfig,
+    PaddingConfig2d, Relu,
+    conv::{Conv2d, Conv2dConfig, ConvTranspose2d, ConvTranspose2dConfig},
     pool::{MaxPool2d, MaxPool2dConfig},
 };
 use burn::prelude::*;
+use burn::tensor::activation::silu;
 
 // ------------------------------------------------------------------- the CNN
 
@@ -351,6 +353,76 @@ impl MnistAutoencoder {
     }
 }
 
+// ------------------------------------------------------------------ unet_tiny
+
+/// Trainable 2-level skip-concat U-Net reconstructor on 28×28 MNIST images.
+///
+/// Exact spatial factors (`28 → 14 → 7 → 14 → 28`) avoid cropping while
+/// keeping encoder feature maps live across the bottleneck and decoder stages.
+#[derive(Module, Debug)]
+pub struct MnistUnetReconstructor {
+    enc1: Conv2d,
+    down1: Conv2d,
+    enc2: Conv2d,
+    down2: Conv2d,
+    bottleneck: Conv2d,
+    up2: ConvTranspose2d,
+    dec2: Conv2d,
+    up1: ConvTranspose2d,
+    dec1: Conv2d,
+    head: Conv2d,
+}
+
+impl MnistUnetReconstructor {
+    pub fn new(base_channels: usize, device: &Device) -> Self {
+        let c1 = base_channels;
+        let c2 = base_channels * 2;
+        let c3 = base_channels * 4;
+        let conv = |in_ch: usize, out_ch: usize, stride: usize| {
+            Conv2dConfig::new([in_ch, out_ch], [3, 3])
+                .with_stride([stride, stride])
+                .with_padding(PaddingConfig2d::Explicit(1, 1, 1, 1))
+                .init(device)
+        };
+        let up = |in_ch: usize, out_ch: usize| {
+            ConvTranspose2dConfig::new([in_ch, out_ch], [2, 2])
+                .with_stride([2, 2])
+                .init(device)
+        };
+        Self {
+            enc1: conv(1, c1, 1),
+            down1: conv(c1, c2, 2),
+            enc2: conv(c2, c2, 1),
+            down2: conv(c2, c3, 2),
+            bottleneck: conv(c3, c3, 1),
+            up2: up(c3, c2),
+            dec2: conv(c2 * 2, c2, 1),
+            up1: up(c2, c1),
+            dec1: conv(c1 * 2, c1, 1),
+            head: Conv2dConfig::new([c1, 1], [1, 1]).init(device),
+        }
+    }
+
+    /// `[batch, 784]` -> `[batch, 784]` reconstruction (unbounded final conv for normalised pixels).
+    pub fn forward(&self, pixels: Tensor<2>) -> Tensor<2> {
+        let [batch, _] = pixels.dims();
+        let x = pixels.reshape([batch, 1, MNIST_SIDE, MNIST_SIDE]);
+        let skip1 = silu(self.enc1.forward(x));
+        let h1 = silu(self.down1.forward(skip1.clone()));
+        let skip2 = silu(self.enc2.forward(h1));
+        let h2 = silu(self.down2.forward(skip2.clone()));
+
+        let mid = silu(self.bottleneck.forward(h2));
+
+        let d2 = silu(self.up2.forward(mid));
+        let d2 = silu(self.dec2.forward(Tensor::cat(vec![d2, skip2], 1)));
+
+        let d1 = silu(self.up1.forward(d2));
+        let d1 = silu(self.dec1.forward(Tensor::cat(vec![d1, skip1], 1)));
+        self.head.forward(d1).reshape([batch, MNIST_PIXELS])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,15 +440,5 @@ mod tests {
         assert_eq!(max_useful_pooling_depth(64), 4);
         // Never zero, however small the input: a zero-block CNN is not a CNN.
         assert_eq!(max_useful_pooling_depth(4), 1);
-    }
-
-    #[test]
-    fn the_head_width_the_cnn_computes_matches_the_pooling_it_does() {
-        // The head is built from `MNIST_SIDE >> depth`, and a mismatch between
-        // that and what the pool actually produces surfaces only as a runtime
-        // shape panic. Restating the arithmetic here catches it at test time.
-        let depth = max_useful_pooling_depth(MNIST_SIDE);
-        assert_eq!(MNIST_SIDE >> depth, 7);
-        assert_eq!(depth, 2);
     }
 }

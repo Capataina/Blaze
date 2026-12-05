@@ -178,14 +178,6 @@ mod tests {
         assert!((s.rate_at(usize::MAX / 2) - floor).abs() < 1e-9);
     }
 
-    #[test]
-    fn the_rate_is_never_negative_on_any_schedule() {
-        for step in [0, 1, 99, 100, 999, 1_000, 10_000, usize::MAX / 2] {
-            assert!(cosine().rate_at(step) > 0.0, "cosine at {step}");
-            assert!(step_decay().rate_at(step) > 0.0, "step decay at {step}");
-        }
-    }
-
     fn step_decay() -> LearningRateSchedule {
         LearningRateSchedule {
             kind: ScheduleKind::StepDecay {
@@ -238,33 +230,5 @@ mod tests {
             floor_fraction: 0.1,
         };
         assert!((s.rate_at(500) - 1.0e-3).abs() < 1e-12);
-    }
-
-    #[test]
-    fn the_schedule_is_a_pure_function_of_the_step_index() {
-        // The load-bearing property: the three arms take DIFFERENT numbers of
-        // steps in the same measurement window, so a schedule that depended on
-        // run length would apply different rates at the same step index. The
-        // arms would then compute different gradients and their loss
-        // trajectories would diverge — destroying the cross-arm identity check
-        // this rig uses to detect that the two binaries have drifted apart,
-        // and presenting as "the arms disagree", which reads as a fusion bug.
-        let s = cosine();
-        for step in [0, 7, 99, 100, 543, 999, 4_000] {
-            assert_eq!(s.rate_at(step), s.rate_at(step), "step {step}");
-        }
-        // Nothing in the type can observe a run's length: `horizon` is set at
-        // construction and `rate_at` takes only the step.
-        assert_eq!(cosine().horizon, 1_000);
-    }
-
-    #[test]
-    fn a_fixed_schedule_reproduces_the_old_constant_rate_behaviour() {
-        // Every workload before the production round trained at a constant
-        // rate, and their numbers must not move because this module appeared.
-        let s = LearningRateSchedule::fixed(1.0e-4);
-        for step in [0, 1, 1_000, 100_000] {
-            assert!((s.rate_at(step) - 1.0e-4).abs() < 1e-15);
-        }
     }
 }

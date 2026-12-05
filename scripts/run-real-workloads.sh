@@ -69,7 +69,7 @@ REPEATS=3
 #
 # Overridable so a screen can drive one workload without editing this file:
 #   ARCHITECTURES="moe" scripts/run-real-workloads.sh --smoke
-ARCHITECTURES="${ARCHITECTURES:-cnn mlp attention contrastive gemm moe gpt_mini resnet_mini lstm_char autoencoder}"
+ARCHITECTURES="${ARCHITECTURES:-cnn mlp attention contrastive gemm moe gpt_mini resnet_mini lstm_char autoencoder llama_mini unet_tiny}"
 
 usage () {
   cat <<'USAGE'
@@ -128,7 +128,7 @@ trap restore_burn_toml EXIT INT TERM
 
 plain_cfg   () { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n' > burn.toml; }
 unfused_cfg () { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion.beam_search]\nmax_explorations = 0\n' > burn.toml; }
-adaptive_cfg() { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion]\nplanner = "adaptive"\ntrace = "off"\n' > burn.toml; }
+adaptive_cfg() { printf '[fusion.logger]\nstdout = false\nlevel = "disabled"\n\n[fusion]\nplanner = "adaptive"\ntrace = "off"\ncache = "off"\n' > burn.toml; }
 
 # ----------------------------------------------------------------- datasets
 #

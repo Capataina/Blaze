@@ -40,7 +40,7 @@ pub fn warn(msg: &str) {
 }
 
 pub fn fail(msg: &str) {
-    println!("  {RED}✗{RESET} {msg}");
+    eprintln!("  {RED}✗{RESET} {msg}");
 }
 
 pub fn stat_row(label: &str, value: f64, unit: &str) {

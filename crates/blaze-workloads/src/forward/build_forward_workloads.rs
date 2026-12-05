@@ -13,16 +13,18 @@
 use super::{
     AlignedNormGeluShape, Architecture, AttentionBlockShape, ContrastiveHeadShape,
     ConvolutionalNetworkShape, DepthwiseSeparableShape, ElementwiseChainShape, GemmEpilogueShape,
-    GroupNormTowerShape, LayerNormSeamShape, MoeGateShape, QkRmsNormBlockShape, ResidualStackShape,
-    SharedTrunkShape, SqueezeExcitationShape, define_aligned_norm_gelu_stack::AlignedNormGeluStack,
-    define_attention_block::AttentionStack, define_contrastive_similarity_head::ContrastiveHead,
+    GroupNormTowerShape, LayerNormSeamShape, LlamaDecoderShape, MoeGateShape, QkRmsNormBlockShape,
+    ResidualStackShape, SharedTrunkShape, SqueezeExcitationShape, UnetSkipShape,
+    define_aligned_norm_gelu_stack::AlignedNormGeluStack, define_attention_block::AttentionStack,
+    define_contrastive_similarity_head::ContrastiveHead,
     define_convolutional_network::ConvolutionalNetwork,
     define_depthwise_separable_stack::DepthwiseSeparableStack,
     define_elementwise_chain::ElementwiseChain, define_gemm_epilogue_stack::GemmEpilogueStack,
     define_group_norm_tower::GroupNormTower, define_layernorm_seam_stack::LayerNormSeamStack,
-    define_moe_gate_block::MoeGateStack, define_qk_rmsnorm_block::QkRmsNormStack,
-    define_residual_mlp_stack::ResidualStack, define_shared_trunk_block::SharedTrunkStack,
-    define_squeeze_excitation_block::SqueezeExcitationStack,
+    define_llama_decoder_block::LlamaDecoderStack, define_moe_gate_block::MoeGateStack,
+    define_qk_rmsnorm_block::QkRmsNormStack, define_residual_mlp_stack::ResidualStack,
+    define_shared_trunk_block::SharedTrunkStack,
+    define_squeeze_excitation_block::SqueezeExcitationStack, define_unet_skip_block::UnetSkipNet,
 };
 use burn::prelude::*;
 use burn::tensor::Distribution;
@@ -124,6 +126,8 @@ pub fn build(
         Architecture::MoeGate => Box::new(MoeGateWorkload::new(config, device)),
         Architecture::AlignedNormGelu => Box::new(AlignedNormGeluWorkload::new(config, device)),
         Architecture::SharedTrunk => Box::new(SharedTrunkWorkload::new(config, device)),
+        Architecture::LlamaMini => Box::new(LlamaMiniWorkload::new(config, device)),
+        Architecture::UnetTiny => Box::new(UnetTinyWorkload::new(config, device)),
     }
 }
 
@@ -794,5 +798,116 @@ impl ForwardWorkload for SharedTrunkWorkload {
     }
     fn describe(&self) -> String {
         format!("shared trunk · {}", self.shape.describe())
+    }
+}
+
+// ----------------------------------------------------------------- llama_mini
+
+struct LlamaMiniWorkload {
+    stack: LlamaDecoderStack,
+    input: Tensor<3>,
+    shape: LlamaDecoderShape,
+    sink: Option<Tensor<3>>,
+}
+
+impl LlamaMiniWorkload {
+    fn new(config: &WorkloadConfig, device: &Device) -> Self {
+        let raw_dim = config.width.clamp(16, 512);
+        let num_heads = if raw_dim >= 64 {
+            8
+        } else if raw_dim >= 32 {
+            4
+        } else {
+            2
+        };
+        let num_kv_heads = (num_heads / 4).max(1);
+        // Round up to a multiple of `2 * num_heads` so `dim % num_heads == 0`
+        // and `head_dim` is even for RoPE even on prime widths like 127 or 257.
+        let align = num_heads * 2;
+        let dim = raw_dim.div_ceil(align) * align;
+        let hidden_dim = ((dim * 8) / 3).max(16);
+        let shape = LlamaDecoderShape {
+            batch: config.batch.min(64),
+            seq: config.seq,
+            dim,
+            num_heads,
+            num_kv_heads,
+            hidden_dim,
+            depth: config.depth.min(8),
+            ..Default::default()
+        };
+        let stack = shape.init(device);
+        let input = Tensor::<3>::random(
+            [shape.batch, shape.seq, shape.dim],
+            Distribution::Default,
+            device,
+        );
+        Self {
+            stack,
+            input,
+            shape,
+            sink: None,
+        }
+    }
+}
+
+impl ForwardWorkload for LlamaMiniWorkload {
+    fn forward(&mut self) {
+        self.sink = Some(self.stack.forward(self.input.clone()));
+    }
+    fn snapshot(&mut self) -> (Vec<f32>, usize) {
+        let out = self.stack.forward(self.input.clone());
+        let dim = self.shape.dim;
+        (out.into_data().iter::<f32>().collect(), dim)
+    }
+    fn describe(&self) -> String {
+        format!("llama mini · {}", self.shape.describe())
+    }
+}
+
+// ------------------------------------------------------------------ unet_tiny
+
+struct UnetTinyWorkload {
+    net: UnetSkipNet,
+    input: Tensor<4>,
+    shape: UnetSkipShape,
+    sink: Option<Tensor<4>>,
+}
+
+impl UnetTinyWorkload {
+    fn new(config: &WorkloadConfig, device: &Device) -> Self {
+        let raw_size = config.width.clamp(8, 64);
+        let size = (raw_size / 4) * 4;
+        let shape = UnetSkipShape {
+            batch: config.batch.min(32),
+            size: size.max(8),
+            channels: config.channels.max(4),
+        };
+        let net = shape.init(device);
+        let input = Tensor::<4>::random(
+            [shape.batch, shape.channels, shape.size, shape.size],
+            Distribution::Default,
+            device,
+        );
+        Self {
+            net,
+            input,
+            shape,
+            sink: None,
+        }
+    }
+}
+
+impl ForwardWorkload for UnetTinyWorkload {
+    fn forward(&mut self) {
+        self.sink = Some(self.net.forward(self.input.clone()));
+    }
+    fn snapshot(&mut self) -> (Vec<f32>, usize) {
+        let out = self.net.forward(self.input.clone());
+        let row = self.shape.size;
+        (out.into_data().iter::<f32>().collect(), row)
+    }
+    fn describe(&self) -> String {
+        format!("unet tiny · {}", self.shape.describe())
     }
 }

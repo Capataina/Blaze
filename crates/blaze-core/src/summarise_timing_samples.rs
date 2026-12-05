@@ -44,7 +44,7 @@ impl TimingSamples {
             .iter()
             .map(|d| d.as_secs_f64() * 1e3)
             .collect();
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v.sort_by(f64::total_cmp);
         v
     }
 

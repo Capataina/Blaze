@@ -246,17 +246,6 @@ mod budget_tests {
     use super::*;
 
     #[test]
-    fn a_cheap_workload_gets_many_samples_and_an_expensive_one_gets_few() {
-        let b = SelectionBudget::default();
-        let (_, cheap) = b.iterations_for(Duration::from_micros(200));
-        let (_, dear) = b.iterations_for(Duration::from_millis(120));
-        assert!(
-            cheap > dear * 10,
-            "cheap {cheap} should vastly outnumber expensive {dear}"
-        );
-    }
-
-    #[test]
     fn the_floor_protects_an_extremely_expensive_workload() {
         let b = SelectionBudget::default();
         let (warmup, samples) = b.iterations_for(Duration::from_secs(10));

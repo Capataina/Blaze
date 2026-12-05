@@ -50,10 +50,10 @@ index f7a0a80b0..5af0a7942 100644
      fn ad_enabled(_device: &Self::Device) -> bool {
 diff --git a/crates/burn-fusion/src/blaze_plan_control.rs b/crates/burn-fusion/src/blaze_plan_control.rs
 new file mode 100644
-index 000000000..5f0a732f7
+index 000000000..31c198ff5
 --- /dev/null
 +++ b/crates/burn-fusion/src/blaze_plan_control.rs
-@@ -0,0 +1,494 @@
+@@ -0,0 +1,588 @@
 +//! BLAZE PATCH — external control over which fusion partition is produced.
 +//!
 +//! This module does not exist upstream. It is the minimal hook that lets an
@@ -95,7 +95,7 @@ index 000000000..5f0a732f7
 +//! invariant is what lets "what Burn picks today" be a live arm in the same
 +//! experiment rather than a number remembered from a different binary.
 +
-+use core::sync::atomic::{AtomicU64, Ordering};
++use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 +// `spin` is already a burn-fusion dependency and is already used for exactly
 +// this shape of process-global static (see `stream/memory_checks.rs`), so this
 +// hook adds no dependency of its own.
@@ -122,6 +122,9 @@ index 000000000..5f0a732f7
 +/// `BLAZE_VETO_BOUNDARIES` vetoes real decisions, so each mask is a genuinely
 +/// distinct partition rather than a hopeful one.
 +static VETO_BOUNDARIES: Mutex<Option<Vec<u64>>> = Mutex::new(None);
++/// Lock-free fast-path flag mirroring `VETO_BOUNDARIES.is_some()` so ordinary
++/// dispatches with no explicit boundaries never acquire the spinlock.
++static HAS_VETO_BOUNDARIES: AtomicBool = AtomicBool::new(false);
 +
 +/// Whether to announce accepted merges on stderr. Stderr rather than stdout so
 +/// the enumeration can be captured without colliding with the benchmark's own
@@ -158,13 +161,17 @@ index 000000000..5f0a732f7
 +/// Passing `None` or an empty vector clears the boundary list.
 +pub fn set_veto_boundaries(boundaries: Option<Vec<u64>>) {
 +    ensure_loaded();
-+    *VETO_BOUNDARIES.lock() = boundaries.filter(|v| !v.is_empty());
++    let cleaned = boundaries.filter(|v| !v.is_empty());
++    let active = cleaned.is_some();
++    let mut guard = VETO_BOUNDARIES.lock();
++    *guard = cleaned;
++    HAS_VETO_BOUNDARIES.store(active, Ordering::Release);
 +}
 +
 +/// Returns whether any explicit veto boundaries are currently in force.
 +pub fn has_veto_boundaries() -> bool {
 +    ensure_loaded();
-+    VETO_BOUNDARIES.lock().is_some()
++    HAS_VETO_BOUNDARIES.load(Ordering::Acquire)
 +}
 +
 +/// Human- and trace-readable summary of active veto boundaries (`"none"` when empty).
@@ -215,7 +222,11 @@ index 000000000..5f0a732f7
 +                    .collect()
 +            })
 +            .unwrap_or_default();
-+        *VETO_BOUNDARIES.lock() = if list.is_empty() { None } else { Some(list) };
++        let has_list = !list.is_empty();
++        let mut guard = VETO_BOUNDARIES.lock();
++        *guard = if has_list { Some(list) } else { None };
++        HAS_VETO_BOUNDARIES.store(has_list, Ordering::Release);
++        drop(guard);
 +
 +        ENV_LOADED.store(1, Ordering::Relaxed);
 +    }
@@ -331,6 +342,9 @@ index 000000000..5f0a732f7
 +/// actually accepted, so two candidates can be compared for whether they are
 +/// genuinely different plans before either is timed.
 +static MERGE_RECORD: Mutex<Option<Vec<u64>>> = Mutex::new(None);
++/// Lock-free fast-path flag mirroring `MERGE_RECORD.is_some()` so ordinary
++/// dispatches never acquire the recording spinlock.
++static RECORDING_ACTIVE: AtomicBool = AtomicBool::new(false);
 +
 +/// Fused kernels executed while recording was armed.
 +static FUSED_EXECUTIONS: AtomicU64 = AtomicU64::new(0);
@@ -339,9 +353,11 @@ index 000000000..5f0a732f7
 +
 +/// Begin recording, discarding anything previously recorded.
 +pub fn start_recording_merges() {
-+    *MERGE_RECORD.lock() = Some(Vec::new());
++    let mut guard = MERGE_RECORD.lock();
++    *guard = Some(Vec::new());
 +    FUSED_EXECUTIONS.store(0, Ordering::Relaxed);
 +    UNFUSED_EXECUTIONS.store(0, Ordering::Relaxed);
++    RECORDING_ACTIVE.store(true, Ordering::Release);
 +}
 +
 +/// Note that a fused kernel executed.
@@ -361,7 +377,7 @@ index 000000000..5f0a732f7
 +/// ran rather than what was refused.
 +#[inline]
 +pub fn note_fused_execution() {
-+    if MERGE_RECORD.lock().is_some() {
++    if RECORDING_ACTIVE.load(Ordering::Acquire) {
 +        FUSED_EXECUTIONS.fetch_add(1, Ordering::Relaxed);
 +    }
 +}
@@ -369,7 +385,7 @@ index 000000000..5f0a732f7
 +/// Note that `count` operations executed unfused.
 +#[inline]
 +pub fn note_unfused_execution(count: usize) {
-+    if MERGE_RECORD.lock().is_some() {
++    if RECORDING_ACTIVE.load(Ordering::Acquire) {
 +        UNFUSED_EXECUTIONS.fetch_add(count as u64, Ordering::Relaxed);
 +    }
 +}
@@ -396,16 +412,34 @@ index 000000000..5f0a732f7
 +/// and a dispatch is already a device round trip. If it turns out to cost
 +/// anything measurable, the honest response is to report that rather than to
 +/// argue it should not.
-+static EXECUTION_TALLY: AtomicU64 = AtomicU64::new(0);
++static FUSED_TALLY: AtomicU64 = AtomicU64::new(0);
++static UNFUSED_OP_TALLY: AtomicU64 = AtomicU64::new(0);
 +
 +#[inline]
-+pub(crate) fn note_execution_for_tally() {
-+    EXECUTION_TALLY.fetch_add(1, Ordering::Relaxed);
++pub(crate) fn note_fused_execution_for_tally() {
++    FUSED_TALLY.fetch_add(1, Ordering::Relaxed);
 +}
 +
-+/// Read and reset the tally.
++#[inline]
++pub(crate) fn note_unfused_execution_for_tally(count: usize) {
++    UNFUSED_OP_TALLY.fetch_add(count as u64, Ordering::Relaxed);
++}
++
++/// Read and reset `(fused_blocks_dispatched, unfused_ops_dispatched)`.
++///
++/// Keeping both channels separate lets live selection and equivalence probes
++/// distinguish a fused plan from an unfused plan even if their scalar sums
++/// happened to coincide.
++pub fn take_execution_breakdown() -> (u64, u64) {
++    let fused = FUSED_TALLY.swap(0, Ordering::Relaxed);
++    let unfused = UNFUSED_OP_TALLY.swap(0, Ordering::Relaxed);
++    (fused, unfused)
++}
++
++/// Read and reset the combined dispatch tally (`fused_blocks + unfused_ops`).
 +pub fn take_execution_tally() -> u64 {
-+    EXECUTION_TALLY.swap(0, Ordering::Relaxed)
++    let (fused, unfused) = take_execution_breakdown();
++    fused.saturating_add(unfused)
 +}
 +
 +/// A callback invoked after each dispatched strategy, if one is registered.
@@ -461,7 +495,9 @@ index 000000000..5f0a732f7
 +/// them would hide a real difference.
 +pub fn take_recorded_merges() -> Vec<u64> {
 +    let mut guard = MERGE_RECORD.lock();
++    RECORDING_ACTIVE.store(false, Ordering::Release);
 +    let mut taken = guard.take().unwrap_or_default();
++    drop(guard);
 +    taken.sort_unstable();
 +    taken
 +}
@@ -469,18 +505,11 @@ index 000000000..5f0a732f7
 +/// Announce an accepted merge, so the real decision set can be enumerated.
 +///
 +/// Called from `merge_two` only on the path where a merge actually succeeded.
-+/// Costs one relaxed load when logging is off, which is the overwhelmingly
-+/// common case.
++/// Costs two relaxed/acquire atomic loads when logging and recording are off.
 +#[inline]
 +pub fn note_merge_accepted(position_a: usize, position_b: usize) {
 +    let logging = LOG_MERGES.load(Ordering::Relaxed) != 0;
-+
-+    // The lock is only taken when recording is armed, so an ordinary run pays
-+    // one relaxed load and one uncontended `is_some` check.
-+    let recording = {
-+        let guard = MERGE_RECORD.lock();
-+        guard.is_some()
-+    };
++    let recording = RECORDING_ACTIVE.load(Ordering::Acquire);
 +    if !logging && !recording {
 +        return;
 +    }
@@ -522,7 +551,7 @@ index 000000000..5f0a732f7
 +pub fn should_veto_merge(position_a: usize, position_b: usize) -> bool {
 +    ensure_loaded();
 +    let mask = VETO_MASK.load(Ordering::Relaxed);
-+    let has_list = VETO_BOUNDARIES.lock().is_some();
++    let has_list = HAS_VETO_BOUNDARIES.load(Ordering::Acquire);
 +    if mask == 0 && !has_list {
 +        return false;
 +    }
@@ -540,13 +569,78 @@ index 000000000..5f0a732f7
 +        return true;
 +    }
 +
-+    if let Some(list) = VETO_BOUNDARIES.lock().as_ref()
++    if has_list
++        && let Some(list) = VETO_BOUNDARIES.lock().as_ref()
 +        && list.contains(&boundary)
 +    {
 +        return true;
 +    }
 +
 +    false
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::Mutex;
++
++    static CONTROL_LOCK: Mutex<()> = Mutex::new(());
++
++    #[test]
++    fn explicit_boundaries_veto_positions_at_or_above_64_and_clear_cleanly() {
++        let _guard = CONTROL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++        set_veto_mask(0);
++        set_veto_boundaries(Some(vec![64, 127, 197]));
++
++        assert!(has_veto_boundaries());
++        assert!(should_veto_merge(10, 64));
++        assert!(should_veto_merge(197, 42));
++        assert!(!should_veto_merge(10, 63));
++        assert!(!should_veto_merge(10, 128));
++
++        set_veto_boundaries(None);
++        assert!(!has_veto_boundaries());
++        assert!(!should_veto_merge(10, 64));
++        assert!(!should_veto_merge(197, 42));
++    }
++
++    #[test]
++    fn recording_distinguishes_fused_vs_unfused_and_resets_active_flag() {
++        let _guard = CONTROL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++        start_recording_merges();
++        note_merge_accepted(12, 88);
++        note_fused_execution();
++        note_fused_execution();
++        note_unfused_execution(7);
++
++        let merges = take_recorded_merges();
++        let (fused, unfused) = recorded_execution_counts();
++        assert_eq!(merges, vec![88]);
++        assert_eq!((fused, unfused), (2, 7));
++
++        // Recording is now off; subsequent dispatches must not mutate counts.
++        note_fused_execution();
++        note_unfused_execution(99);
++        assert_eq!(recorded_execution_counts(), (2, 7));
++    }
++
++    #[test]
++    fn execution_breakdown_tracks_fused_and_unfused_separately() {
++        let _guard = CONTROL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++        let _ = take_execution_breakdown();
++        note_fused_execution_for_tally();
++        note_unfused_execution_for_tally(14);
++        assert_eq!(take_execution_breakdown(), (1, 14));
++        assert_eq!(take_execution_breakdown(), (0, 0));
++    }
++
++    #[test]
++    fn plan_generation_increments_monotonically() {
++        let _guard = CONTROL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++        let before = plan_generation();
++        bump_plan_generation();
++        assert_eq!(plan_generation(), before + 1);
++    }
 +}
 diff --git a/crates/burn-fusion/src/lib.rs b/crates/burn-fusion/src/lib.rs
 index 404c9cbff..587bc7ed5 100644
@@ -635,10 +729,10 @@ index 1ffe32fef..eb857007c 100644
              self.is_still_optimizing = false;
              let ordering: Vec<usize> = (0..operations.len()).collect();
 diff --git a/crates/burn-fusion/src/stream/queue/execution.rs b/crates/burn-fusion/src/stream/queue/execution.rs
-index 6e05c2c11..e3ca3e44d 100644
+index 6e05c2c11..d36496589 100644
 --- a/crates/burn-fusion/src/stream/queue/execution.rs
 +++ b/crates/burn-fusion/src/stream/queue/execution.rs
-@@ -154,9 +154,16 @@ fn execute_strategy<R: FusionRuntime>(
+@@ -154,9 +154,17 @@ fn execute_strategy<R: FusionRuntime>(
  ) {
      match strategy {
          ExecutionStrategy::Optimization { ordering, opt, .. } => {
@@ -647,15 +741,16 @@ index 6e05c2c11..e3ca3e44d 100644
 +            // — both accept zero merges — and conflating them made the planner
 +            // discard the unfused endpoint as a duplicate before timing it.
 +            crate::blaze_plan_control::note_fused_execution();
-+            crate::blaze_plan_control::note_execution_for_tally();
++            crate::blaze_plan_control::note_fused_execution_for_tally();
              execution.execute_optimization(opt, context, ordering.clone());
          }
          ExecutionStrategy::Operations { ordering } => {
 +            crate::blaze_plan_control::note_unfused_execution(ordering.len());
++            crate::blaze_plan_control::note_unfused_execution_for_tally(ordering.len());
              execution.execute_operations(&mut context.handles, ordering);
          }
          ExecutionStrategy::Composed(items) => {
-@@ -165,4 +172,18 @@ fn execute_strategy<R: FusionRuntime>(
+@@ -165,4 +173,18 @@ fn execute_strategy<R: FusionRuntime>(
              }
          }
      }
@@ -738,10 +833,10 @@ index 8ce2e314e..79329a1b9 100644
          id
      }
 diff --git a/crates/burn-std/src/config/fusion.rs b/crates/burn-std/src/config/fusion.rs
-index fe5a47213..8b765f925 100644
+index fe5a47213..10969fb69 100644
 --- a/crates/burn-std/src/config/fusion.rs
 +++ b/crates/burn-std/src/config/fusion.rs
-@@ -11,6 +11,24 @@ pub struct FusionConfig {
+@@ -11,6 +11,39 @@ pub struct FusionConfig {
      #[serde(default)]
      pub beam_search: BeamSearchConfig,
  
@@ -754,7 +849,7 @@ index fe5a47213..8b765f925 100644
 +    #[serde(default)]
 +    pub planner: PlannerMode,
 +
-+    /// BLAZE PATCH: how adaptive selection progress is surfaced on stderr.
++    /// BLAZE PATCH: how adaptive selection telemetry is surfaced on stderr.
 +    ///
 +    /// Defaults to [`TraceMode::Terminal`] so enabling `planner = "adaptive"`
 +    /// immediately renders the live candidate board on an interactive TTY (and
@@ -763,15 +858,32 @@ index fe5a47213..8b765f925 100644
 +    #[serde(default)]
 +    pub trace: TraceMode,
 +
++    /// BLAZE PATCH: whether settled adaptive plans are cached to disk under
++    /// `.blaze/plans.json` and reused across restarts when the validity
++    /// contract still holds.
++    ///
++    /// Defaults to [`CacheMode::On`] when `planner = "adaptive"`. Timed
++    /// cold-start benchmarks should set `cache = "off"`. Ignored when
++    /// `planner = "static"`.
++    #[serde(default)]
++    pub cache: CacheMode,
++
++    /// BLAZE PATCH: optional override path for the plan cache file (defaults
++    /// to `.blaze/plans.json` in the current working directory).
++    #[serde(default)]
++    pub cache_path: Option<String>,
++
      /// Maximum number of operations in a single client-cached graph (router graph caching).
      ///
      /// The greedy graph fuser keeps accumulating ops into one cached graph; once it reaches this
-@@ -39,10 +57,76 @@ impl Default for FusionConfig {
+@@ -39,10 +72,99 @@ impl Default for FusionConfig {
              beam_search: BeamSearchConfig::default(),
              max_graph_size: None,
              growth_patience: default_growth_patience(),
 +            planner: PlannerMode::default(),
 +            trace: TraceMode::default(),
++            cache: CacheMode::default(),
++            cache_path: None,
          }
      }
  }
@@ -837,6 +949,27 @@ index fe5a47213..8b765f925 100644
 +    /// Returns `true` if any terminal tracing output is enabled.
 +    pub fn is_enabled(&self) -> bool {
 +        !matches!(self, TraceMode::Off)
++    }
++}
++
++/// BLAZE PATCH: whether contract-guarded settled plans are persisted on disk
++/// for zero-step reuse across process restarts.
++#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
++pub enum CacheMode {
++    /// Read and write `.blaze/plans.json` (or `cache_path`) guarded by
++    /// `ValidityContract` checks.
++    #[default]
++    #[serde(rename = "on")]
++    On,
++    /// Disable disk persistence and always run fresh live selection.
++    #[serde(rename = "off")]
++    Off,
++}
++
++impl CacheMode {
++    /// Returns `true` when disk plan caching is enabled.
++    pub fn is_enabled(&self) -> bool {
++        matches!(self, CacheMode::On)
 +    }
 +}
 +

@@ -1,12 +1,15 @@
 //! Sequence and language trainable models (Causal Attention LM, GPT-mini, LSTM-char).
 
+use crate::forward::define_llama_decoder_block::{
+    apply_rope_4d, build_causal_bias, build_rope_tables, repeat_kv_heads,
+};
 use burn::nn::{
     Dropout, DropoutConfig, Embedding, EmbeddingConfig, Gelu, LayerNorm, LayerNormConfig, Linear,
-    LinearConfig, Lstm, LstmConfig,
+    LinearConfig, Lstm, LstmConfig, RmsNorm, RmsNormConfig,
     attention::{MhaInput, MultiHeadAttention, MultiHeadAttentionConfig},
 };
 use burn::prelude::*;
-use burn::tensor::activation::softmax;
+use burn::tensor::activation::{silu, softmax};
 
 // ----------------------------------------------------- the language model
 
@@ -351,5 +354,162 @@ impl LstmCharLanguageModel {
             y = self.dropout.forward(output);
         }
         self.head.forward(y)
+    }
+}
+
+// ----------------------------------------------------------------- llama_mini
+
+/// One trainable Llama-style decoder block (`RMSNorm + RoPE + GQA + SwiGLU`).
+#[derive(Module, Debug)]
+pub struct LlamaDecoderBlock {
+    norm_attn: RmsNorm,
+    q_proj: Linear,
+    k_proj: Linear,
+    v_proj: Linear,
+    o_proj: Linear,
+    norm_ffn: RmsNorm,
+    gate_proj: Linear,
+    up_proj: Linear,
+    down_proj: Linear,
+    num_heads: usize,
+    num_kv_heads: usize,
+    head_dim: usize,
+    scale: f32,
+}
+
+impl LlamaDecoderBlock {
+    fn new(
+        dim: usize,
+        num_heads: usize,
+        num_kv_heads: usize,
+        hidden_dim: usize,
+        device: &Device,
+    ) -> Self {
+        assert!(dim.is_multiple_of(num_heads), "dim must divide num_heads");
+        assert!(
+            num_heads.is_multiple_of(num_kv_heads),
+            "num_heads must divide num_kv_heads"
+        );
+        let head_dim = dim / num_heads;
+        assert!(head_dim.is_multiple_of(2), "head_dim must be even for RoPE");
+        let kv_dim = num_kv_heads * head_dim;
+        Self {
+            norm_attn: RmsNormConfig::new(dim).init(device),
+            q_proj: LinearConfig::new(dim, dim).with_bias(false).init(device),
+            k_proj: LinearConfig::new(dim, kv_dim).with_bias(false).init(device),
+            v_proj: LinearConfig::new(dim, kv_dim).with_bias(false).init(device),
+            o_proj: LinearConfig::new(dim, dim).with_bias(false).init(device),
+            norm_ffn: RmsNormConfig::new(dim).init(device),
+            gate_proj: LinearConfig::new(dim, hidden_dim)
+                .with_bias(false)
+                .init(device),
+            up_proj: LinearConfig::new(dim, hidden_dim)
+                .with_bias(false)
+                .init(device),
+            down_proj: LinearConfig::new(hidden_dim, dim)
+                .with_bias(false)
+                .init(device),
+            num_heads,
+            num_kv_heads,
+            head_dim,
+            scale: 1.0 / (head_dim as f32).sqrt(),
+        }
+    }
+
+    fn forward(
+        &self,
+        x: Tensor<3>,
+        cos: &Tensor<4>,
+        sin: &Tensor<4>,
+        causal_bias: &Tensor<4>,
+    ) -> Tensor<3> {
+        let [batch, seq, dim] = x.dims();
+        let kv_repeat = self.num_heads / self.num_kv_heads;
+
+        let residual = x.clone();
+        let normed = self.norm_attn.forward(x);
+        let q = self
+            .q_proj
+            .forward(normed.clone())
+            .reshape([batch, seq, self.num_heads, self.head_dim])
+            .swap_dims(1, 2);
+        let k = self
+            .k_proj
+            .forward(normed.clone())
+            .reshape([batch, seq, self.num_kv_heads, self.head_dim])
+            .swap_dims(1, 2);
+        let v = self
+            .v_proj
+            .forward(normed)
+            .reshape([batch, seq, self.num_kv_heads, self.head_dim])
+            .swap_dims(1, 2);
+
+        let q = apply_rope_4d(q, cos, sin);
+        let k = apply_rope_4d(k, cos, sin);
+        let k = repeat_kv_heads(k, kv_repeat);
+        let v = repeat_kv_heads(v, kv_repeat);
+
+        let scores = q.matmul(k.swap_dims(2, 3)) * self.scale + causal_bias.clone();
+        let attended = softmax(scores, 3)
+            .matmul(v)
+            .swap_dims(1, 2)
+            .reshape([batch, seq, dim]);
+
+        let h = self.o_proj.forward(attended) + residual;
+
+        let residual = h.clone();
+        let normed_ffn = self.norm_ffn.forward(h);
+        let gated =
+            silu(self.gate_proj.forward(normed_ffn.clone())) * self.up_proj.forward(normed_ffn);
+        self.down_proj.forward(gated) + residual
+    }
+}
+
+/// Trainable modern LLM character decoder (`RMSNorm + RoPE + GQA + SwiGLU`).
+///
+/// Accepts arbitrary dynamic `[batch, seq]` token shapes because RoPE tables
+/// and causal bias are constructed from the incoming sequence length.
+#[derive(Module, Debug)]
+pub struct LlamaMiniLanguageModel {
+    token_embedding: Embedding,
+    blocks: Vec<LlamaDecoderBlock>,
+    norm_final: RmsNorm,
+    head: Linear,
+    head_dim: usize,
+}
+
+impl LlamaMiniLanguageModel {
+    pub fn new(
+        vocab: usize,
+        dim: usize,
+        depth: usize,
+        num_heads: usize,
+        num_kv_heads: usize,
+        hidden_dim: usize,
+        device: &Device,
+    ) -> Self {
+        let head_dim = dim / num_heads;
+        Self {
+            token_embedding: EmbeddingConfig::new(vocab, dim).init(device),
+            blocks: (0..depth)
+                .map(|_| LlamaDecoderBlock::new(dim, num_heads, num_kv_heads, hidden_dim, device))
+                .collect(),
+            norm_final: RmsNormConfig::new(dim).init(device),
+            head: LinearConfig::new(dim, vocab).with_bias(false).init(device),
+            head_dim,
+        }
+    }
+
+    pub fn forward(&self, tokens: Tensor<2, Int>) -> Tensor<3> {
+        let [_, seq] = tokens.dims();
+        let device = tokens.device();
+        let (cos, sin) = build_rope_tables(seq, self.head_dim, &device);
+        let causal_bias = build_causal_bias(seq, &device);
+
+        let mut h = self.token_embedding.forward(tokens);
+        for block in &self.blocks {
+            h = block.forward(h, &cos, &sin, &causal_bias);
+        }
+        self.head.forward(self.norm_final.forward(h))
     }
 }

@@ -7,20 +7,21 @@ use super::adapt_text_workloads::{
 use super::{
     AUTOENCODER_WIDTHS, CONTRASTIVE_DEPTH, CONTRASTIVE_EMBED, CONTRASTIVE_WIDTH,
     CONVOLUTIONAL_CHANNELS, GEMM_DEPTH, GEMM_WIDTH, GPT_DEPTH, GPT_DIM, GPT_DROPOUT, GPT_EXPANSION,
-    GPT_HEADS, GPT_SEQ, LANGUAGE_MODEL_DEPTH, LANGUAGE_MODEL_DIM, LANGUAGE_MODEL_SEQ, LSTM_DROPOUT,
-    LSTM_EMBED, LSTM_HIDDEN, LSTM_LAYERS, LSTM_SEQ, MOE_DEPTH, MOE_EXPANSION, MOE_EXPERTS,
-    MOE_WIDTH, RESIDUAL_DEPTH, RESIDUAL_EXPANSION, RESIDUAL_WIDTH, RESNET_STEM_CHANNELS,
-    RESNET_WIDTHS, TrainableWorkload, autoencoder_layer_widths, batch_size, default_learning_rate,
-    label_smoothing_for, resnet_convolution_count,
+    GPT_HEADS, GPT_SEQ, LANGUAGE_MODEL_DEPTH, LANGUAGE_MODEL_DIM, LANGUAGE_MODEL_SEQ, LLAMA_DEPTH,
+    LLAMA_DIM, LLAMA_HEADS, LLAMA_HIDDEN, LLAMA_KV_HEADS, LLAMA_SEQ, LSTM_DROPOUT, LSTM_EMBED,
+    LSTM_HIDDEN, LSTM_LAYERS, LSTM_SEQ, MOE_DEPTH, MOE_EXPANSION, MOE_EXPERTS, MOE_WIDTH,
+    RESIDUAL_DEPTH, RESIDUAL_EXPANSION, RESIDUAL_WIDTH, RESNET_STEM_CHANNELS, RESNET_WIDTHS,
+    TrainableWorkload, UNET_BASE_CHANNELS, autoencoder_layer_widths, batch_size,
+    default_learning_rate, label_smoothing_for, resnet_convolution_count,
 };
 use crate::training::load_training_datasets::{
     self, DeterministicSampler, MNIST_IMAGES_HELD, TextCorpus,
 };
 use crate::training::models::{
-    CharacterLanguageModel, GptMiniLanguageModel, LstmCharLanguageModel, MNIST_PIXELS,
-    MnistAutoencoder, MnistContrastiveClassifier, MnistConvolutionalClassifier,
-    MnistGemmTowerClassifier, MnistMoeClassifier, MnistResidualClassifier, ResnetMiniClassifier,
-    build_causal_mask, build_position_ids, max_useful_pooling_depth,
+    CharacterLanguageModel, GptMiniLanguageModel, LlamaMiniLanguageModel, LstmCharLanguageModel,
+    MNIST_PIXELS, MnistAutoencoder, MnistContrastiveClassifier, MnistConvolutionalClassifier,
+    MnistGemmTowerClassifier, MnistMoeClassifier, MnistResidualClassifier, MnistUnetReconstructor,
+    ResnetMiniClassifier, build_causal_mask, build_position_ids, max_useful_pooling_depth,
 };
 use crate::training::parse_training_cli_args::{TrainingArchitecture, TrainingArguments};
 use crate::training::schedule_learning_rate::{LearningRateSchedule, ScheduleKind};
@@ -554,6 +555,106 @@ pub fn build(
                     ],
                     corpus,
                 }),
+                LearningRateSchedule::fixed(learning_rate),
+            ))
+        }
+        TrainingArchitecture::LlamaMini => {
+            let corpus = load_character_corpus_checked(arguments, LLAMA_SEQ)?;
+            let seq = LLAMA_SEQ;
+            let vocab = corpus.vocab;
+            let model = LlamaMiniLanguageModel::new(
+                vocab,
+                LLAMA_DIM,
+                LLAMA_DEPTH,
+                LLAMA_HEADS,
+                LLAMA_KV_HEADS,
+                LLAMA_HIDDEN,
+                &training_device,
+            );
+            let probe_starts = DeterministicSampler::new(arguments.seed ^ PROBE_STREAM_SALT)
+                .indices(batch, corpus.len());
+            let (probe_inputs, _) = corpus.gather(&probe_starts, seq);
+            let probe_tokens =
+                Tensor::<2, Int>::from_data(TensorData::new(probe_inputs, [batch, seq]), device);
+
+            Ok((
+                Box::new(CharacterModelWorkload {
+                    model: Some(model),
+                    optimiser: AdamWConfig::new().with_weight_decay(0.01).init(),
+                    loss: CrossEntropyLossConfig::new().init(&training_device),
+                    sampler: DeterministicSampler::new(arguments.seed),
+                    batch,
+                    seq,
+                    vocab,
+                    device: training_device.clone(),
+                    inputs: CharacterModelInputs {
+                        positions: build_position_ids(batch, seq, &training_device),
+                        causal: generate_autoregressive_mask(batch, seq, &training_device),
+                    },
+                    probe_tokens,
+                    probe_inputs: CharacterModelInputs {
+                        positions: build_position_ids(batch, seq, device),
+                        causal: generate_autoregressive_mask(batch, seq, device),
+                    },
+                    label: format!(
+                        "llama_mini on tiny-Shakespeare · [{batch}x{seq}] -> \
+                         (RMSNorm + RoPE + GQA {LLAMA_HEADS}q/{LLAMA_KV_HEADS}kv + SwiGLU[{LLAMA_HIDDEN}]) \
+                         x{LLAMA_DEPTH} @ {LLAMA_DIM}d -> {vocab} chars · AdamW"
+                    ),
+                    shape: vec![
+                        ("batch".into(), batch.to_string()),
+                        ("seq".into(), seq.to_string()),
+                        ("model_dim".into(), LLAMA_DIM.to_string()),
+                        ("depth".into(), LLAMA_DEPTH.to_string()),
+                        ("heads".into(), LLAMA_HEADS.to_string()),
+                        ("kv_heads".into(), LLAMA_KV_HEADS.to_string()),
+                        ("hidden_dim".into(), LLAMA_HIDDEN.to_string()),
+                        ("optimiser".into(), "adamw wd=0.01".into()),
+                        ("vocab".into(), vocab.to_string()),
+                    ],
+                    corpus,
+                }) as Box<dyn TrainableWorkload>,
+                LearningRateSchedule {
+                    kind: ScheduleKind::CosineWithWarmup,
+                    peak: learning_rate,
+                    warmup_steps: 100,
+                    horizon: 2_000,
+                    floor_fraction: 0.1,
+                },
+            ))
+        }
+        TrainingArchitecture::UnetTiny => {
+            let corpus = load_training_datasets::load_mnist_training_images(MNIST_IMAGES_HELD);
+            let model = MnistUnetReconstructor::new(UNET_BASE_CHANNELS, &training_device);
+            let probe_indices = DeterministicSampler::new(arguments.seed ^ PROBE_STREAM_SALT)
+                .indices(batch, corpus.count);
+            let (probe_pixels, _) = corpus.gather(&probe_indices);
+            let probe_pixels = Tensor::<2>::from_data(
+                TensorData::new(probe_pixels, [batch, MNIST_PIXELS]),
+                device,
+            );
+            Ok((
+                Box::new(AutoencoderWorkload {
+                    model: Some(model),
+                    optimiser: AdamWConfig::new().with_weight_decay(1e-4).init(),
+                    corpus,
+                    sampler: DeterministicSampler::new(arguments.seed),
+                    batch,
+                    device: training_device,
+                    probe_pixels,
+                    label: format!(
+                        "unet_tiny on MNIST · [{batch}x1x28x28] -> skip-concat U-Net \
+                         ({UNET_BASE_CHANNELS}→{}→{}) -> MSE · AdamW",
+                        UNET_BASE_CHANNELS * 2,
+                        UNET_BASE_CHANNELS * 4
+                    ),
+                    shape: vec![
+                        ("batch".into(), batch.to_string()),
+                        ("base_channels".into(), UNET_BASE_CHANNELS.to_string()),
+                        ("loss".into(), "mse".into()),
+                        ("optimiser".into(), "adamw wd=1e-4".into()),
+                    ],
+                }) as Box<dyn TrainableWorkload>,
                 LearningRateSchedule::fixed(learning_rate),
             ))
         }

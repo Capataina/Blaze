@@ -13,7 +13,8 @@ Framework-agnostic decision procedure for adaptive kernel-fusion planning. Every
 - `src/select_winning_plan.rs` — noise-band-gated selection producing `SelectionReport`.
 - `src/track_selection_drift.rs` — `DriftTracker` exponential-backoff re-check scheduling and ordering checks.
 - `src/describe_plan_outcome.rs` — aligned human-readable report and horizon projections.
-- `src/guard/` — `ValidityContract`, `WorkloadShape`, `DeviceIdentity`, and `check()` (kept ready for `.blaze/plans.json` persistent cache wiring in the next wave).
+- `src/guard/` — `ValidityContract`, `WorkloadShape`, `DeviceIdentity`, `BreakReason`, and `check()` (wired live by `blaze-burn/src/persist_plan_cache.rs` for `.blaze/plans.json`).
+- `tests/` — `verify_selection_invariants.rs` (`proptest`) and `verify_selection_pipeline.rs` (end-to-end `confirm → verify → measure → select` invariants).
 
 ## Invariants
 

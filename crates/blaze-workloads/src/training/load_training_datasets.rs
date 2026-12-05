@@ -182,13 +182,28 @@ impl TextCorpus {
     /// the objective next-character prediction. Offsets are taken modulo the
     /// last legal start so a caller cannot run off the end.
     pub fn gather(&self, starts: &[usize], seq: usize) -> (Vec<i32>, Vec<i32>) {
-        let last_start = self.ids.len().saturating_sub(seq + 1).max(1);
+        let len = self.ids.len();
         let mut inputs = Vec::with_capacity(starts.len() * seq);
         let mut targets = Vec::with_capacity(starts.len() * seq);
-        for &start in starts {
-            let start = start % last_start;
-            inputs.extend_from_slice(&self.ids[start..start + seq]);
-            targets.extend_from_slice(&self.ids[start + 1..start + seq + 1]);
+        if len == 0 || seq == 0 {
+            return (inputs, targets);
+        }
+        if len > seq {
+            let last_start = (len - seq - 1).max(1);
+            for &start in starts {
+                let start = start % last_start;
+                inputs.extend_from_slice(&self.ids[start..start + seq]);
+                targets.extend_from_slice(&self.ids[start + 1..start + seq + 1]);
+            }
+        } else {
+            // Corpus shorter than one window: wrap cyclically rather than panicking out of bounds.
+            for &start in starts {
+                let base = start % len;
+                for offset in 0..seq {
+                    inputs.push(self.ids[(base + offset) % len]);
+                    targets.push(self.ids[(base + offset + 1) % len]);
+                }
+            }
         }
         (inputs, targets)
     }
@@ -333,13 +348,11 @@ mod tests {
     }
 
     #[test]
-    fn a_corpus_shorter_than_one_window_does_not_panic() {
-        // saturating_sub then max(1) is what stops a modulo by zero here. The
-        // gather still reads out of range and must not — so it is the length
-        // guard in the caller that matters, and this test pins the arithmetic
-        // that guard depends on.
+    fn a_corpus_shorter_than_one_window_wraps_cleanly_without_panicking() {
         let corpus = TextCorpus::from_text("ab").unwrap();
-        assert_eq!(corpus.len(), 2);
+        let (inputs, targets) = corpus.gather(&[0, 1], 4);
+        assert_eq!(inputs, vec![0, 1, 0, 1, 1, 0, 1, 0]);
+        assert_eq!(targets, vec![1, 0, 1, 0, 0, 1, 0, 1]);
     }
 
     #[test]
