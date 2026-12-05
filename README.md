@@ -19,8 +19,6 @@ full fusion    everything else      the mlp family, cnn, contrastive, and the
 
 Every one of those choices was made by the planner on live training steps, with a backward pass and an optimiser step, and checked for numerical equivalence after proving the two plans executed differently. The honest half travels with them: on `lstm_char`, a user who already knows to disable fusion measures 3.4% ahead of Blaze's settled rate, and that loss is stated rather than smoothed. All figures are from one machine (an Apple M5) at one pinned Burn revision.
 
-`crates/blaze-gui` is an interactive explorer that races three training runs side by side (no fusion, full fusion, adaptive) as an arithmetic simulation over the measured rates, so the up-front cost and the takeover are visible: `cargo run -p blaze-gui --release`.
-
 ## Overview: the layer that decides how a computation runs on this machine
 
 ### What it is and is not: a planner over Burn's fusion, not a fusion engine
@@ -180,14 +178,12 @@ Raw traces land in `results/`, one dated directory per measurement block; `resul
 | `blaze-burn` | The adapter, the only crate that knows both Burn and Blaze; deliberately tiny, because the patch is reapplied against a fast-moving upstream and a small patch rots slowly |
 | `blaze-bench` | The experiment runner and the real training workloads |
 | `blaze-baseline` | The stock arm, resolving `burn` from the pristine checkout with its own lockfile |
-| `blaze-gui` | The interactive explorer, an arithmetic simulator with no Burn dependency, frozen as a reference implementation |
 
 **The stack, and what each choice beat:**
 
 - **Burn at its development tip, pinned to one revision**, over its released versions, because the premise was verified by reading the development branch's source and the fusion engine had recently been reshaped; the cost (the patch rots, every figure is scoped to its revision) is accepted and named.
 - **Two vendored checkouts, pristine and patched**, over one, because the single checkout was patched by accident and contaminated the only baseline. A control that shares a build with the thing it controls is not a control.
 - **A small patch over a deeper fork**, because a larger fork rots faster and blows open the candidate space, destroying the bounded fee.
-- **Arithmetic simulation in the explorer** over live GPU replay, because an illustration must never compete for the device the project exists to measure.
 
 ### Key concepts: the vocabulary of fusion planning
 
@@ -214,13 +210,11 @@ Blaze/
 │   ├── blaze-core/       the planner, with no dependencies
 │   ├── blaze-burn/       the Burn adapter
 │   ├── blaze-bench/      the experiment runner and real workloads
-│   ├── blaze-baseline/   the stock arm against pristine Burn
-│   └── blaze-gui/        the interactive explorer (frozen)
+│   └── blaze-baseline/   the stock arm against pristine Burn
 ├── patches/burn.patch    the tracked diff against pinned Burn
 ├── scripts/              setup and the measurement protocol's outer loop
 ├── results/              raw evidence, one dated directory per block, plus the rollup
 ├── research/             dated external-evidence packets on fusion policy
-├── design/               the explorer's visual-design record
 ├── burn.toml             Burn's runtime config, and the experiment's independent variable
 └── vendor/               gitignored: burn-stock and burn-blaze, rebuilt by setup-burn.sh
 ```
