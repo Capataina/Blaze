@@ -2,7 +2,7 @@
 
 > **Let the real GPU choose the fusion partition — and prove the choice still holds.**
 >
-> 📄 **[Read the Technical White Paper (`paper/blaze.pdf`)](paper/blaze.pdf)** · ⚖️ **[Apache-2.0 License](LICENSE)** · 📊 **[154 Committed Raw Traces](results/all-runs-rollup.csv)**
+> 🧪 **[Interactive Apple M5 Metal Lab (`capataina.dev/blaze`)](https://capataina.dev/blaze/)** · 📄 **[Technical White Paper (`paper/blaze.pdf`)](paper/blaze.pdf)** · ⚖️ **[Apache-2.0 License](LICENSE)** · 📊 **[154 Committed Raw Traces](results/all-runs-rollup.csv)**
 
 Deep-learning frameworks like [Burn](https://github.com/tracel-ai/burn) fuse tensor operations greedily with a fixed rule and give users only a binary switch (`fusion on` vs. `off`). **Blaze** sits above Burn's fuser, measures candidate partitions on **live training steps** (including intermediate partitions stock Burn cannot express), rejects any plan that changes a prediction, and locks in the winner with zero model-code changes.
 
